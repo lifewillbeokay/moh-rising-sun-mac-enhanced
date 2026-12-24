@@ -6,7 +6,9 @@ The Mac frontend adds configurable controls, local checkpoints, performance
 monitoring and optional widescreen rendering. It starts in 4:3 at 3× resolution.
 In solo missions, [Enhanced navigation](docs/Navigation.md) helps companions
 move out of doorways and lets AI walkers steer around obstacles and choose
-reachable routes between areas.
+reachable routes between areas. [Enhanced AI](docs/Behavior.md) also keeps
+delayed sounds separate for each listener, measures player proximity from
+mounted guns and restores the correct companion zone after backtracking.
 
 **Bring your own discs.** This repository contains build tools, the Mac frontend,
 tests and documentation. You generate a private ARM64 game module on your Mac.

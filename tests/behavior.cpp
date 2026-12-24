@@ -1,0 +1,462 @@
+// SPDX-License-Identifier: GPL-3.0-or-later
+#include "../runtime/Behavior.hpp"
+#include "../runtime/Dispatch.hpp"
+#include <cassert>
+#include <string_view>
+#include <vector>
+#ifdef CHECK_GAME_MODULE
+#include "StaticRecompABI.h"
+#include <dlfcn.h>
+#endif
+
+using namespace enhanced;
+using namespace enhanced::behavior;
+
+namespace {
+constexpr Address BlocksBase = 0x80800000, Stack = 0x80900000, Player = 0x80a00000,
+                  First = 0x80b00000, Second = First + 0x100, Source = First + 0x200,
+                  Buddy = First + 0x300, Record = First + 0x400;
+#ifdef CHECK_GAME_MODULE
+using Guest = CPUState;
+#else
+struct Guest {
+    Address pc{}, lr{}, gpr[32]{};
+    double fpr[32]{};
+    unsigned char *ram{};
+    unsigned ram_size{}, exception{};
+};
+#endif
+
+struct Fixture {
+    std::vector<unsigned char> ram = std::vector<unsigned char>(0x1800000);
+    Memory m{ram.data()};
+    Session session;
+    Guest cpu{};
+
+    Fixture() {
+        play::session = &session;
+        session.logical = 3;
+        cpu.ram = ram.data();
+        cpu.ram_size = ram.size();
+        cpu.gpr[1] = Stack;
+        m.putWord(0x802c1b3c, 1);
+        m.putWord(0x803e6d98, Player);
+        m.putWord(Buddy + 0x38, ~0u);
+        m.putWord(Source + 0x24, 101);
+        m.putWord(Pool, 9);
+        m.putWord(Pool + 4, 10);
+        m.putWord(Pool + 8, 128);
+        m.putWord(Pool + 16, 1284);
+        m.putWord(Pool + 20, BlocksBase);
+        m.putWord(Pool + 24, BlocksBase);
+        for (unsigned i = 0; i < 127; ++i)
+            m.putWord(BlocksBase + i * 40 + 36, BlocksBase + (i + 1) * 40);
+    }
+    ~Fixture() { play::session = nullptr; }
+
+    Address hear(Address listener, float x, Address source, unsigned event) {
+        m.put(Threat, x);
+        m.putWord(Threat + 16, 6);
+        m.putWord(Threat + 20, source);
+        m.putWord(Threat + 24, 0x01000000);
+        cpu.pc = cpu.lr = TimerAccepted;
+        cpu.gpr[3] = cpu.gpr[27] = 0;
+        cpu.gpr[28] = event;
+        cpu.gpr[29] = listener;
+        cpu.gpr[30] = 5;
+        cpu.gpr[31] = Threat;
+        m.putWord(Stack + 0x2c, 0x800f443c);
+        assert(!intercept(cpu));
+        assert(cpu.gpr[3] == (cpu.gpr[31] != Threat));
+        return cpu.gpr[31];
+    }
+};
+
+void hearing() {
+    Fixture f;
+    auto m = f.m;
+    auto &cpu = f.cpu;
+    auto a = f.hear(First, 2, Source, 49);
+    auto b = f.hear(Second, 32, 0, 48);
+    assert(a != b && m.word(Pool + 12) == 2 && m.word(Pool + 24) == BlocksBase + 80);
+    assert(m.number(a) == 2 && m.number(b) == 32 && m.number(Threat) == 32);
+    assert(m.word(a + 16) == 6 && m.word(a + 24) == 0x01000000 && !m.word(b + 20));
+    cpu.pc = TriggerEvent;
+    cpu.lr = 0x8011dfdc;
+    cpu.gpr[31] = Record;
+    cpu.gpr[4] = 49;
+    cpu.gpr[5] = a;
+    m.putWord(Record + 12, a);
+    m.putWord(Record + 16, 1);
+    assert(!intercept(cpu) && m.word(a + 20) == Source);
+    const auto before = f.ram;
+    m.putWord(Source + 0x24, ~0u);
+    assert(!intercept(cpu) && !m.word(a + 20) && m.number(a) == 2);
+    std::copy(before.begin(), before.end(), f.ram.begin());
+    assert(!intercept(cpu) && m.word(a + 20) == Source);
+    // The object slot can be reused after timer delivery, before script execution.
+    cpu.pc = cpu.lr = ProcessEvent;
+    m.putWord(Record + 16, 49 << 16);
+    m.putWord(Record + 20, a);
+    m.putWord(Record + 32, 1);
+    m.putWord(Source + 0x24, 102);
+    assert(!intercept(cpu) && !m.word(a + 20) && m.number(a) == 2);
+    m.putWord(a + 36, 0); // a different event has reused the block
+    m.putWord(a + 20, Source);
+    assert(!intercept(cpu) && m.word(a + 20) == Source);
+}
+
+void gunnerDistance() {
+    Fixture f;
+    auto &cpu = f.cpu;
+    cpu.pc = cpu.lr = GunnerRange;
+    cpu.fpr[25] = 5;
+    for (float range : {4.99f, 5.f, 5.01f}) {
+        for (unsigned axis : {0, 1, 2}) {
+            f.m.put(Stack + 0x48 + axis * 4, -range);
+            cpu.fpr[1] = 102;
+            assert(!intercept(cpu) && cpu.fpr[1] == range);
+            f.m.put(Stack + 0x48 + axis * 4, 0);
+        }
+    }
+    f.m.put(Stack + 0x48, 3);
+    f.m.put(Stack + 0x4c, 4);
+    assert(!intercept(cpu) && cpu.fpr[1] == 5);
+    f.m.put(Stack + 0x50, NAN);
+    assert(!intercept(cpu) && cpu.fpr[1] == 5);
+}
+
+void zones() {
+    Fixture f;
+    auto m = f.m;
+    auto &cpu = f.cpu;
+    auto change = [&](int id, unsigned expected) {
+        cpu.pc = id > 0 ? EnterArea : ExitArea;
+        cpu.lr = id > 0 ? 0x80117d54 : 0x80117e48;
+        cpu.gpr[3] = Buddy;
+        cpu.gpr[4] = std::abs(id);
+        if (!intercept(cpu)) {
+            // Native single-area enter/exit.
+            auto depth = m.word(Buddy + 0x3c);
+            if (id > 0) {
+                m.putWord(Buddy + 0x38, id);
+                ++depth;
+            } else if (depth && !--depth) {
+                m.putWord(Buddy + 0x38, ~0u);
+            }
+            m.putWord(Buddy + 0x3c, depth);
+        } else {
+            assert(cpu.pc == cpu.lr);
+        }
+        assert(m.word(Buddy + 0x38) == expected);
+    };
+    for (int a : {1, 9}) {
+        int b = a + 1;
+        change(a, a);
+        change(b, b);
+        auto saved = m.word(Buddy + 0x3c);
+        change(-b, a);
+        assert(m.word(Buddy + 0x3c) == 1);
+        change(-a, ~0u);
+        m.putWord(Buddy + 0x38, b);
+        m.putWord(Buddy + 0x3c, saved);
+        change(-a, b);
+        change(-a, b);
+        change(-b, ~0u);
+        assert(!m.word(Buddy + 0x3c));
+    }
+    change(9, 9);
+    change(9, 9);
+    assert(m.word(Buddy + 0x3c) == 2);
+    change(10, 10);
+    change(9, 9);
+    change(-9, 10);
+    change(-9, 10);
+    change(-10, 9);
+    change(-9, ~0u);
+    for (int i = 1; i <= 7; ++i)
+        change(i, i);
+    change(8, 8);
+    assert(m.word(Buddy + 0x3c) == 8);
+    // Reconstruct a buddy at the same address.
+    m.putWord(Buddy + 0x38, ~0u);
+    m.putWord(Buddy + 0x3c, 0);
+    change(14, 14);
+    change(-14, ~0u);
+}
+
+void guards() {
+    Fixture f;
+    auto &cpu = f.cpu;
+    for (auto pc : {TimerAccepted, TriggerEvent, ProcessEvent, GunnerRange, EnterArea, ExitArea}) {
+        assert(boundary(pc) && !dispatch::routed(pc));
+        assert(dispatch::NeedsYieldCheck.at((pc - dispatch::FirstChunk) >> 12));
+    }
+    assert(!boundary(0x8011e088)); // rejected duplicate
+    assert(f.hear(First, 2, 0, 50) == Threat);
+    hearingEnabled = false;
+    assert(f.hear(First, 2, 0, 49) == Threat);
+    hearingEnabled = true;
+    cpu.lr = 0x8011e088;
+    assert(!intercept(cpu) && cpu.gpr[31] == Threat);
+    cpu.lr = TimerAccepted;
+    f.m.putWord(Stack + 0x2c, 0);
+    assert(!intercept(cpu) && cpu.gpr[31] == Threat);
+    f.m.putWord(First + 0x24, ~0u);
+    assert(f.hear(First, 2, 0, 49) == Threat);
+    f.m.putWord(First + 0x24, 1);
+    f.m.putWord(Pool + 12, 64);
+    assert(f.hear(First, 2, 0, 49) == Threat);
+    f.m.putWord(Pool + 12, 0);
+    f.m.putWord(BlocksBase + 36, 0x81800000);
+    assert(f.hear(First, 2, 0, 49) == Threat && !f.m.word(Pool + 12));
+    assert(f.m.word(Pool + 24) == BlocksBase);
+    cpu.pc = cpu.lr = GunnerRange;
+    cpu.gpr[31] = 0;
+    cpu.fpr[1] = 102;
+    cpu.fpr[25] = 5;
+    gunnerEnabled = false;
+    assert(!intercept(cpu) && cpu.fpr[1] == 102);
+    gunnerEnabled = true;
+    cpu.gpr[1] = 0x817fffc0;
+    assert(!intercept(cpu) && cpu.fpr[1] == 102);
+    cpu.gpr[1] = Stack;
+    cpu.pc = EnterArea;
+    cpu.lr = 0x80117d54;
+    cpu.gpr[3] = Buddy;
+    cpu.gpr[4] = 2;
+    f.m.putWord(Buddy + 0x38, 1);
+    f.m.putWord(Buddy + 0x3c, 1);
+    zonesEnabled = false;
+    assert(!intercept(cpu));
+    zonesEnabled = true;
+    f.m.putWord(0x802c1b30, 1);
+    assert(!intercept(cpu));
+    f.m.putWord(0x802c1b30, 0);
+    f.m.putWord(0x802c1b3c, 2);
+    assert(!intercept(cpu));
+    f.m.putWord(0x802c1b3c, 1);
+    f.session.logical = 0;
+    assert(!intercept(cpu));
+    f.session.logical = 3;
+    play::session = nullptr;
+    assert(!intercept(cpu) && f.m.word(Buddy + 0x38) == 1);
+}
+
+#ifdef CHECK_GAME_MODULE
+void translated(const char *file) {
+    auto lib = dlopen(file, RTLD_NOW | RTLD_LOCAL);
+    assert(lib);
+    auto get = reinterpret_cast<StaticRecompGetModuleFn>(dlsym(lib, "staticrecomp_get_module"));
+    assert(get);
+    const auto *module = get();
+    assert(module && module->abi_version == STATICRECOMP_ABI_VERSION);
+    assert(module->cpu_abi_version == GXRUNTIME_CPU_ABI_VERSION && module->cpu_state_size == sizeof(Guest));
+    assert(!std::strcmp(module->game_id, "GR8E69"));
+    Fixture f;
+    auto m = f.m;
+    auto &cpu = f.cpu;
+    constexpr Address Stop = 0x800f443c;
+    auto begin = [&](Address pc) {
+        cpu = {};
+        cpu.ram = f.ram.data();
+        cpu.ram_size = f.ram.size();
+        cpu.msr = 0x2000;
+        cpu.gpr[1] = Stack;
+        cpu.pc = pc;
+        cpu.lr = Stop;
+    };
+    constexpr Address ScriptStack = Record + 0x600;
+    unsigned deliveries = 0;
+    bool reversed = false;
+    auto run = [&] {
+        for (int n = 0; n < 256 && cpu.pc != Stop; ++n) {
+            if (boundary(cpu.pc) && intercept(cpu))
+                continue;
+            if (cpu.pc == 0x80270538 || cpu.pc == 0x80270840) {
+                cpu.fpr[1] = cpu.pc == 0x80270538 ? std::sqrt(cpu.fpr[1]) : std::cos(cpu.fpr[1]);
+                cpu.pc = cpu.lr;
+            } else if (cpu.pc == 0x80169014) { // Gameloop_QueryState
+                cpu.gpr[3] = 0;
+                cpu.pc = cpu.lr;
+            } else if (cpu.pc == 0x800f51c4) { // BSExecuteThread
+                const auto arg = m.word(ScriptStack + 8);
+                const bool first = (deliveries == 0) != reversed;
+                assert(cpu.gpr[3] == (first ? First : Second));
+                if (hearingEnabled) {
+                    assert(m.word(arg + 32) == 1 && !m.word(arg + 20));
+                    assert(m.number(arg) == (first ? 2 : 32));
+                } else {
+                    assert(arg == Threat && m.number(arg) == (reversed ? 2 : 32));
+                }
+                ++deliveries;
+                cpu.gpr[3] = 0;
+                cpu.pc = cpu.lr;
+            } else {
+                assert(module->dispatch(&cpu, cpu.pc));
+                assert(!cpu.exception);
+            }
+        }
+        assert(cpu.pc == Stop);
+        return cpu.gpr[3];
+    };
+
+    // BSRegisterTimerEvent, KEEP_EARLIER, cancellation and BSUpdateTimer.
+    constexpr Address Timers = Record + 0x500, Hash = Record + 0x100;
+    m.putWord(0x80326d48, Hash);
+    m.putWord(0x80326d4c, Timers);
+    m.putWord(0x80326d50, Timers);
+    m.putWord(Timers + 20, Timers + 24);
+    m.putWord(Timers + 44, Timers + 48);
+    for (Address a : {0x802a6238u, 0x802a6240u, 0x802a6248u}) {
+        m.putWord(a, 0x43300000);
+        m.putWord(a + 4, 0x80000000);
+    }
+    // One script level, one state with a handler for 49. The real timer
+    // transfers its reference to the event queue before the VM runs.
+    constexpr Address Class = Record + 0x700, Level = Class + 0x100,
+                      State = Level + 0x40, Handler = State + 0x40;
+    for (auto obj : {First, Second}) {
+        m.putWord(obj, Class);
+        m.putWord(obj + 4, obj + 0x40);
+        m.putWord(obj + 0x40 + 0x14, Level);
+    }
+    m.putWord(Class + 0x58, 1 << 16);
+    m.putWord(Class + 0x68, 1 << 17);
+    m.putWord(Level, Level + 0x10);
+    m.putWord(Level + 8, Level + 0x14);
+    m.putWord(Level + 0x14, State);
+    m.putWord(State + 4, Handler);
+    m.putWord(State + 16, 1 << 24);
+    m.putWord(Handler + 4, (49 << 16) | 1);
+    m.putWord(0x80326d1c, Record + 0x900); // event buckets
+    m.putWord(0x80326d24, Record);
+    m.putWord(Record + 8, Record + 40);
+    m.putWord(0x8031d074, ScriptStack);
+    m.putWord(Threat + 20, Source);
+    auto sound = [&](Address listener, float x, unsigned event) {
+        begin(0x8011e034);
+        m.put(Threat, x);
+        cpu.gpr[3] = 5;
+        cpu.gpr[4] = event;
+        cpu.gpr[5] = listener;
+        cpu.gpr[6] = Threat;
+        cpu.gpr[7] = 1;
+        run();
+    };
+    const auto initial = f.ram;
+    for (int trial = 0; trial < 4; ++trial) {
+        std::copy(initial.begin(), initial.end(), f.ram.begin());
+        hearingEnabled = trial >= 2;
+        reversed = trial % 2;
+        deliveries = 0;
+        counters = {};
+        sound(reversed ? Second : First, reversed ? 32 : 2, 49);
+        sound(reversed ? First : Second, reversed ? 2 : 32, 49);
+        if (hearingEnabled) {
+            assert(m.word(Timers + 12) == BlocksBase && m.word(BlocksBase + 32) == 1);
+            sound(First, 99, 49); // KEEP_EARLIER rejects this duplicate
+            assert(m.word(Pool + 12) == 2 && counters.snapshots == 2);
+            sound(First, 4, 48);
+            assert(m.word(Pool + 12) == 3);
+            begin(0x8011e558);
+            cpu.gpr[3] = 48;
+            cpu.gpr[4] = First;
+            run();
+            assert(m.word(Pool + 12) == 2);
+        }
+        begin(0x8011dee8);
+        cpu.fpr[1] = 5;
+        run();
+        assert(!deliveries && m.word(Pool + 12) == (hearingEnabled ? 2u : 0u));
+        if (hearingEnabled)
+            assert(m.word(Record + 20) == BlocksBase && m.word(BlocksBase + 20) == Source);
+        m.putWord(Source + 0x24, 102); // slot reused before script execution
+        begin(0x8011d920);
+        cpu.gpr[3] = 16;
+        run();
+        assert(deliveries == 2 && !m.word(Pool + 12));
+        assert(counters.staleSources == (hearingEnabled ? 2u : 0u));
+    }
+
+    // Execute the actual player loop from GetPosition through both cone
+    // tests and the return. Translate, rotate and reverse the same setup.
+    auto leave = [&](float y, float delta, bool rotate = false) {
+        begin(0x800e3948);
+        cpu.gpr[27] = 0x802a0000;
+        cpu.gpr[28] = 0x802c0000;
+        cpu.gpr[30] = Buddy;
+        cpu.fpr[25] = 5;
+        cpu.fpr[26] = 0.78539824f;
+        cpu.fpr[28] = 1;
+        m.put(Buddy + 0x20, 0.5f);
+        m.putWord(Stack + 0xdc, Stop);
+        for (unsigned i : {0, 4, 8}) {
+            const bool axis = i == (rotate ? 0 : 4);
+            m.put(Stack + 0x18 + i, axis ? 1 : 0);
+            m.put(Stack + 0x28 + i, axis ? y : 0);
+            m.put(Stack + 0x38 + i, axis ? y + delta : 0);
+        }
+        return run();
+    };
+    gunnerEnabled = false;
+    assert(leave(3, -1) && !leave(103, -1) && leave(103, -101));
+    for (float delta : {-4.99f, -5.f, -5.01f})
+        assert(!leave(103, delta));
+    gunnerEnabled = true;
+    assert(leave(3, -1) && leave(103, -1) && !leave(103, -101));
+    for (bool rotate : {false, true}) {
+        assert(leave(103, -4.99f, rotate) && !leave(103, -5, rotate));
+        assert(!leave(103, -5.01f, rotate) && !leave(103, 1, rotate));
+    }
+
+    // Start at the script calls and query the original IsBuddyInArea.
+    auto change = [&](int id) {
+        begin(id > 0 ? 0x80117d4c : 0x80117e40);
+        cpu.gpr[3] = Buddy;
+        cpu.gpr[30] = std::abs(id);
+        cpu.gpr[31] = Record;
+        m.putWord(0x8032638c, Record + 0x40);
+        m.putWord(Stack + 0x14, Stop);
+        run();
+    };
+    auto inArea = [&](unsigned id) {
+        begin(0x800e5644);
+        cpu.gpr[3] = Buddy;
+        cpu.gpr[4] = id;
+        return run();
+    };
+    for (bool enable : {false, true}) {
+        zonesEnabled = enable;
+        change(1);
+        change(2);
+        assert(!inArea(1) && inArea(2));
+        change(-2);
+        assert(inArea(1) == enable && inArea(2) != enable);
+        change(-1);
+        assert(!inArea(1) && !inArea(2));
+    }
+    dlclose(lib);
+}
+#endif
+} // namespace
+
+int main(int argc, char **argv) {
+    assert(argc == 2);
+    const std::string_view test(argv[1]);
+    if (test == "hearing")
+        hearing();
+    else if (test == "gunner")
+        gunnerDistance();
+    else if (test == "zones")
+        zones();
+    else if (test == "guards")
+        guards();
+#ifdef CHECK_GAME_MODULE
+    else
+        translated(argv[1]);
+#else
+    else
+        return 1;
+#endif
+}

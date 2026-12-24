@@ -53,6 +53,9 @@ function(classic_idle)
     set(needle "m_module->dispatch(&m_guest, linked_dispatch_address);")
     string(REPLACE "${needle}" [=[if (!(!lockstep_enabled && !m_has_rel_modules &&
                 !m_direct_boundary_enabled && enhanced::interrupts::handle(m_guest)) &&
+              !(enhanced::behavior::boundary(linked_dispatch_address) &&
+                !lockstep_enabled && !m_has_rel_modules && !m_direct_boundary_enabled &&
+                !m_guest.host_call && enhanced::behavior::intercept(m_guest)) &&
               !(enhanced::navigation::boundary(linked_dispatch_address) &&
                 !lockstep_enabled && !m_has_rel_modules && !m_direct_boundary_enabled &&
                 !m_guest.host_call && enhanced::navigation::intercept(m_guest)) &&
@@ -67,7 +70,7 @@ function(classic_idle)
         message(FATAL_ERROR "GR8E69 dispatch boundary missing")
     endif()
     set(overlay "${CMAKE_BINARY_DIR}/classic_run.cpp")
-    file(CONFIGURE OUTPUT "${overlay}" CONTENT "#include \"Worker.hpp\"\n#include \"Dispatch.hpp\"\n#include \"Interrupts.hpp\"\n#include \"Navigation.hpp\"\n@hooked@" @ONLY)
+    file(CONFIGURE OUTPUT "${overlay}" CONTENT "#include \"Worker.hpp\"\n#include \"Dispatch.hpp\"\n#include \"Interrupts.hpp\"\n#include \"Navigation.hpp\"\n#include \"Behavior.hpp\"\n@hooked@" @ONLY)
     set_source_files_properties("${src}" TARGET_DIRECTORY core PROPERTIES HEADER_FILE_ONLY TRUE)
     set_source_files_properties("${overlay}" TARGET_DIRECTORY core PROPERTIES
         INCLUDE_DIRECTORIES "${CMAKE_CURRENT_FUNCTION_LIST_DIR}/../runtime")

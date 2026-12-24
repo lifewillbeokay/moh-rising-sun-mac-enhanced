@@ -1,0 +1,190 @@
+// SPDX-License-Identifier: GPL-3.0-or-later
+#pragma once
+
+#include "Play.hpp"
+#include <array>
+#include <cmath>
+
+namespace enhanced::behavior {
+using play::Memory;
+using Address = std::uint32_t;
+
+// GR8E69 rev 0. All persistent state belongs to the guest checkpoint.
+inline bool hearingEnabled = true, gunnerEnabled = true, zonesEnabled = true;
+struct Counters {
+    unsigned snapshots = 0, fallbacks = 0, staleSources = 0, distances = 0, overlaps = 0;
+};
+inline Counters counters; // CPU thread only
+
+constexpr Address TimerAccepted = 0x8011e0c4, TriggerEvent = 0x800f6d90, ProcessEvent = 0x8011dcc8,
+                  GunnerRange = 0x800e398c, EnterArea = 0x800e5608, ExitArea = 0x800e561c;
+constexpr bool boundary(Address pc) {
+    return pc == TimerAccepted || pc == TriggerEvent || pc == ProcessEvent ||
+           pc == GunnerRange || pc == EnterArea || pc == ExitArea;
+}
+
+constexpr Address Threat = 0x8031d040, Pool = 0x80326d00;
+constexpr unsigned Blocks = 128, Stride = 40, SoundTag = 0x534e4421;
+inline bool soundEvent(unsigned event) { return event == 48 || event == 49; }
+inline bool poolBlock(Memory m, Address block) {
+    const auto base = m.word(Pool + 20);
+    return m.word(Pool) == 9 && m.word(Pool + 4) == Stride / 4 && m.word(Pool + 8) == Blocks &&
+           m.word(Pool + 16) == 1284 && Memory::contains(base, Blocks * Stride) &&
+           block >= base && block < base + Blocks * Stride && (block - base) % Stride == 0;
+}
+inline unsigned identity(Memory m, Address object) {
+    return Memory::contains(object, 0x30) ? m.word(object + 0x24) : ~0u;
+}
+
+// Mirror BSEventGetEventMemoryBlock. The game owns all references, including
+// cancellation and any event queued beyond the lifetime of its timer.
+inline Address snapshot(Memory m) {
+    const auto used = m.word(Pool + 12), block = m.word(Pool + 24);
+    // Leave at least half the shared pool for other script events.
+    if (used >= Blocks / 2 || !poolBlock(m, block))
+        return 0;
+    const auto next = m.word(block + 36);
+    if (next == block || !poolBlock(m, next))
+        return 0;
+    m.putWord(Pool + 24, next);
+    m.putWord(Pool + 12, used + 1);
+    for (unsigned i = 0; i < 28; i += 4)
+        m.putWord(block + i, m.word(Threat + i));
+    m.putWord(block + 28, identity(m, m.word(block + 20))); // CAIThreat tail padding
+    m.putWord(block + 32, 0); // BSRegisterTimerEvent takes the first reference
+    m.putWord(block + 36, SoundTag); // unused link, replaced by FreeElement
+    return block;
+}
+
+template <class Guest> void registerSound(Guest &cpu, Memory m) {
+    const auto sp = cpu.gpr[1];
+    // Only the accepted KEEP_EARLIER path from PropagateSoundToMe. A rejected
+    // duplicate returns through a different call site and allocates nothing.
+    if (cpu.lr != TimerAccepted || cpu.gpr[3] || cpu.gpr[27] || !soundEvent(cpu.gpr[28]) ||
+        cpu.gpr[30] != 5 || cpu.gpr[31] != Threat || !Memory::contains(sp, 0x30) ||
+        m.word(sp + 0x2c) != 0x800f443c || identity(m, cpu.gpr[29]) == ~0u)
+        return;
+    if (auto block = snapshot(m)) {
+        cpu.gpr[31] = block;
+        cpu.gpr[3] = 1; // DoWeOwnThisMemory
+        ++counters.snapshots;
+    } else {
+        ++counters.fallbacks;
+    }
+}
+
+inline void validateSource(Memory m, Address block) {
+    if (!poolBlock(m, block) || m.word(block + 36) != SoundTag)
+        return;
+    const auto source = m.word(block + 20), saved = m.word(block + 28);
+    if (source && (saved == ~0u || saved != identity(m, source))) {
+        m.putWord(block + 20, 0);
+        ++counters.staleSources;
+    }
+}
+
+// The player loop already computed the gun-relative vector for the cone test.
+// Replace only the world-origin length consumed by its five-unit comparison.
+template <class Guest> void gunner(Guest &cpu, Memory m) {
+    const auto sp = cpu.gpr[1];
+    if (cpu.lr != GunnerRange || cpu.gpr[31] || cpu.fpr[25] != 5 ||
+        !Memory::contains(sp, 0x58))
+        return;
+    const float x = m.number(sp + 0x48), y = m.number(sp + 0x4c), z = m.number(sp + 0x50);
+    const float distance = std::sqrt(x * x + y * y + z * z);
+    if (std::isfinite(distance)) {
+        cpu.fpr[1] = distance;
+        ++counters.distances;
+    }
+}
+
+// The query reads +0x38 directly. Only Enter/Exit read the count at +0x3c.
+// For mixed overlaps store a tag, up to six prior IDs and the depth in that
+// word. A single ID (including repeated entries) keeps the ordinary count.
+inline bool area(Memory m, Address buddy, unsigned id, bool enter) {
+    if (!Memory::contains(buddy, 0x48))
+        return false;
+    constexpr unsigned Tag = 0x60000000;
+    const auto current = m.word(buddy + 0x38), raw = m.word(buddy + 0x3c);
+    const bool packed = (raw >> 28) == (Tag >> 28);
+    const auto depth = packed ? raw & 15 : raw;
+    std::array<unsigned, 7> ids{};
+    if ((!packed && !zonesEnabled) || !depth || depth > ids.size() || !current || current > 15)
+        return false;
+    if (!id || id > 15 || (enter && depth == ids.size())) {
+        // Restore the native representation before an unsupported transition.
+        if (packed)
+            m.putWord(buddy + 0x3c, depth);
+        return false;
+    }
+    if (!packed && id == current)
+        return false;
+    ids.fill(current);
+    if (packed) {
+        for (unsigned i = 0; i + 1 < depth; ++i)
+            ids[i] = (raw >> (4 * (i + 1))) & 15;
+    }
+    auto count = depth;
+    if (enter) {
+        ids[count++] = id;
+        ++counters.overlaps;
+    } else {
+        auto pos = count;
+        while (pos && ids[pos - 1] != id)
+            --pos;
+        if (!pos)
+            return true; // unmatched exit must not consume another area's entry
+        std::move(ids.begin() + pos, ids.begin() + count, ids.begin() + pos - 1);
+        --count;
+    }
+    const auto active = count ? ids[count - 1] : ~0u;
+    unsigned history = 0;
+    bool mixed = false;
+    for (unsigned i = 0; i + 1 < count; ++i) {
+        mixed |= ids[i] != active;
+        history |= ids[i] << (4 * (i + 1));
+    }
+    m.putWord(buddy + 0x38, active);
+    m.putWord(buddy + 0x3c, mixed ? Tag | history | count : count);
+    return true;
+}
+
+template <class Guest> bool intercept(Guest &cpu) {
+    if (!play::session || !play::session->logical || !cpu.ram || cpu.ram_size < 0x1800000 ||
+        cpu.exception)
+        return false;
+    Memory m{cpu.ram};
+    if (!m.player() || m.word(0x802c1b30))
+        return false;
+    const auto record = cpu.gpr[31];
+    switch (cpu.pc) {
+    case TimerAccepted:
+        if (hearingEnabled)
+            registerSound(cpu, m);
+        break;
+    case TriggerEvent:
+        if (cpu.lr == 0x8011dfdc && soundEvent(cpu.gpr[4]) && Memory::contains(record, 24) &&
+            m.word(record + 16) == 1 && m.word(record + 12) == cpu.gpr[5])
+            validateSource(m, cpu.gpr[5]);
+        break;
+    case ProcessEvent:
+        if (cpu.lr == ProcessEvent && Memory::contains(record, 40) &&
+            soundEvent(m.word(record + 16) >> 16) && m.word(record + 32) == 1)
+            validateSource(m, m.word(record + 20));
+        break;
+    case GunnerRange:
+        if (gunnerEnabled)
+            gunner(cpu, m);
+        break;
+    case EnterArea:
+    case ExitArea:
+        if (cpu.lr == (cpu.pc == EnterArea ? 0x80117d54u : 0x80117e48u) &&
+            area(m, cpu.gpr[3], cpu.gpr[4], cpu.pc == EnterArea)) {
+            cpu.pc = cpu.lr;
+            return true;
+        }
+        break;
+    }
+    return false; // continue the original translated instruction
+}
+} // namespace enhanced::behavior
