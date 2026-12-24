@@ -9,6 +9,8 @@ move out of doorways and lets AI walkers steer around obstacles and choose
 reachable routes between areas. [Enhanced AI](docs/Behavior.md) also keeps
 delayed sounds separate for each listener, measures player proximity from
 mounted guns and restores the correct companion zone after backtracking.
+[Campaign scoring](docs/Scoring.md) keeps an ally’s shotgun pellets from
+taking a player’s hit credit and counts a shell once per enemy hit.
 
 **Bring your own discs.** This repository contains build tools, the Mac frontend,
 tests and documentation. You generate a private ARM64 game module on your Mac.

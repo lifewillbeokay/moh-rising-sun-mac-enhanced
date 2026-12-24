@@ -4,6 +4,7 @@
 #include "Worker.hpp"
 #include "Navigation.hpp"
 #include "Behavior.hpp"
+#include "Scoring.hpp"
 #include "Performance.hpp"
 #include "Saves.hpp"
 #include "VideoCommon/PerformanceMetrics.h"
@@ -493,6 +494,8 @@ int run(const std::vector<fs::path> &discs, const Options &options) {
             if (auto restored = enhanced::saves::recover(options.support / "GC/USA" / name))
                 std::fprintf(stderr, "[enhanced] recovered %d card files\n", restored);
         enhanced::configure(desktop);
+        enhanced::scoring::counters = {};
+        enhanced::scoring::enabled = !std::getenv("RISING_SUN_ORIGINAL_HIT_CREDIT");
         enhanced::behavior::counters = {};
         enhanced::behavior::hearingEnabled = !std::getenv("RISING_SUN_ORIGINAL_HEARING");
         enhanced::behavior::gunnerEnabled = !std::getenv("RISING_SUN_ORIGINAL_GUNNER");
@@ -704,6 +707,9 @@ int run(const std::vector<fs::path> &discs, const Options &options) {
         Pad::GetConfig()->GetController(0)->ClearInputOverrideFunction();
         enhanced::shutdown();
         if (desktop.profiling) {
+            const auto &score = enhanced::scoring::counters;
+            std::fprintf(stderr, "[scoring] shells=%u contacts=%u restored=%u suppressed=%u untracked=%u\n",
+                         score.shells, score.contacts, score.restored, score.suppressed, score.untracked);
             const auto &behavior = enhanced::behavior::counters;
             std::fprintf(stderr, "[behavior] snapshots=%u fallbacks=%u staleSources=%u distances=%u overlaps=%u\n",
                          behavior.snapshots, behavior.fallbacks, behavior.staleSources,
