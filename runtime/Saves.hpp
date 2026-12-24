@@ -2,6 +2,8 @@
 #pragma once
 
 #include <array>
+#include <atomic>
+#include <cerrno>
 #include <cstdio>
 #include <cstring>
 #include <filesystem>
@@ -25,6 +27,46 @@ inline bool regular(const fs::path &file) {
     std::error_code ec;
     return fs::is_regular_file(fs::symlink_status(file, ec));
 }
+// The two US discs share GR8E69. The runtime restores the drive's state,
+// but leaves the mounted image alone. Zero denotes an empty or changing drive.
+inline std::atomic<unsigned> mountedDisc{0};
+constexpr size_t DiscOffset = 12; // StateHeaderLegacy::reserved2 in the pinned runtime.
+inline std::array<char, 4> discTag(unsigned disc) {
+    return {'R', 'S', 'D', char('0' + disc)};
+}
+
+enum class StateDisc { Invalid = -1, Legacy = 0, First = 1, Second = 2 };
+inline StateDisc stateDisc(const fs::path &path) {
+    std::error_code ec;
+    if (!regular(path) || fs::file_size(path, ec) < 1024 || ec)
+        return StateDisc::Invalid;
+    std::array<char, DiscOffset + 4> header{};
+    auto *file = std::fopen(path.c_str(), "rb");
+    if (!file)
+        return StateDisc::Invalid;
+    const bool read = std::fread(header.data(), header.size(), 1, file) == 1;
+    std::fclose(file);
+    if (!read || std::memcmp(header.data(), "GR8E69", 6))
+        return StateDisc::Invalid;
+    const auto *tag = header.data() + DiscOffset;
+    if (!std::memcmp(tag, discTag(1).data(), 4))
+        return StateDisc::First;
+    if (!std::memcmp(tag, discTag(2).data(), 4))
+        return StateDisc::Second;
+    return std::memcmp(tag, "RSD", 3) ? StateDisc::Legacy : StateDisc::Invalid;
+}
+inline const char *loadError(StateDisc required, unsigned mounted) {
+    if (required == StateDisc::Invalid)
+        return "No usable Rising Sun state in this slot";
+    if (!mounted)
+        return "Wait for disc insertion before loading";
+    if (required == StateDisc::First && mounted != 1)
+        return "Insert Disc 1 before loading this state";
+    if (required == StateDisc::Second && mounted != 2)
+        return "Insert Disc 2 before loading this state";
+    return nullptr;
+}
+
 inline bool validCard(const fs::path &path) {
     if (!regular(path))
         return false;
@@ -90,9 +132,16 @@ inline bool repair(const fs::path &path) {
         return false;
     auto damaged = path.string() + ".damaged";
     std::error_code ec;
-    if (::link(path.c_str(), damaged.c_str()) != 0 &&
-        !(regular(damaged) && fs::equivalent(path, damaged, ec)))
-        return false;
+    for (unsigned suffix = 0;; ++suffix) {
+        const auto copy = suffix ? damaged + "." + std::to_string(suffix) : damaged;
+        if (::link(path.c_str(), copy.c_str()) == 0)
+            break;
+        if (errno != EEXIST)
+            return false;
+        // A prior attempt may have archived this very file before failing.
+        if (regular(copy) && fs::equivalent(path, copy, ec))
+            break;
+    }
     return writeCard(
         path,
         [&](FILE *out) {

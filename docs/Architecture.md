@@ -194,8 +194,12 @@ keeps pending assignments separate from the live input map. Opening the
 overlay releases mouse capture, clears held inputs and pauses a running
 core. Focus loss can share that pause. Only the owner resumes it.
 Back / Options opens the overlay. Menu still drives GameCube Start. Confirming a change updates the input map under the
-pad lock. Closing the overlay waits for controller buttons to be released
-before forwarding them to the game. Existing key and controller preferences
+pad lock. After focus loss, reconnect, state load or closing the overlay,
+the first controller sample identifies held buttons and deflected sticks.
+Each becomes available again independently on release or return to its
+dead zone. Back is included so a held button cannot reopen Settings.
+The keyboard uses side-specific flags for Shift, Option and Control when
+available, including during binding capture. Existing key and controller preferences
 remain readable. Repeated unbound slots are valid, duplicate bindings are
 rejected, and obsolete or invalid maps fall back to their defaults.
 
@@ -253,7 +257,21 @@ declared size, then links the old generation to a backup before the final
 rename. Failed card writes stay dirty for retry. The runtime compresses state
 files on its writer thread. Enhanced checks the write and close results
 before replacing the slot. Loaded card filenames are resolved under the
-active session’s card directory. The state format stays unchanged.
+active session’s card directory. Recovery keeps each damaged card file
+under a separate name. A retry can reuse a hard link to the same file.
+
+Both US discs share a game ID. The DVD thread serializes whether a disc
+is present, but a restore keeps the currently mounted image. Enhanced
+tracks the inserted volume and treats the drive as unavailable from the
+start of a disc change until insertion. The CPU captures the disc number
+with the snapshot, before the background writer runs. The writer puts
+`RSD1` or `RSD2` in the existing four-byte `StateHeaderLegacy::reserved2`
+field. The header size, payload offset and compressed data layout are
+unchanged. Compile-time assertions check that field against the pinned
+runtime. The UI checks the number before resetting input. The runtime
+checks again after queued saves complete and before replacing guest
+state. Untagged snapshots remain loadable with either disc. Classic
+does not tag or check snapshots.
 
 ## Matching project
 

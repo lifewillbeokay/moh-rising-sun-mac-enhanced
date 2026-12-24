@@ -2,6 +2,7 @@
 #import <AppKit/AppKit.h>
 #import <GameController/GameController.h>
 #import <CoreGraphics/CoreGraphics.h>
+#import <IOKit/hidsystem/IOLLEvent.h>
 #include "Options.hpp"
 #include "Saves.hpp"
 #import <QuartzCore/QuartzCore.h>
@@ -111,6 +112,30 @@ NSDictionary *keyOptions() {
         @126 : @"↑"
     };
 }
+// Generic AppKit flags remain set while the opposite key is held. Use
+// the device bits when available, including while listening for a binding.
+bool modifierDown(int code, NSEventModifierFlags flags) {
+    auto pressed = [flags](NSUInteger common, NSUInteger side, NSUInteger other) {
+        return (flags & common) && (!(flags & (side | other)) || (flags & side));
+    };
+    switch (code) {
+    case 56:
+        return pressed(NSEventModifierFlagShift, NX_DEVICELSHIFTKEYMASK, NX_DEVICERSHIFTKEYMASK);
+    case 60:
+        return pressed(NSEventModifierFlagShift, NX_DEVICERSHIFTKEYMASK, NX_DEVICELSHIFTKEYMASK);
+    case 58:
+        return pressed(NSEventModifierFlagOption, NX_DEVICELALTKEYMASK, NX_DEVICERALTKEYMASK);
+    case 61:
+        return pressed(NSEventModifierFlagOption, NX_DEVICERALTKEYMASK, NX_DEVICELALTKEYMASK);
+    case 59:
+        return pressed(NSEventModifierFlagControl, NX_DEVICELCTLKEYMASK, NX_DEVICERCTLKEYMASK);
+    case 62:
+        return pressed(NSEventModifierFlagControl, NX_DEVICERCTLKEYMASK, NX_DEVICELCTLKEYMASK);
+    default:
+        return false;
+    }
+}
+
 template <class T> NSArray *encode(const T &values) {
     NSMutableArray *result = [NSMutableArray array];
     for (int n : values)
@@ -196,7 +221,8 @@ Pad readPad(GCExtendedGamepad *p) {
     RisingOverlay *overlay;
     Options options;
     Pad previous;
-    bool optionsHeld, waitForRelease;
+    bool optionsHeld;
+    PadRelease releaseGate;
     NSTimer *timer;
     id monitor;
     bool captured, overlayChecked, enteredMission;
@@ -319,7 +345,7 @@ Pad readPad(GCExtendedGamepad *p) {
     if (overlay) {
         [overlay removeFromSuperview];
         overlay = nil;
-        waitForRelease = true;
+        releaseGate.arm();
     } else {
         options.select(Keyboard);
         overlay = [[RisingOverlay alloc] initWithFrame:window.contentView.bounds];
@@ -343,10 +369,15 @@ Pad readPad(GCExtendedGamepad *p) {
     NSDictionary *attributes = [NSFileManager.defaultManager attributesOfItemAtPath:@(path.c_str())
                                                                               error:nil];
     NSDate *date = attributes.fileModificationDate;
-    return date ? [NSDateFormatter localizedStringFromDate:date
-                                                 dateStyle:NSDateFormatterShortStyle
-                                                 timeStyle:NSDateFormatterShortStyle]
-                : @"Unavailable";
+    const auto disc = saves::stateDisc(path);
+    if (!date || disc == saves::StateDisc::Invalid)
+        return @"Unavailable";
+    NSString *time = [NSDateFormatter localizedStringFromDate:date
+                                                    dateStyle:NSDateFormatterShortStyle
+                                                    timeStyle:NSDateFormatterShortStyle];
+    if (disc == saves::StateDisc::Legacy)
+        return time;
+    return [NSString stringWithFormat:@"Disc %d  ·  %@", int(disc), time];
 }
 
 - (NSString *)bindingName:(int)value {
@@ -721,7 +752,9 @@ Pad readPad(GCExtendedGamepad *p) {
     [self drawOptions];
 }
 
-- (void)pad:(const Pad &)state back:(bool)back {
+- (void)pad:(const Pad &)raw back:(bool)back {
+    auto state = raw;
+    releaseGate.filter(state, back, session->input.deadzone);
     if (back || std::abs(state.x) > 0.2 || std::abs(state.y) > 0.2 || std::abs(state.cx) > 0.2 ||
         std::abs(state.cy) > 0.2 ||
         std::any_of(state.buttons.begin(), state.buttons.end(), [](double v) { return v > 0.2; }))
@@ -761,12 +794,6 @@ Pad readPad(GCExtendedGamepad *p) {
         }
         return;
     }
-    if (waitForRelease) {
-        if (back || std::any_of(state.buttons.begin(), state.buttons.end(),
-                                [](double v) { return v > 0.15; }))
-            return;
-        waitForRelease = false;
-    }
     std::lock_guard lock(session->mutex);
     session->input.physical = state;
 }
@@ -788,6 +815,7 @@ Pad readPad(GCExtendedGamepad *p) {
                        : @"Port 1  ·  No gamepad connected";
     previous = {};
     optionsHeld = false;
+    releaseGate.arm();
     if (overlay)
         [self drawOptions];
     std::lock_guard lock(session->mutex);
@@ -843,6 +871,8 @@ Pad readPad(GCExtendedGamepad *p) {
 }
 - (void)clear:(NSNotification *)note {
     [self releasePointer];
+    if (note)
+        releaseGate.arm();
     if (overlay && note) {
         options.cancel();
         [self drawOptions];
@@ -875,6 +905,8 @@ Pad readPad(GCExtendedGamepad *p) {
                     [self save];
                 } else if (!checkpoint(*session, 0, code == 100))
                     NSBeep();
+                else if (code == 100)
+                    releaseGate.arm();
             }
             return nil;
         }
@@ -891,9 +923,7 @@ Pad readPad(GCExtendedGamepad *p) {
         }
         if (overlay) {
             if (modifier && options.mode == Listening && options.page == Keyboard &&
-                keyOptions()[@(code)] &&
-                event.modifierFlags & (NSEventModifierFlagShift | NSEventModifierFlagOption |
-                                       NSEventModifierFlagControl))
+                modifierDown(code, event.modifierFlags))
                 [self assign:code];
             if (down &&
                 (!event.isARepeat || (code >= 123 && code <= 126 && options.mode == Browse)))
@@ -905,10 +935,7 @@ Pad readPad(GCExtendedGamepad *p) {
         if (std::find(in.keys.begin(), in.keys.end(), code) == in.keys.end())
             return event;
         if (modifier) {
-            const auto mask = code == 56 || code == 60   ? NSEventModifierFlagShift
-                              : code == 58 || code == 61 ? NSEventModifierFlagOption
-                                                         : NSEventModifierFlagControl;
-            in.held[code] = (event.modifierFlags & mask) && !in.held[code];
+            in.held[code] = modifierDown(code, event.modifierFlags);
         } else if (!event.isARepeat)
             in.held[code] = down;
         return nil;
@@ -1143,6 +1170,23 @@ Pad readPad(GCExtendedGamepad *p) {
         return;
     switch (testStep) {
     case 0: {
+        // Simulate loss of focus with the trigger and Back still held. Both
+        // must be released before re-entering play or opening settings.
+        Pad held;
+        held.buttons[RightTrigger] = 1;
+        [self clear:[NSNotification notificationWithName:NSWindowDidResignKeyNotification
+                                                  object:window]];
+        [self pad:held back:true];
+        bool safe = !overlay && !session->input.physical.buttons[RightTrigger];
+        [self pad:Pad {} back:false];
+        [self pad:held back:false];
+        safe &= session->input.physical.buttons[RightTrigger] == 1;
+        [self pad:Pad {} back:false];
+        const auto rightShift = NSEventModifierFlagShift | NX_DEVICERSHIFTKEYMASK;
+        safe &= modifierDown(60, rightShift) && !modifierDown(56, rightShift) &&
+                !modifierDown(58, rightShift);
+        std::fprintf(stderr, "[options] focus_guard=%d\n", safe);
+
         // Drive the change callback and check its effect in this same
         // AppKit turn, before the polling timer can copy a snapshot.
         auto *pad = controller.extendedGamepad;

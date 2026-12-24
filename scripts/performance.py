@@ -61,6 +61,8 @@ def register(folder, state, case):
         header = f.read(47)
     if header[:6] != b"GR8E69" or header[32:39] != b"Dolphin" or state.stat().st_size < 1024:
         raise ValueError("Expected a trusted local GR8E69 runtime state, not a card file")
+    if header[12:15] == b"RSD" and header[15:16] != str(case["disc"]).encode():
+        raise ValueError("Checkpoint disc does not match the requested disc")
     folder.mkdir(parents=True, exist_ok=True)
     record = folder / (case["name"] + ".json")
     if record.exists():

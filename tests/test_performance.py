@@ -48,6 +48,17 @@ class PerformanceTests(unittest.TestCase):
             with self.assertRaises(ValueError):
                 perf.library(folder, [])
 
+    def test_tagged_state_requires_matching_disc_before_import(self):
+        case, _ = fixture()
+        with tempfile.TemporaryDirectory() as tmp:
+            state = Path(tmp) / "quick.sav"
+            data = b"GR8E69" + bytes(6) + b"RSD2" + bytes(16) + b"Dolphin" + bytes(1024)
+            state.write_bytes(data)
+            with self.assertRaisesRegex(ValueError, "disc"):
+                perf.register(Path(tmp) / "library", state, case)
+            entry = perf.register(Path(tmp) / "library", state, dict(case, disc=2, mission=9))
+            self.assertEqual(entry["disc"], 2)
+
     def test_choose_window(self):
         case, log = fixture()
         self.assertEqual(perf.window(log, case), (320, 560))

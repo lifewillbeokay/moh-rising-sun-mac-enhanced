@@ -27,7 +27,7 @@ class EnhancedTests(unittest.TestCase):
             states = root / "StateSaves"
             states.mkdir()
             for slot in ("quick", "slot-1"):
-                (states / f"GR8E69-{slot}.sav").write_bytes(b"GR8E69" + bytes(1024))
+                (states / f"GR8E69-{slot}.sav").write_bytes(b"GR8E69" + bytes(6) + b"RSD1" + bytes(1024))
             captures = []
             for name, w, h in (("gameplay", 16, 9), ("16x10", 16, 10), ("21x9", 21, 9),
                                ("paused", 16, 9)):
@@ -40,6 +40,7 @@ class EnhancedTests(unittest.TestCase):
 [menu] paused=1 ratio=2 foot=0 playing=0
 [menu] paused=0 ratio=2 foot=1 playing=1
 [options] callback=1
+[options] focus_guard=1
 [options] quick_rewind=1
 [options] slot_rewind=1 resumed=1
 [features] flags=35 foot=1 wide=1 samples=2 ratio=2 yaw=-3.000
@@ -48,7 +49,7 @@ class EnhancedTests(unittest.TestCase):
 [features] flags=127 foot=1 wide=1 samples=2 ratio=1 yaw=-3.021
 [features] flags=127 foot=1 wide=1 samples=2 ratio=3 yaw=-3.021"""
             check_features(log, root, captures)
-            for marker in ("panel=1", "prompts=1", "callback=1", "paused=1", "resumed=1",
+            for marker in ("panel=1", "prompts=1", "callback=1", "focus_guard=1", "paused=1", "resumed=1",
                            "quick_rewind=1", "slot_rewind=1", "flags=127", "samples=4",
                            "ratio=1", "ratio=3", "yaw=-3.014", "yaw=-3.021"):
                 with self.subTest(marker=marker), self.assertRaises(ValueError):
@@ -63,7 +64,11 @@ class EnhancedTests(unittest.TestCase):
             with self.assertRaises(ValueError):
                 check_features(log, root, captures)
             captures[-1].write_bytes(captures[0].read_bytes())
-            (states / "GR8E69-quick.sav").unlink()
+            quick = states / "GR8E69-quick.sav"
+            quick.write_bytes(quick.read_bytes().replace(b"RSD1", b"RSD2"))
+            with self.assertRaises(ValueError):
+                check_features(log, root, captures)
+            quick.unlink()
             with self.assertRaises(ValueError):
                 check_features(log, root, captures)
 

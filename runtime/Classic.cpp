@@ -71,11 +71,13 @@ bool enhanced::checkpoint(Session &session, int slot, bool load) {
         Core::DisplayMessage("Wait for gameplay before saving or loading", 3000);
         return false;
     }
+    if (!saves::mountedDisc) {
+        Core::DisplayMessage("Wait for disc insertion before saving or loading", 3000);
+        return false;
+    }
     if (load) {
-        char id[6];
-        if (!saves::regular(path) || !std::ifstream(path, std::ios::binary).read(id, 6) ||
-            std::memcmp(id, "GR8E69", 6)) {
-            Core::DisplayMessage("No Rising Sun state in this slot", 3000);
+        if (const char *error = saves::loadError(saves::stateDisc(path), saves::mountedDisc)) {
+            Core::DisplayMessage(error, 5000);
             return false;
         }
         {

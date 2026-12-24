@@ -52,7 +52,7 @@ def check_features(log, session, captures):
         raise ValueError("One-second gameplay stall or host pause counted as a frame")
     for marker in (
         "panel=1 prompts=1", "quick_rewind=1", "paused=1",
-        "slot_rewind=1 resumed=1", "callback=1",
+        "slot_rewind=1 resumed=1", "callback=1", "focus_guard=1",
     ):
         if f"[options] {marker}" not in log:
             raise ValueError(f"Missing settings evidence {marker}")
@@ -64,8 +64,9 @@ def check_features(log, session, captures):
         if not path.is_file() or path.stat().st_size < 1024:
             raise ValueError(f"Missing state {slot}")
         with path.open("rb") as state:
-            if state.read(6) != b"GR8E69":
-                raise ValueError(f"Incorrect state {slot}")
+            header = state.read(16)
+            if header[:6] != b"GR8E69" or header[12:16] != b"RSD1":
+                raise ValueError(f"Incorrect state or disc for {slot}")
     if log.count("[galaxypad-checkpoint] released_undo_bytes=") < 3:
         raise ValueError("Incomplete state restores")
     yaw = {}
