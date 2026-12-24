@@ -1,5 +1,9 @@
 # Validating Rising Sun Enhanced
 
+Use the [campaign performance suite](Performance.md) to check the nine
+solo missions, compare builds and interpret local slowdown reports. Run the
+fresh-card test as well. A checkpoint skips boot, menus and initial loading.
+
 ## Reproduce a boot
 
 Run the source tests from the repository root with `python3 -m unittest discover -s tests -v`.
@@ -104,7 +108,10 @@ In addition to the [clock checks](#measure-game-speed), both the frame rate
 and the game's update rate must average 29.5–30.5 per second. Each rolling
 window must stay between 28.5 and 31.5. At most 1% of frame intervals may
 reach 50 ms and none may reach 100 ms. These are regression thresholds for
-the opening route. They do not change the resolution or clock at runtime.
+the opening route. The fresh campaign must also switch from the original
+CPU budget to the Enhanced budget without rebuilding the ARM64 dispatcher.
+A settings mismatch caused four rebuilds and a 134 ms hitch at update 176
+during development. Loading a mid-mission checkpoint skips this transition.
 
 [RecompCore PR 77](https://github.com/chrissotraidis/RecompCore/pull/77) measures
 how long frames stay on a display even when the game is running at full
@@ -128,7 +135,7 @@ The commands below use the first-person checkpoint at update 2063 and the
 opening checkpoint at 1673. Never commit these files.
 
 ```sh
-python3 scripts/smoke.py --features --deck-state /path/to/combat.sav --seconds 36
+python3 scripts/smoke.py --features --deck-state /path/to/combat.sav --seconds 40
 python3 scripts/smoke.py --wide --deck-state /path/to/action.sav --seconds 34
 python3 scripts/smoke.py --wide --deck-state /path/to/combat.sav --seconds 34
 ```
@@ -137,7 +144,13 @@ The feature run exercises the controller callback before the timer can
 poll, F9, the mapped key guide, captured mouse motion, Q to aim, F5, F8
 and slot 1 through Settings. The test checks logical time before and after
 both loads, a stable update while Settings owns the pause and resumption
-afterward. The game must turn 0.014 radians for seven points of motion and
+afterward. It also presses Menu on the virtual controller to enter the
+game's pause menu and Return to resume. Both transitions must preserve
+16:9, and the paused capture must keep that ratio. Check for continuous
+dimming at the edges, centered text and an unchanged world camera.
+The packaged test captured 2389 × 1344 both during pause and after
+resuming. The full shade and centered labels were visible on the deck.
+The game must turn 0.014 radians for seven points of motion and
 0.007 when aimed. The test checks the world and weapon camera hooks, text
 and sprite correction, both optional HUD draws, live 2× and 4× sample
 counts and PNG dimensions for 16:10, 21:9 and 16:9. Inspect the local
@@ -173,10 +186,11 @@ fresh-card benchmark first. It exercises startup, menus, profile creation
 and the transition into the mission. A restored state skips all of these.
 
 The optional second test uses a local RecompCore checkpoint from the same
-build family and US disc. Keep it private. The two fixtures are the
-opening explosion at logical update 1673 and the first-person view at
-2063. The timing checks require those specific mission updates. Other
-snapshots made from F1 → Saves can still be used for manual play testing.
+build family and US disc. Keep it private. Supported fixtures are the
+opening explosion at logical update 1673, first-person combat at 2063,
+the late deck at 9599 and the Pearl Harbor boat at 619. Timing checks
+require those specific mission updates. You can still use other
+snapshots from F1 → Saves for manual play testing.
 A GCI profile stores progress separately from the machine state.
 
 ```sh
@@ -191,17 +205,82 @@ Each command starts a fresh process and disposable card, restores once at
 12 seconds, and leaves the virtual controller neutral. The probe samples
 each distinct mission update at video retrace. The first retrace can see
 the saved update or its successor. The opening uses updates 1710–1920
-and the fixed first-person camera uses 2140–2490. Those boundaries omit
-the restore and initial pipeline preparation. The final capture happens
-after sampling. The test checks the actual EFB width throughout the
+and the fixed first-person camera uses 2140–2490. The late deck uses
+9640–9990 and the boat uses 645–995, including the explosion.
+The intervals exclude the restore and initial pipeline preparation.
+The final capture happens after sampling. The test checks the actual EFB width throughout the
 window, elapsed wall time, rendered frames, game updates, the 486 MHz
 clock, renderer gaps and audio DMA underruns. It reuses the frame pacing
 limits with rolling 150-update windows, requires 99–101% clock speed
-and allows zero new underruns. The `--static-only` control reports
+and allows zero new underruns. It also counts updates longer than
+41.67 ms in guest time, halfway between two and three NTSC fields.
+The replay fails if more than 1% of updates are late, even when catch-up
+hides the loss in the average. The `--static-only` control reports
 performance without enforcing those targets. Both modes check for
 continuous game updates and the expected CPU dispatch policy. A restore
 can cause a visible hitch before measurement. For example, the packaged
 3× opening replay logged a 102 ms gap at update 1674.
+
+### Late deck and Pearl Harbor
+
+Run these checks on a quiet Mac with the two private checkpoints.
+`--widescreen` selects 16:9, 100% field width and no MSAA.
+`--wide` still exercises 110% and 2× MSAA. `--original-budget` reports
+the comparison without enforcing the performance thresholds.
+
+```sh
+python3 scripts/smoke.py --deck-state /path/to/late-deck.sav --widescreen --seconds 32
+python3 scripts/smoke.py --deck-state /path/to/boat.sav --widescreen --seconds 32 --original-budget
+python3 scripts/smoke.py --deck-state /path/to/boat.sav --widescreen --seconds 32
+```
+
+On the 16 GB M1 MacBook Air the following 350-update windows used 3×
+resolution (1,920 pixels), 16:9, 100% field width and MSAA off. The
+control used the previous dispatch ranges and SDL polling at 100% budget. The
+first Enhanced runs preceded the fix for cache rebuilds on settings changes.
+
+| Checkpoint and build | FPS | Clock | Late updates | Host gaps ≥50 ms | DMA underruns |
+| --- | ---: | ---: | ---: | ---: | ---: |
+| Late deck, control | 29.72 | 99.16% | 0 | 0 | 3 |
+| Late deck, Enhanced | 30.00 | 100.09% | 0 | 0 | 0 |
+| Boat, control | 28.47 | 100.00% | 37 | 34 | 0 |
+| Boat, Enhanced with Original CPU budget | 28.46 | 100.00% | 37 | 30 | 0 |
+| Boat, Enhanced | 29.97 | 100.00% | 0 | 0 | 0 |
+
+The boat average hides a distinct slowdown. Between updates 650 and 687
+the control took 1.852 seconds to draw 37 frames (19.98 FPS). All 37
+updates took three video fields. Enhanced at the original CPU budget
+also measured 19.98 FPS. The packaged Enhanced build with the 150%
+budget drew those frames in 1.234 seconds (29.99 FPS). The game clock
+stayed within 0.1% of real time in all three runs. The 350-update
+packaged boat replay also passed at 29.97 FPS with no late updates,
+long frames or DMA underruns.
+
+Separate 3× runs at 110% field width and 2× MSAA measured 29.97 FPS at
+the opening explosion and 30.06 FPS on the late deck. Both had zero
+late updates, gaps of 50 ms or more and DMA underruns.
+
+A packaged late-deck repeat at 100% field width with MSAA off measured
+29.97 FPS and zero late updates. It failed the audio check with one DMA
+underrun at update 9708 during a 42.9 ms interval. The same build
+passed on repeat at 29.97 FPS, 100.00% speed, zero late updates, zero
+long frames and zero underruns.
+
+A separate fresh campaign run failed when it lost focus at update 1089.
+That frame took
+1,027 ms with 25.5 ms of game-thread CPU time. The trace cannot identify
+the cause of the wait. A fresh-profile repeat at 3× and 4:3 completed
+52 seconds of active play at 29.97 FPS and 100.00% speed. It had zero
+long frames, DMA underruns or dispatcher rebuilds at the CPU budget
+transition. The repeated run did not exercise the same focus change.
+
+The late-deck save starts on foot beside the mounted gun. Neither
+neutral replay reproduces the lowest live readings or exercises
+sustained aiming and firing. These
+numbers describe short windows after loading, with no claim about the
+whole mission, controller hardware or thermal behavior over a long session.
+
+### Earlier opening benchmarks
 
 On a 16 GB M1 MacBook Air, the original opening measured 20.01–20.90
 FPS at 3× and 20.00–21.21 FPS at 1×. At both scales the CPU thread was

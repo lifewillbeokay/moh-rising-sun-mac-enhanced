@@ -41,7 +41,10 @@ function(classic_idle)
       !lockstep_enabled && !dispatch_trace && !m_guest.host_call &&
       !m_direct_boundary_enabled && m_forced_fallback_ranges.empty() &&
       enhanced::dispatch::route(*m_module, m_chunk_lookup_table))
-    std::fprintf(stderr, "[enhanced] ARM64 rendering ranges active\n");]=]
+  {
+    enhanced::dispatch::active = true;
+    std::fprintf(stderr, "[enhanced] ARM64 rendering ranges active\n");
+  }]=]
         routed "${patched}")
     if(routed STREQUAL patched)
         message(FATAL_ERROR "RecompCore dispatch setup not found")
@@ -199,8 +202,102 @@ function(enhanced_pause_title)
     enhanced_source(moderngekko DolphinNoGUI/PlatformMacos.mm
         ad5d4a156f737cdca1d3fca3935ead6b991469e1df30de3319a0b4f97b271fa9 Play.hpp
         [=[@"Paused — Misc > Toggle pause to resume"]=]
-        [=[(enhanced::play::session ? @"Paused" : @"Paused — Misc > Toggle pause to resume")]=])
+        [=[(enhanced::play::session ? @"Paused" : @"Paused — Misc > Toggle pause to resume")]=]
+        [=[[m_window makeKeyAndOrderFront:NSApp];
+  [m_window makeMainWindow];
+  [NSApp activateIgnoringOtherApps:YES];]=]
+        [=[if (enhanced::play::session && enhanced::play::session->testing)
+    [m_window orderBack:nil];
+  else
+  {
+    [m_window makeKeyAndOrderFront:NSApp];
+    [m_window makeMainWindow];
+    [NSApp activateIgnoringOtherApps:YES];
+  }]=])
     set_source_files_properties("${CMAKE_BINARY_DIR}/enhanced_PlatformMacos.mm"
         TARGET_DIRECTORY moderngekko PROPERTIES COMPILE_OPTIONS "-fobjc-arc")
 endfunction()
 cmake_language(DEFER CALL enhanced_pause_title)
+
+# Enhanced receives gamepad input through GameController and hotplug
+# notifications in AppKit. Leave SDL's separate device loop to Classic.
+function(enhanced_input)
+    enhanced_source(inputcommon InputCommon/ControllerInterface/ControllerInterface.cpp
+        380b8111dfe886d5db759306bc5bcf58b8b022a9426dc6ff2aa77d23636ed1d6 Play.hpp
+        "m_input_backends.emplace_back(ciface::SDL::CreateInputBackend(this));"
+        [=[if (!enhanced::play::session)
+    m_input_backends.emplace_back(ciface::SDL::CreateInputBackend(this));]=])
+endfunction()
+cmake_language(DEFER CALL enhanced_input)
+
+function(enhanced_menu_quad)
+    enhanced_source(videocommon VideoCommon/VertexManagerBase.cpp
+        11d6fda5df32082bf08cbc008ff9a2adfdeffcc0331aec4b6c5d7a18dcb1a477 Play.hpp
+        "vertex_shader_manager.SetConstants(texture_names, xf_state_manager);"
+        [=[vertex_shader_manager.SetConstants(texture_names, xf_state_manager);
+  if (enhanced::play::session && enhanced::play::session->pausedView &&
+      xfmem.projection.type == ProjectionType::Orthographic &&
+      m_index_generator.GetNumVerts() == 4)
+  {
+    const auto& decl = VertexLoaderManager::GetCurrentVertexFormat()->GetVertexDeclaration();
+    if (decl.stride == 24 && decl.position.enable && decl.position.type == ComponentFormat::Float &&
+        decl.position.offset == 0 && decl.position.components >= 2 && decl.colors[0].enable &&
+        decl.texcoords[0].enable && m_cur_buffer_pointer - m_base_buffer_pointer == 4 * decl.stride)
+      enhanced::play::widenPauseShade(*enhanced::play::session, m_base_buffer_pointer,
+                                      decl.colors[0].offset);
+  }]=])
+endfunction()
+cmake_language(DEFER CALL enhanced_menu_quad)
+
+# ARM64 asks about the destination of each block. Consult the same live
+# table as the static dispatcher on the verified Enhanced RAM path.
+function(enhanced_yield)
+    enhanced_source(core Core/PowerPC/StaticRecomp/StaticRecompCore.cpp
+        15fd513a3c03c4031b02f99a726211edbd5c2de52e2e166e80398ffc8a5e9234 Dispatch.hpp
+        "if (m_module_active && DispatchableAt(address))"
+        [=[if (enhanced::dispatch::active && m_module_active && !m_has_rel_modules &&
+      !m_module_source.host_call_contains && m_forced_fallback_ranges.empty() &&
+      address - 0x80000000u < m_lookup_ram_size)
+  {
+    const auto i = (address - 0x80000000u) >> 2;
+    if (i < m_chunk_lookup_table.size())
+    {
+      const int chunk = m_chunk_lookup_table[i];
+      if (chunk < 0)
+        return false;
+      if (m_chunk_state[chunk] == CHUNK_VERIFIED)
+        return true;
+    }
+  }
+  if (m_module_active && DispatchableAt(address))]=])
+endfunction()
+cmake_language(DEFER CALL enhanced_yield)
+
+# Observe existing Metal waits and command completions without adding fences.
+function(enhanced_metal_timing)
+    enhanced_source(videometal VideoBackends/Metal/MTLGfx.mm
+        4321849065052be71571541050e4d64205f7a1adb5dfab42ad9b9618f48ca948 MetalTiming.hpp
+        [=[m_drawable = MRCRetain([m_layer nextDrawable]);]=]
+        [=[{ enhanced::perf::Timer timer(enhanced::perf::local.drawable); m_drawable = MRCRetain([m_layer nextDrawable]); }]=]
+        [=[auto lib = MRCTransfer([g_device newLibraryWithSource:]=]
+        [=[enhanced::perf::Timer timer(enhanced::perf::local.compile);
+      auto lib = MRCTransfer([g_device newLibraryWithSource:]=])
+    enhanced_source(videometal VideoBackends/Metal/MTLObjectCache.mm
+        cf2fd49ebfcbe0699c086e7078bb5b98ad777bd1c00a26f16896e6feab6043c7 MetalTiming.hpp
+        [=[MTLRenderPipelineReflection* reflection = nullptr;]=]
+        [=[enhanced::perf::Timer timer(enhanced::perf::local.compile);
+      MTLRenderPipelineReflection* reflection = nullptr;]=])
+    enhanced_source(videometal VideoBackends/Metal/MTLStateTracker.mm
+        79f8f187dd10b4776090b0b7bf9c1d727f0a9657bcd46c126c93aaeb87d44040 MetalTiming.hpp
+        [=[[m_last_render_cmdbuf waitUntilCompleted];]=]
+        [=[{ enhanced::perf::Timer timer(enhanced::perf::local.waits); [m_last_render_cmdbuf waitUntilCompleted]; }]=]
+        [=[if ([buf status] == MTLCommandBufferStatusError)]=]
+        [=[if (enhanced::perf::enabled && [buf status] == MTLCommandBufferStatusCompleted)
+          enhanced::perf::completed([buf GPUEndTime] - [buf GPUStartTime]);
+        if ([buf status] == MTLCommandBufferStatusError)]=])
+    enhanced_source(videometal VideoBackends/Metal/MTLTexture.mm
+        fcca51b4c765721fd242cb2f25620418bd3d98be69cbd82df1814985c7fb4ace MetalTiming.hpp
+        [=[[m_wait_buffer waitUntilCompleted];]=]
+        [=[{ enhanced::perf::Timer timer(enhanced::perf::local.waits); [m_wait_buffer waitUntilCompleted]; }]=])
+endfunction()
+cmake_language(DEFER CALL enhanced_metal_timing)

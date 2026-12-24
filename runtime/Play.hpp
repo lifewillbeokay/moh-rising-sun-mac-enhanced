@@ -41,6 +41,19 @@ struct Memory {
         v = __builtin_bswap32(v);
         std::memcpy(ram + (address - 0x80000000u), &v, 4);
     }
+    struct Progress {
+        unsigned mission, level, shots, timer;
+    };
+    Progress progress() const {
+        const auto profile = word(0x802f80c8); // g_GameSettings.profile
+        if (!contains(profile, 0x31764))
+            return {};
+        // Live SSaveData.stats at +0xe0. The separate levelStats snapshot
+        // is the previous baseline used when calculating cumulative results.
+        const auto save = word(profile + 0x31664);
+        return {save >> 24, (save >> 16) & 255, word(profile + 0x31744) >> 16,
+                word(profile + 0x31760)};
+    }
     uint32_t player() const {
         auto p = word(0x803e6d98); // g_scene.GetPlayer(0)
         return word(0x802c1b3c) == 1 && contains(p, 0x1e00) ? p : 0;
@@ -60,6 +73,25 @@ struct Memory {
         return contains(weapon, 0x310) ? int(word(weapon + 0x30c) & 0xffff) : -1;
     }
 };
+
+struct PlayState {
+    uint32_t logical, shell, state;
+    bool mission, paused;
+};
+
+inline PlayState readState(Memory mem) {
+    if (!mem.ram)
+        return {};
+    const auto state = mem.word(0x802c5208);
+    const auto logical = mem.word(0x802c526c);
+    const auto shell = mem.word(0x802f9ce4);
+    const bool level = !shell && (state == 2 || state == 3) && mem.word(0x803e7554) &&
+                       !mem.word(0x802c51f0) && logical > 3 && logical < 1000000;
+    // CPauseMenu::paused overlays the mission. Its separate inMenu flag
+    // also covers saving and must not enable the gameplay camera by itself.
+    const bool paused = level && mem.word(0x802f8050);
+    return {logical, shell, state, level && !paused && !mem.word(0x802f8058), paused};
+}
 
 struct Hud {
     unsigned last = 0;
@@ -108,7 +140,8 @@ inline void facing(Session &s, Memory mem, uint32_t p) {
 // Return true only to return from one of two optional HUD draw calls.
 template <class Guest> bool intercept(Guest &cpu) {
     auto *s = session;
-    if (!s || !s->logical || !cpu.ram || cpu.ram_size < 0x1800000 || cpu.exception)
+    if (!s || (!s->logical && !(s->pausedView && cpu.pc == 0x8012c4dc)) || !cpu.ram ||
+        cpu.ram_size < 0x1800000 || cpu.exception)
         return false;
     Memory mem{cpu.ram};
     auto p = mem.player();
@@ -154,6 +187,31 @@ template <class Guest> bool intercept(Guest &cpu) {
     }
     return false;
 }
+// The pause screen draws a translucent shade and its icons with the same
+// projection. Only expand the verified full-screen strip in the decoded
+// Metal vertex buffer. Leave every other draw and guest RAM untouched.
+inline bool widenPauseShade(const Session &s, unsigned char *vertices, int colorOffset) {
+    constexpr int stride = 24;
+    if (!s.pausedView || !s.wide || colorOffset < 8 || colorOffset > stride - 4)
+        return false;
+    for (int i = 0; i < 4; ++i) {
+        const auto *v = vertices + i * stride;
+        float xy[2];
+        uint32_t color;
+        std::memcpy(xy, v, sizeof(xy));
+        std::memcpy(&color, v + colorOffset, sizeof(color));
+        if (xy[0] != (i % 2 ? 640.f : 0.f) || xy[1] != (i < 2 ? 0.f : 448.f) ||
+            color != 0x6effffffu)
+            return false;
+    }
+    const float half = 320.f * widthFactor(s.activeAspect);
+    for (int i = 0; i < 4; ++i) {
+        const float x = 320.f + (i % 2 ? half : -half);
+        std::memcpy(vertices + i * stride, &x, sizeof(x));
+    }
+    return true;
+}
+
 inline float orthoFactor(float depth) {
     if (depth >= 0)
         return 1;

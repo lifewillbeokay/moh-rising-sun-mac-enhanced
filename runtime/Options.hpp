@@ -20,7 +20,7 @@ struct Options {
     }
     int rows() const {
         if (page == Display)
-            return 10;
+            return 11;
         if (page == Saves)
             return 12;
         return bindings() + (page == Mouse ? 4 : page == Controller ? 1 : 0) + 1;

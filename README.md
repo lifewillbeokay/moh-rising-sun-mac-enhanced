@@ -1,7 +1,7 @@
 # Rising Sun Enhanced for Mac
 
 **Rising Sun Enhanced** is the Apple silicon port of **Medal of Honor: Rising
-Sun** for GameCube. It targets a steady 30 FPS with the original game timing.
+Sun** for GameCube. It targets 30 FPS at normal game speed.
 The Mac frontend adds configurable controls, local checkpoints, performance
 monitoring and optional widescreen rendering. It starts in 4:3 at 3× resolution.
 
@@ -67,25 +67,31 @@ viewport and the size of your Mac window. The highest setting renders
 16 times as many pixels as native. The menus, movies
 and textures still use the original assets.
 
+For a 16:9 display on the M1 MacBook Air, start with **16:9, 3×, 100% field
+of view, anti-aliasing off and Enhanced CPU budget**. The wider camera
+already adds horizontal coverage. Try 2× MSAA if jagged edges bother you.
+The performance panel shows 1× AA when multisampling is off.
+
 Open **F1 → Display** to cycle these settings.
 
 | Setting | Effect |
 | --- | --- |
-| Game aspect | Original 4:3, 16:10, 16:9 or 21:9. Single-player gameplay shows more at the sides. Menus and split screen keep their original layout. |
+| Game aspect | Original 4:3, 16:10, 16:9 or 21:9. Single-player gameplay shows more at the sides. Start or Return keeps the same view behind centered pause text. The front end and split screen stay in 4:3. |
 | World field of view | Adjust the width and height of the view from 90% to 130% in 5% steps. 100% uses the original lens. The weapon has its own lens. |
 | Anti-aliasing | Off, 2× or 4× Metal MSAA. Switching can briefly stall the game as Metal builds pipelines. Higher settings cost GPU time and memory. |
 | Ammo and compass | Hide after four seconds of inactivity. Button presses, changes in ammunition, low ammo or damage bring them back. |
 | Keyboard hints | Briefly show your current key bindings in menus and on foot. Using the controller hides them. |
 | Performance | Show FPS, game speed, internal width, active samples, frame interval, CPU time on the game thread and the count of gameplay intervals of at least 50 ms. Pauses and state loads can add to that count. |
 | Pause on focus loss | Pause while another app has focus. Settings always pause play. |
+| GameCube CPU budget | Enhanced (150%) lets the game do more CPU work per frame in single player. Choose Original (100%) to compare timing or troubleshoot a mission. |
 
 The FPS counter appears in the top right, including in full screen. It measures
 the frame rate of the game. Loading screens and movies can run at other rates.
 The [benchmark](docs/Validation.md#benchmark-enhanced) checks the clock,
 rendered frames and logical updates independently. The
 [main deck test](docs/Validation.md#main-deck-replay) covers the explosions
-in the opening mission. Enhanced uses the runtime's ARM64 compiler for
-[selected rendering routines](docs/Architecture.md#enhanced-cpu-dispatch).
+in the opening mission and the boat in Pearl Harbor. Enhanced uses the
+runtime's ARM64 compiler for [selected routines](docs/Architecture.md#enhanced-cpu-dispatch).
 
 ## Controls
 
@@ -170,6 +176,20 @@ save. On startup it can recover a structurally damaged Rising Sun card file
 from its backup and preserve the damaged version as `.damaged`. Deleted
 profiles stay deleted. This check detects short files and invalid headers.
 Damage confined to the payload can pass it.
+
+### Performance diagnostics
+
+Enhanced keeps the last 90 gameplay frames in memory. During a sustained
+slowdown, major hitch or audio underrun it can write a small CSV under
+`~/Library/Application Support/Rising Sun Enhanced/Performance/`. Up to
+eight reports rotate locally. They contain timing, game update numbers,
+mission identifiers and display settings. They contain no screenshots,
+input recordings or game memory.
+
+The [performance suite](docs/Performance.md) measures fixed sections of
+your own checkpoints at 3× resolution, 16:9, 100% field width and 2× MSAA.
+Use `python3 scripts/performance.py list` to check local coverage and
+`python3 scripts/performance.py run` to test every registered scene.
 
 ### Classic proof of concept
 

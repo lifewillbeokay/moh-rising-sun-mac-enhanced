@@ -51,8 +51,9 @@ Their exceptional paths have not been exercised here.
 
 ## Runtime choices
 
-The game clock runs at its normal setting. At `0x8025A250`, the DVD ELF's
-`SelectThread` polls an empty run queue with interrupts enabled. The runtime's
+The time base and video rate stay at their original settings. At
+`0x8025A250`, the DVD ELF's `SelectThread` polls an empty run queue with
+interrupts enabled. The runtime's
 idle setting lets CoreTiming advance to the next event while the CPU waits.
 The game has another form of waiting. The background worker can remain
 runnable when its queue is empty. The original scheduler therefore rarely
@@ -99,7 +100,7 @@ submission, including per-instruction bookkeeping and floating-point helpers.
 The [deck replays](Validation.md#main-deck-replay) compare the same game
 updates at a fixed render width.
 
-Enhanced uses RecompCore's existing ARM64 just-in-time compiler for 49 of
+Enhanced uses RecompCore's existing ARM64 just-in-time compiler for 129 of
 the 655 translated chunks. The [range list](../runtime/Dispatch.hpp) covers
 groups of nearby functions, including some outside the sampled hot paths.
 The packaged static module is identical for both editions. The change is
@@ -109,7 +110,20 @@ selected entries as outside static coverage. Both directions of transfer
 consult this table, so the CPU returns to verified static code on leaving
 these ranges. The JIT reads the current guest instructions and receives
 normal instruction cache invalidations. The scheduler and idle checks stay
-on the static path.
+on the static path. Sampling the later deck and boat also identified
+collision queries, scene sweeps, trigonometry, sprite and audio work.
+Additional samples exposed visibility checks, proximity volumes, lighting,
+animation, object transforms and the cost of returning from ARM64. The
+Enhanced yield check uses the existing RAM lookup table for the verified
+DOL-only route. A routed destination stays on ARM64. Verified static chunks
+return to the dispatcher. Unknown or invalidated code still takes the
+normal verification path. REL modules, host calls, forced fallback ranges
+and addresses outside main RAM bypass the shortcut.
+
+Keep the chunk containing `THREAD_yieldticks` at `0x80217d48` static.
+The idle check runs as the static dispatcher returns from this call.
+Moving the return to ARM64 bypassed the check and consumed much of the
+extra budget in an empty worker loop.
 
 This requires the pinned ARM64 fallback. Classic, lockstep verification,
 dispatch tracing, forced fallback ranges, host calls and unexpected layouts
@@ -133,8 +147,25 @@ Chris Sotraidis’s [BlueWake shader cache work](https://github.com/chrissotraid
 and [KartPad launch experiment](https://github.com/chrissotraidis/kartpad/pull/621).
 Enhanced uses the bundled Metal backend and the user’s local cache. The repo
 ships no game-derived shader data.
-The app disables overclocking. Optional Enhanced camera, HUD and input
-changes run in host code at the boundaries described below.
+
+Classic disables guest overclocking. Enhanced defaults to a 150% guest CPU
+budget for the single-player view after the ARM64 ranges pass validation.
+The host sets the current run's CPU multiplier through CoreTiming at the
+video field boundary. This lets more PowerPC work complete between video
+interrupts. One missed retrace takes a two-field update from about 33 ms
+to 50 ms. The video clock, time base, 1.0× wall-time target, internal
+resolution and sample count stay fixed. CPU timing can still affect game
+logic. Use **F1 → Display → GameCube CPU budget → Original** to isolate
+such differences. Front-end, movie and split-screen views use 100%.
+The `--original-budget` replay keeps the ARM64 ranges on for comparison.
+
+StaticRecomp forces both fast memory modes off in `JitBase::RefreshConfig`.
+Enhanced explicitly sets `MAIN_FASTMEM` and `MAIN_PAGE_TABLE_FASTMEM` to
+false before boot. Otherwise `DoesConfigNeedRefresh` sees a mismatch at
+every settings change and the CPU rebuilds the dispatcher even for a
+change to the display or CPU budget. This configuration keeps the normal
+cache invalidation checks in place.
+
 Automatic disc switching is off. Selecting a disc in the menu calls the
 runtime's DVD interface under its CPU thread guard.
 
@@ -147,7 +178,10 @@ input still require focus. This does not change the emulated CPU settings.
 ## Enhanced frontend
 
 [Enhanced.mm](../apple/Enhanced.mm) owns the AppKit menus, event monitor and
-Game Controller connection notifications. Enhanced is the main bundle.
+Game Controller connection notifications. Live process samples showed
+SDL repeatedly polling the same controllers on its hotplug thread.
+Enhanced skips the duplicate SDL backend at initialization. Classic
+retains it. Enhanced is the main bundle.
 [package.sh](../scripts/package.sh) also packages the Classic reference with
 a distinct bundle ID. Both use the same native module. Their preference
 domains and memory cards are separate. Enhanced checks Classic's remembered
@@ -197,6 +231,15 @@ calls and relocatable modules. The translated library is shared with Classic.
 | `0x8012c4dc` in SetPerspective | Check the caller and world camera identity. Multiply horizontal tangent by target aspect divided by 4:3. Multiply both tangents by the field width setting for the world only. |
 | Orthographic projection | Scale the horizontal coordinate and translation of text and sprites about the center. Leave the positive-depth full-frame clears alone. |
 | `0x80174930` and `0x80175944` | Optionally skip only the ammo and compass draws from the HUD of player 1. Keep hit indicators, reticle, objective text and subtitles. Reset idle time on damage, button input, clip changes, three or fewer rounds, or time moving backward. |
+
+The Start/Return menu is a guest overlay. `CPauseMenu::paused` at
+`0x802f8050` keeps the single-player projection and aspect active while
+the gameplay flag, on-foot input, HUD suppression and checkpoint writes
+are off. The separate save-menu flag at `0x802f8058` alone cannot retain
+the view. The menu text and icons still use the centered orthographic
+transform. The dimmer shares that projection, so the host widens only
+its verified four-vertex 640 × 448 strip with color `0x6effffff` in the
+decoded draw buffer. An unexpected layout leaves the draw unchanged.
 
 Direct mouse input uses 0.002 radians per point at 100% sensitivity. The
 player's current aiming bit selects the zoom multiplier. PAD polls leave the
