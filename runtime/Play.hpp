@@ -1,0 +1,165 @@
+// SPDX-License-Identifier: GPL-3.0-or-later
+#pragma once
+#include "Enhanced.hpp"
+#include <cstring>
+
+namespace enhanced::play {
+inline Session *session = nullptr; // installed only for GR8E69 Enhanced, before core startup
+struct Ratio {
+    int w, h;
+};
+constexpr Ratio ratios[] = {{4, 3}, {16, 10}, {16, 9}, {21, 9}};
+inline float widthFactor(int index) {
+    const auto r = ratios[std::clamp(index, 0, 3)];
+    return (3.f * r.w) / (4.f * r.h);
+}
+inline float halfAngle(float angle, float factor) {
+    return factor == 1 ? angle : std::atan(std::tan(angle) * factor);
+}
+
+// Read only known MEM1 fields in the supported US revision. Only facing()
+// writes data, at the two angles about to be integrated by the player.
+struct Memory {
+    unsigned char *ram;
+    static bool contains(uint32_t address, unsigned size) {
+        return address >= 0x80000000u && address <= 0x81800000u - size && !(address & 3);
+    }
+    uint32_t word(uint32_t address) const {
+        uint32_t v;
+        std::memcpy(&v, ram + (address - 0x80000000u), 4);
+        return __builtin_bswap32(v);
+    }
+    float number(uint32_t address) const {
+        const auto v = word(address);
+        float f;
+        std::memcpy(&f, &v, 4);
+        return f;
+    }
+    void put(uint32_t address, float value) const {
+        uint32_t v;
+        std::memcpy(&v, &value, 4);
+        v = __builtin_bswap32(v);
+        std::memcpy(ram + (address - 0x80000000u), &v, 4);
+    }
+    uint32_t player() const {
+        auto p = word(0x803e6d98); // g_scene.GetPlayer(0)
+        return word(0x802c1b3c) == 1 && contains(p, 0x1e00) ? p : 0;
+    }
+    bool onFoot(uint32_t p) const {
+        if (!p || word(p + 0x1c28) || number(p + 0xdc0) > 0)
+            return false;
+        auto flags = word(p + 0xd4c);
+        return (flags & 0xa0000000u) == 0x80000000u && !(word(p + 0xd44) & 0x8200) &&
+               !(word(p + 0x1d24) && number(p + 0x1d20) > 0);
+    }
+    int ammo(uint32_t p) const {
+        auto object = word(p + 0xe70);
+        if (!contains(object, 0x2f0))
+            return -1;
+        auto weapon = word(object + 0x2ec);
+        return contains(weapon, 0x310) ? int(word(weapon + 0x30c) & 0xffff) : -1;
+    }
+};
+
+struct Hud {
+    unsigned last = 0;
+    int rounds = -1;
+    bool hidden(unsigned tick, bool activity, int clip) {
+        if (!last || tick < last || activity || clip != rounds || (clip >= 0 && clip <= 3))
+            last = tick;
+        rounds = clip;
+        return tick - last >= 120;
+    }
+};
+inline Hud hud;
+enum Evidence : unsigned {
+    World = 1,
+    Weapon = 2,
+    Aim = 4,
+    Compass = 8,
+    Ammo = 16,
+    Ortho = 32,
+    Zoom = 64
+};
+inline void mark(Session &s, unsigned bit) {
+    if (s.featureTest)
+        s.features.fetch_or(bit);
+}
+
+inline void facing(Session &s, Memory mem, uint32_t p) {
+    if (!s.onFoot || !mem.onFoot(p))
+        return;
+    std::lock_guard lock(s.mutex);
+    if (!s.input.native)
+        return;
+    const bool scoped = mem.word(p + 0xd44) & 0x08000000u;
+    auto [x, y] = s.input.aim(scoped);
+    if (!x && !y)
+        return;
+    const float yaw = mem.number(p + 0x274), pitch = mem.number(p + 0x278);
+    if (!std::isfinite(yaw) || !std::isfinite(pitch))
+        return;
+    mem.put(p + 0x274, float(yaw + x));
+    mem.put(p + 0x278, float(pitch + y));
+    mark(s, scoped ? Zoom : Aim);
+}
+
+// Called before the generated dispatch at verified cross-chunk boundaries.
+// Return true only to return from one of two optional HUD draw calls.
+template <class Guest> bool intercept(Guest &cpu) {
+    auto *s = session;
+    if (!s || !s->logical || !cpu.ram || cpu.ram_size < 0x1800000 || cpu.exception)
+        return false;
+    Memory mem{cpu.ram};
+    auto p = mem.player();
+    if (!p)
+        return false;
+    const auto lr = cpu.lr;
+    if (cpu.pc == 0x800b0a70 && cpu.gpr[31] == p && lr == cpu.pc) {
+        // AttemptUpdateFacing immediately after ShakeCamera. The original
+        // integration, recoil, angle wrapping and pitch limits still run.
+        facing(*s, mem, p);
+    } else if (cpu.pc == 0x8012c4dc) {
+        // SetPerspective takes half angles, not degrees. Preserve the
+        // original zoom ratio and the size of the first-person weapon.
+        const bool world =
+            (lr == 0x8016ae8c || lr == 0x800b2050 || lr == 0x8016b4a8) && cpu.gpr[3] == p + 0x1150;
+        const bool gun = lr == 0x800c8be4;
+        if (!world && !gun)
+            return false;
+        const float width = s->wide ? widthFactor(s->activeAspect) : 1;
+        const float fov = world ? s->fov / 100.f : 1;
+        if (width == 1 && fov == 1)
+            return false;
+        if (!(cpu.fpr[1] > 0 && cpu.fpr[1] < 1.56 && cpu.fpr[2] > 0 && cpu.fpr[2] < 1.56))
+            return false;
+        cpu.fpr[1] = halfAngle(cpu.fpr[1], width * fov);
+        cpu.fpr[2] = halfAngle(cpu.fpr[2], fov);
+        mark(*s, world ? World : Weapon);
+    } else if (s->dynamicHUD) {
+        const bool ammo = cpu.pc == 0x80174930 && (lr == 0x80172f28 || lr == 0x80173394);
+        const bool compass = cpu.pc == 0x80175944 && (lr == 0x80172f30 || lr == 0x8017339c);
+        const auto display = cpu.gpr[3];
+        if ((!ammo && !compass) || !Memory::contains(display, 0x844) ||
+            mem.word(display + 0x840) != p)
+            return false;
+        bool show = s->activity.exchange(false);
+        for (unsigned i = 0; i < 4; ++i)
+            show |= mem.number(display + 0x7b0 + i * 4) > 0;
+        if (hud.hidden(s->logical, show, mem.ammo(p))) {
+            mark(*s, ammo ? Ammo : Compass);
+            cpu.pc = lr;
+            return true;
+        }
+    }
+    return false;
+}
+inline float orthoFactor(float depth) {
+    if (depth >= 0)
+        return 1;
+    if (!session || !session->wide)
+        return 1;
+    mark(*session, Ortho);
+    return 1.f / widthFactor(session->activeAspect);
+}
+} // namespace enhanced::play

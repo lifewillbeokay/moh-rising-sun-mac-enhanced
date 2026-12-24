@@ -39,5 +39,11 @@ class EvidenceTests(unittest.TestCase):
             save.touch()
             with self.assertRaises(ValueError):
                 check_profile(root)
-            save.write_text("fixture")
+            header = bytearray(64)
+            header[:6] = b"GR8E69"
+            header[57] = 1
+            save.write_bytes(header + bytes(8191))
+            with self.assertRaises(ValueError):
+                check_profile(root)
+            save.write_bytes(header + bytes(8192))
             check_profile(root)

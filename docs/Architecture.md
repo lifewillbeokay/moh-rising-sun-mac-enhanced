@@ -125,14 +125,16 @@ for those cases. It leaves the dependency checkout intact.
 ## Metal and scheduling
 
 Metal uses a general shader while three compiler threads prepare specialized
-pipelines. Both editions keep the original aspect ratio.
+pipelines. Both editions default to the original aspect ratio. Enhanced
+can expand the single-player view during play.
 Classic begins immediately. Enhanced prepares the runtime’s known pipelines
 at launch and still builds new ones in the background. The approach follows
 Chris Sotraidis’s [BlueWake shader cache work](https://github.com/chrissotraidis/bluewake/pull/8)
 and [KartPad launch experiment](https://github.com/chrissotraidis/kartpad/pull/621).
 Enhanced uses the bundled Metal backend and the user’s local cache. The repo
 ships no game-derived shader data.
-The app requests no code mods or game patches and disables overclocking.
+The app disables overclocking. Optional Enhanced camera, HUD and input
+changes run in host code at the boundaries described below.
 Automatic disc switching is off. Selecting a disc in the menu calls the
 runtime's DVD interface under its CPU thread guard.
 
@@ -153,11 +155,11 @@ disc locations only when its own list is empty.
 
 Settings follow the [BlueWake desktop menu](https://github.com/chrissotraidis/bluewake/blob/3ad2c9337626111aaf7c3dc064bef5567a0526b1/runtime/host/src/desktop_menu.cpp)
 interaction model. An AppKit view sits inside the Metal game window, with
-keyboard, mouse, controller and display tabs. [Options.hpp](../runtime/Options.hpp)
+keyboard, mouse, controller, display and save tabs. [Options.hpp](../runtime/Options.hpp)
 keeps pending assignments separate from the live input map. Opening the
-overlay releases mouse capture and clears held inputs. The game continues
-running. Back / Options is reserved for the overlay, so Menu can still
-drive GameCube Start. Confirming a change updates the input map under the
+overlay releases mouse capture, clears held inputs and pauses a running
+core. Focus loss can share that pause. Only the owner resumes it.
+Back / Options opens the overlay. Menu still drives GameCube Start. Confirming a change updates the input map under the
 pad lock. Closing the overlay waits for controller buttons to be released
 before forwarding them to the game. Existing key and controller preferences
 remain readable. Repeated unbound slots are valid, duplicate bindings are
@@ -174,11 +176,41 @@ keyboard and relative mouse input into a single GameCube pad. The controller
 override reads a complete sample on the first channel of each pad poll and
 keeps it through both triggers. It supplies neutral values for unassigned
 channels to avoid firing Classic's keyboard shortcuts at the same time.
-Movement and look use independent radial stick dead zones. Mouse movement
-accumulates between pad polls and decays across a short interval so the game
+Movement and look use independent radial stick dead zones. In C-stick
+mode, mouse movement accumulates between pad polls and decays across a short interval so the game
 can see a flick between updates. The game still applies its own stick clamps,
 options and camera limits. Bindings in the Mac UI refer to GameCube controls,
 so an in-game preset change can change their meaning.
+
+### Enhanced play options
+
+[Classic.cmake](../apple/Classic.cmake) verifies the pinned source hashes and
+builds local copies of the affected host files. The hooks in
+[Play.hpp](../runtime/Play.hpp) require an Enhanced session and a live
+single-player mission. The static dispatcher excludes lockstep, host
+calls and relocatable modules. The translated library is shared with Classic.
+
+| Boundary in US revision 0 | Enhanced behavior |
+| --- | --- |
+| VI end | Read player count at `0x802c1b3c` and the first scene player at `0x803e6d98`. Clear pending look when control changes. |
+| `0x800b0a70` in AttemptUpdateFacing | After camera shake, consume captured displacement once into yaw and pitch at player offsets `0x274` and `0x278`. Preserve the game's integration, wrap, recoil and clamping. |
+| `0x8012c4dc` in SetPerspective | Check the caller and world camera identity. Multiply horizontal tangent by target aspect divided by 4:3. Multiply both tangents by the field width setting for the world only. |
+| Orthographic projection | Scale the horizontal coordinate and translation of text and sprites about the center. Leave the positive-depth full-frame clears alone. |
+| `0x80174930` and `0x80175944` | Optionally skip only the ammo and compass draws from the HUD of player 1. Keep hit indicators, reticle, objective text and subtitles. Reset idle time on damage, button input, clip changes, three or fewer rounds, or time moving backward. |
+
+Direct mouse input uses 0.002 radians per point at 100% sensitivity. The
+player's current aiming bit selects the zoom multiplier. PAD polls leave the
+pending delta alone on foot. Controller changes also feed the input mixer
+from the Game Controller event handler, with the existing 120 Hz timer as a
+fallback. A controller trigger and keyboard movement can still coexist.
+
+[Saves.hpp](../runtime/Saves.hpp) stages the GCI header and all blocks in the
+destination directory, flushes and syncs the file, checks the game ID and
+declared size, then links the old generation to a backup before the final
+rename. Failed card writes stay dirty for retry. The runtime compresses state
+files on its writer thread. Enhanced checks the write and close results
+before replacing the slot. Loaded card filenames are resolved under the
+active session’s card directory. The state format stays unchanged.
 
 ## Matching project
 

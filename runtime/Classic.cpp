@@ -2,7 +2,8 @@
 #include "Classic.hpp"
 #include "Dispatch.hpp"
 #include "Worker.hpp"
-#include "Enhanced.hpp"
+#include "Play.hpp"
+#include "Saves.hpp"
 #include "VideoCommon/PerformanceMetrics.h"
 #include "VideoCommon/VideoEvents.h"
 
@@ -41,9 +42,50 @@
 #include "InputCommon/ControllerEmu/ControllerEmu.h"
 #include "InputCommon/InputConfig.h"
 
-void enhanced::setDisplay(int scale, bool showFPS) {
-    Config::SetBase(Config::GFX_EFB_SCALE, scale);
-    Config::SetBase(Config::GFX_SHOW_FPS, showFPS);
+void enhanced::setDisplay(const Session &session) {
+    Config::SetBase(Config::GFX_EFB_SCALE, session.scale);
+    Config::SetBase(Config::GFX_SHOW_FPS, session.showFPS);
+    Config::SetBase(Config::GFX_MSAA, unsigned(session.samples));
+}
+
+void enhanced::pauseFor(Session &session, bool wanted) {
+    auto &system = Core::System::GetInstance();
+    auto state = Core::GetState(system);
+    auto action =
+        session.pause.update(wanted, state == Core::State::Running, state == Core::State::Paused);
+    if (action != PauseOwner::None)
+        Core::SetState(system,
+                       action == PauseOwner::Pause ? Core::State::Paused : Core::State::Running,
+                       false);
+}
+
+bool enhanced::checkpoint(Session &session, int slot, bool load) {
+    auto &system = Core::System::GetInstance();
+    const auto name = saves::slotName(slot);
+    if (!Core::IsRunning(system) || name.empty())
+        return false;
+    const auto path = session.states / name;
+    if (!session.ready || (!load && !session.logical)) {
+        Core::DisplayMessage("Wait for gameplay before saving or loading", 3000);
+        return false;
+    }
+    if (load) {
+        char id[6];
+        if (!saves::regular(path) || !std::ifstream(path, std::ios::binary).read(id, 6) ||
+            std::memcmp(id, "GR8E69", 6)) {
+            Core::DisplayMessage("No Rising Sun state in this slot", 3000);
+            return false;
+        }
+        {
+            std::lock_guard lock(session.mutex);
+            session.input.reset();
+        }
+        session.activity = true;
+        State::LoadAsWithoutRetainingUndo(system, path.string());
+    } else {
+        State::SaveAs(system, path.string());
+    }
+    return true;
 }
 
 namespace classic {
@@ -135,7 +177,11 @@ static void connect_input(enhanced::Session &session) {
                 const auto now = std::chrono::steady_clock::now().time_since_epoch();
                 std::lock_guard lock(session.mutex);
                 auto &in = session.input;
-                pad = in.poll(std::chrono::duration<double>(now).count());
+                pad = in.poll(std::chrono::duration<double>(now).count(), session.onFoot);
+                if (session.dynamicHUD &&
+                    std::any_of(pad.buttons.begin(), pad.buttons.end(),
+                                [](double pressure) { return pressure > 0.15; }))
+                    session.activity = true;
                 if (session.benchmark) {
                     unsigned flags = 0;
                     if (pad.buttons[enhanced::A] && in.pressed(enhanced::A))
@@ -184,6 +230,16 @@ struct Probe {
                          static_cast<long long>(sec), desktop->width.load(),
                          desktop->counter.load(), desktop->fpsTenths.load(),
                          desktop->evidence.load(), desktop->gameInput.load());
+        if (desktop && desktop->replay && mission &&
+            (desktop->featureTest || desktop->requestedAspect)) {
+            enhanced::play::Memory mem{system.GetMemory().GetRAM()};
+            const auto p = mem.player();
+            std::fprintf(
+                stderr, "[features] t=%lld flags=%u foot=%d wide=%d samples=%d ratio=%d yaw=%.5f\n",
+                sec, desktop->features.load(), desktop->onFoot.load(), desktop->wide.load(),
+                desktop->activeSamples.load(), desktop->activeAspect.load(),
+                p ? mem.number(p + 0x274) : 0);
+        }
         if (play)
             play->store(mission ? (1 + logical / 30) : 0);
         std::fprintf(stderr,
@@ -240,7 +296,8 @@ struct Probe {
                         const auto update = desktop->logical.load();
                         if (update != lastUpdate && update) {
                             lastUpdate = update;
-                            sample(Core::System::GetInstance(), runtime, desktop, start, sec, nullptr);
+                            sample(Core::System::GetInstance(), runtime, desktop, start, sec,
+                                   nullptr);
                         }
                         return;
                     }
@@ -284,12 +341,19 @@ struct Probe {
                 last = sec;
                 if (desktop && bench) {
                     if (desktop->replay) {
+                        if (desktop->featureTest && (sec == 25 || sec == 28)) {
+                            Core::QueueHostJob([sec](Core::System &) {
+                                Core::SaveScreenShot(sec == 25 ? "enhanced-16x10"
+                                                               : "enhanced-21x9");
+                            });
+                            wake_for_probe();
+                        }
                         if (sec == 12) {
                             Core::QueueHostJob([](Core::System &system) {
                                 if (Core::GetState(system) == Core::State::Running &&
                                     g_static_recomp_core && g_static_recomp_core->IsModuleActive())
-                                    State::LoadAsWithoutRetainingUndo(system,
-                                        std::getenv("RISING_SUN_DECK_STATE"));
+                                    State::LoadAsWithoutRetainingUndo(
+                                        system, std::getenv("RISING_SUN_DECK_STATE"));
                             });
                             wake_for_probe();
                         }
@@ -347,8 +411,17 @@ int run(const std::vector<fs::path> &discs, const Options &options) {
     desktop.testing = options.smoke_seconds != 0;
     desktop.benchmark = desktop.testing && std::getenv("RISING_SUN_BENCH");
     desktop.replay = desktop.benchmark && std::getenv("RISING_SUN_DECK_STATE");
-    if (options.enhanced)
+    if (options.enhanced) {
+        desktop.featureTest = desktop.replay && std::getenv("RISING_SUN_FEATURE_TEST");
+        desktop.states = options.support / "StateSaves";
+        fs::create_directories(desktop.states);
+        enhanced::saves::enabled = true;
+        for (const char *name : {"Card A", "Card B"})
+            if (auto restored = enhanced::saves::recover(options.support / "GC/USA" / name))
+                std::fprintf(stderr, "[enhanced] recovered %d card files\n", restored);
         enhanced::configure(desktop);
+        enhanced::play::session = &desktop;
+    }
     moderngekko::RuntimeConfig config;
     config.game_root = options.temporary;
     config.disc_image = discs.front();
@@ -382,7 +455,7 @@ int run(const std::vector<fs::path> &discs, const Options &options) {
     Config::SetBase(Config::GFX_SSAA, false);
     Common::EventHook field, frame, priority;
     if (options.enhanced) {
-        enhanced::setDisplay(desktop.scale, desktop.showFPS);
+        enhanced::setDisplay(desktop);
         connect_input(desktop);
         // On macOS the runtime draws and executes the game on the same
         // thread. A visible window still needs timely frames without
@@ -404,14 +477,35 @@ int run(const std::vector<fs::path> &discs, const Options &options) {
                                  visible, int(normal), int(qos_class_self()), result);
                 drawing = visible;
             });
-        // Only the benchmark reads game state. VI runs on the CPU thread.
-        // Read framebuffer state on the graphics thread.
-        if (desktop.benchmark) {
-            field = GetVideoEvents().vi_end_field_event.Register([&desktop] {
+        // The CPU owns guest state. Keep presentation in the original aspect
+        // outside single-player missions, including the front end and movies.
+        {
+            field = GetVideoEvents().vi_end_field_event.Register([&desktop, aspect = 0]() mutable {
                 auto &system = Core::System::GetInstance();
-                auto play = play_state(system);
+                desktop.ready = g_static_recomp_core && g_static_recomp_core->IsModuleActive();
+                auto play = desktop.ready ? play_state(system) : PlayState{};
                 desktop.logical = play.mission ? play.logical : 0;
-                if (!play.mission)
+                enhanced::play::Memory mem{system.GetMemory().GetRAM()};
+                const auto player = play.mission ? mem.player() : 0;
+                desktop.single = player != 0;
+                const bool foot = mem.onFoot(player);
+                if (desktop.onFoot.exchange(foot) != foot) {
+                    std::lock_guard lock(desktop.mutex);
+                    desktop.input.dx = desktop.input.dy = desktop.input.mx = desktop.input.my = 0;
+                }
+                const int next =
+                    player && !mem.word(player + 0x1c28) ? desktop.requestedAspect.load() : 0;
+                if (next != aspect) {
+                    const auto ratio = enhanced::play::ratios[next];
+                    Config::SetBase(Config::GFX_CUSTOM_ASPECT_RATIO_WIDTH, ratio.w);
+                    Config::SetBase(Config::GFX_CUSTOM_ASPECT_RATIO_HEIGHT, ratio.h);
+                    Config::SetBase(Config::GFX_ASPECT_RATIO,
+                                    next ? AspectMode::CustomStretch : AspectMode::ForceStandard);
+                    desktop.activeAspect = next;
+                    desktop.wide = next != 0;
+                    aspect = next;
+                }
+                if (!play.mission || !desktop.benchmark)
                     return;
                 // Check the game's own port 1 PADStatus after PADClamp, in
                 // addition to checking that each host device supplied input.
@@ -441,15 +535,26 @@ int run(const std::vector<fs::path> &discs, const Options &options) {
                     const auto gap =
                         std::chrono::duration_cast<std::chrono::milliseconds>(now - previous)
                             .count();
-                    previous = now;
                     const auto cpuTime = clock_gettime_nsec_np(CLOCK_THREAD_CPUTIME_ID);
-                    if (gap >= 50 && desktop.logical.load())
+                    desktop.frameTenths =
+                        std::chrono::duration_cast<std::chrono::microseconds>(now - previous)
+                            .count() /
+                        100;
+                    previous = now;
+                    if (lastCPU)
+                        desktop.cpuTenths = (cpuTime - lastCPU) / 100000;
+                    if (gap >= 50 && desktop.logical)
+                        ++desktop.hitches;
+                    if (desktop.benchmark && gap >= 50 && desktop.logical.load())
                         std::fprintf(stderr, "[pacing] update=%u gap=%lldms cpu=%.2fms\n",
                                      desktop.logical.load(), static_cast<long long>(gap),
                                      (cpuTime - lastCPU) / 1e6);
                     lastCPU = cpuTime;
                     auto &metrics = system.GetPerfMetrics();
                     desktop.width = metrics.GetEFBWidth();
+                    const double speed = metrics.GetSpeed();
+                    desktop.speed = speed >= 0 && speed < 100 ? int(speed * 100 + 0.5) : 0;
+                    desktop.activeSamples = g_ActiveConfig.iMultisamples;
                     desktop.counter = g_ActiveConfig.bShowFPS;
                     const double fps = metrics.GetFPS();
                     desktop.fpsTenths = fps >= 0 && fps < 1000 ? int(fps * 10 + 0.5) : 0;
@@ -471,6 +576,8 @@ int run(const std::vector<fs::path> &discs, const Options &options) {
         frame.reset();
         Pad::GetConfig()->GetController(0)->ClearInputOverrideFunction();
         enhanced::shutdown();
+        enhanced::play::session = nullptr;
+        enhanced::saves::enabled = false;
     }
     const auto stats = created.runtime->GetDiagnosticsSnapshot();
     std::fprintf(stderr, "[%s] stopped frames=%llu draws=%u\n",

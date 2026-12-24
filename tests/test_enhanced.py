@@ -5,10 +5,45 @@ import subprocess
 import tempfile
 import unittest
 
-from scripts.smoke import measure_deck, measure_speed, require_enhanced, require_pacing
+from scripts.smoke import check_features, measure_deck, measure_speed, require_enhanced, require_pacing
 
 
 class EnhancedTests(unittest.TestCase):
+    def test_feature_evidence(self):
+        with tempfile.TemporaryDirectory() as temp:
+            root = Path(temp)
+            states = root / "StateSaves"
+            states.mkdir()
+            for slot in ("quick", "slot-1"):
+                (states / f"GR8E69-{slot}.sav").write_bytes(b"GR8E69" + bytes(1024))
+            captures = []
+            for name, w, h in (("gameplay", 16, 9), ("16x10", 16, 10), ("21x9", 21, 9)):
+                path = root / f"enhanced-{name}.png"
+                path.write_bytes(bytes(16) + w.to_bytes(4, "big") + h.to_bytes(4, "big"))
+                captures.append(path)
+            log = "[galaxypad-checkpoint] released_undo_bytes=1\n" * 3
+            log += """[options] panel=1 prompts=1
+[options] paused=1
+[options] callback=1
+[options] quick_rewind=1
+[options] slot_rewind=1 resumed=1
+[features] flags=35 foot=1 wide=1 samples=2 ratio=2 yaw=-3.000
+[features] flags=39 foot=1 wide=1 samples=2 ratio=2 yaw=-3.014
+[features] flags=103 foot=1 wide=1 samples=4 ratio=2 yaw=-3.021
+[features] flags=127 foot=1 wide=1 samples=2 ratio=1 yaw=-3.021
+[features] flags=127 foot=1 wide=1 samples=2 ratio=3 yaw=-3.021"""
+            check_features(log, root, captures)
+            for marker in ("panel=1", "prompts=1", "callback=1", "paused=1", "resumed=1",
+                           "quick_rewind=1", "slot_rewind=1", "flags=127", "samples=4",
+                           "ratio=1", "ratio=3", "yaw=-3.014", "yaw=-3.021"):
+                with self.subTest(marker=marker), self.assertRaises(ValueError):
+                    check_features(log.replace(marker, marker.split("=")[0] + "=0"), root, captures)
+            with self.assertRaises(ValueError):
+                check_features(log, root, captures[:2])
+            (states / "GR8E69-quick.sav").unlink()
+            with self.assertRaises(ValueError):
+                check_features(log, root, captures)
+
     def test_deck_guardrails(self):
         for start, end in ((1673, 1920), (2063, 2490)):
             lines = ["[enhanced] ARM64 rendering ranges active"]

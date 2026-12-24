@@ -48,7 +48,7 @@ void classic::wake_for_probe() {
 }
 
 void classic::install_menu(const Paths &discs) {
-    // Keep saves and pause in the original game. The Mac supplies the drive.
+    // Both editions use the original disc drive menu. Enhanced installs its own settings.
     NSMenu *bar = [NSMenu new];
     NSMenu *app = [[NSMenu alloc] initWithTitle:appName()];
     [bar addItem:[NSMenuItem new]];

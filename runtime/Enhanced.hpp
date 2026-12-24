@@ -7,6 +7,8 @@
 #include <cmath>
 #include <cstdint>
 #include <mutex>
+#include <filesystem>
+#include <utility>
 #include <string_view>
 
 namespace enhanced {
@@ -118,7 +120,18 @@ struct Input {
     std::array<bool, MouseButtons> clicks{};
     std::array<bool, 128> held{};
     Pad physical{};
-    bool invert = false;
+    bool invert = false, native = false;
+    double zoom = 0.5;
+    // Direct look consumes displacement, not a velocity. Keep it pending
+    // through intermediate PAD polls and consume it once at the facing step.
+    std::pair<double, double> aim(bool scoped) {
+        const double gain = 0.002 * sensitivity * (scoped ? zoom : 1.0);
+        auto take = [gain](double &delta) {
+            const double angle = std::exchange(delta, 0.0) * gain;
+            return std::isfinite(angle) ? std::clamp(angle, -3.0, 3.0) : 0.0;
+        };
+        return {-take(dx), (invert ? -1 : 1) * take(dy)};
+    }
     double sensitivity = 1, deadzone = 0.14, dx = 0, dy = 0, mx = 0, my = 0, last = 0;
 
     void releaseMouse() {
@@ -133,7 +146,7 @@ struct Input {
 
     bool pressed(int action) const { return keys[action] != Unbound && held[keys[action]]; }
 
-    Pad poll(double now) {
+    Pad poll(double now, bool onFoot = false) {
         Pad out;
         auto key = [&](int i) { return double(pressed(i)); };
         for (int i = 0; i < Buttons; ++i) {
@@ -145,7 +158,10 @@ struct Input {
         // Integrate relative motion between polls. A short decay carries a
         // small movement across a 30 Hz game update, even with a 60 Hz pad.
         const double dt = last ? now - last : 1.0 / 60;
-        if (dt >= 0.008) {
+        if (native && onFoot) {
+            mx = my = 0;
+            last = now;
+        } else if (dt >= 0.008) {
             const double decay = std::exp(-dt / 0.023);
             auto velocity = [&](double &delta, double old) {
                 const double speed = delta * sensitivity / (std::min(dt, 0.05) * 900);
@@ -183,6 +199,22 @@ struct Input {
     }
 };
 
+struct PauseOwner {
+    bool owned = false;
+    enum Action { None, Pause, Resume };
+    Action update(bool wanted, bool running, bool paused) {
+        if (owned && !wanted) {
+            owned = false;
+            return paused ? Resume : None;
+        }
+        if (!owned && wanted && running) {
+            owned = true;
+            return Pause;
+        }
+        return None;
+    }
+};
+
 struct Session {
     std::mutex mutex;
     Input input;
@@ -193,10 +225,22 @@ struct Session {
     bool testing = false, benchmark = false, replay = false;
     int scale = DefaultScale;
     bool showFPS = true;
+    std::filesystem::path states;
+    PauseOwner pause;
+    bool autoPause = true, panel = false, prompts = true, featureTest = false;
+    int aspect = 0, samples = 1;
+    std::atomic<int> fov{100}, speed{0}, frameTenths{0}, cpuTenths{0}, activeSamples{1};
+    std::atomic<unsigned> hitches{0}, features{0};
+    std::atomic<bool> onFoot{false}, dynamicHUD{false}, wide{false}, single{false};
+    std::atomic<int> requestedAspect{0}, activeAspect{0};
+    std::atomic<bool> ready{false};
+    std::atomic<bool> activity{false};
 };
 
 void configure(Session &session);
 void install(Session &session);
 void shutdown();
-void setDisplay(int scale, bool showFPS);
+void setDisplay(const Session &session);
+void pauseFor(Session &session, bool wanted);
+bool checkpoint(Session &session, int slot, bool load);
 } // namespace enhanced
