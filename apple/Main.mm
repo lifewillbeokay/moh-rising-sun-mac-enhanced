@@ -25,6 +25,23 @@
 namespace fs = std::filesystem;
 using Paths = std::vector<fs::path>;
 
+// The host can be waiting for up to a second in nextEventMatchingMask.
+// Wake that wait after queuing a sample so two probes never share one event.
+void classic::wake_for_probe() {
+    @autoreleasepool {
+        NSEvent *wake = [NSEvent otherEventWithType:NSEventTypeApplicationDefined
+                                           location:NSZeroPoint
+                                      modifierFlags:0
+                                          timestamp:0
+                                       windowNumber:0
+                                            context:nil
+                                            subtype:0
+                                              data1:0
+                                              data2:0];
+        [NSApp postEvent:wake atStart:NO];
+    }
+}
+
 void classic::install_menu(const Paths &discs) {
     // Keep saves and pause in the original game. The Mac supplies the drive.
     NSMenu *bar = [NSMenu new];

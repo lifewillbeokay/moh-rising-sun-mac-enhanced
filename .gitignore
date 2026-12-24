@@ -21,3 +21,4 @@
 !/config/*.json
 !/apple/*.mm
 !/apple/*.cmake
+!/tests/worker.cpp

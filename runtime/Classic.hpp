@@ -13,6 +13,7 @@ struct Options {
     bool verify_only = false;
 };
 
+void wake_for_probe();
 void install_menu(const std::vector<std::filesystem::path> &discs);
 void insert_disc(const std::filesystem::path &path);
 void verify(const std::filesystem::path &image, int number, const Options &options);
