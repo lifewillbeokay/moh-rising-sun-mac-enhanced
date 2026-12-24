@@ -1,0 +1,23 @@
+# Only human-authored project files may be staged.
+*
+!/.gitignore
+!/README.md
+!/LICENSE
+!/AGENTS.md
+!/CMakeLists.txt
+!/docs/
+!/docs/*.md
+!/scripts/
+!/scripts/*.py
+!/scripts/*.sh
+!/runtime/
+!/runtime/*.cpp
+!/runtime/*.hpp
+!/apple/
+!/apple/*.plist
+!/tests/
+!/tests/*.py
+!/config/
+!/config/*.json
+!/apple/*.mm
+!/apple/*.cmake

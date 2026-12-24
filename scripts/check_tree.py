@@ -1,0 +1,47 @@
+#!/usr/bin/env python3
+"""Check the Git index, including force-added files, before publishing."""
+
+from pathlib import Path
+import re
+import subprocess
+
+ROOT = Path(__file__).resolve().parents[1]
+SOURCE = re.compile(
+    r"(?:README\.md|AGENTS\.md|LICENSE|\.gitignore|"
+    r"(?:docs/[\w-]+\.md|scripts/[\w-]+\.(?:py|sh)|tests/test_[\w-]+\.py|"
+    r"config/GR8E69\.json|apple/(?:Classic\.cmake|Info\.plist|Main\.mm)|"
+    r"runtime/[\w-]+\.(?:cpp|hpp)))"
+)
+
+
+def git(*args):
+    return subprocess.check_output(["git", *args], cwd=ROOT)
+
+
+def audit(name, mode, data):
+    if mode not in ("100644", "100755") or not SOURCE.fullmatch(name):
+        raise ValueError(f"Unapproved file type or path: {name}")
+    if len(data) > 128 * 1024 or b"\0" in data:
+        raise ValueError(f"Binary or oversized input: {name}")
+    text = data.decode("utf-8")
+    if "/" + "Users/" in text or text.startswith("version https://git-lfs."):
+        raise ValueError(f"Personal paths or LFS pointer: {name}")
+
+
+def main():
+    entries = git("ls-files", "-s", "-z").split(b"\0")
+    count = 0
+    for entry in filter(None, entries):
+        header, path = entry.decode().split("\t", 1)
+        mode, oid, stage = header.split()
+        if stage != "0":
+            raise ValueError(f"Unmerged entry: {path}")
+        audit(path, mode, git("cat-file", "blob", oid))
+        count += 1
+    if not count:
+        raise ValueError("Nothing tracked")
+    print(f"Verified {count} source and documentation files. Review the diff for game content.")
+
+
+if __name__ == "__main__":
+    main()
