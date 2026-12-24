@@ -41,7 +41,8 @@ The checker requires a clean exit and all of the following evidence.
 - The frame count progressed with the module active, reaching at least 30.
 - A scene reached 100 or more draw calls, audio frames included nonzero
   samples and a local screenshot was written.
-- With `--press`, `--baseline` or `--benchmark`, a fresh game save appeared in the disposable Card A folder.
+- With `--press`, `--baseline` or `--benchmark`, the disposable Card A folder
+  contains a new GCI with the correct game ID and declared block count.
 
 These checks cannot identify a mission or assess image and sound quality.
 Inspect the local `ScreenShots/GR8E69/` captures for the menus and ship
@@ -111,6 +112,60 @@ speed. This Mac test measures the renderer's frame intervals. A compositor
 can still display those frames unevenly. Measuring the time each frame is
 visible on the panel would require separate display timing data.
 
+## Enhanced play options
+
+The C++ fixture in [enhanced.cpp](../tests/enhanced.cpp) exercises the same
+save writer and dispatch functions as the app. Its temporary card covers a
+failed write, a short write, replacement, backup recovery, deletion and a
+symbolic link. An isolated memory fixture checks player identity, scripted
+and mounted controls, split screen, both camera lenses, all four aspect
+ratios, positive-depth clears, zoom, inversion, HUD idle timing, low ammunition,
+damage and state rewind. The pause test checks that an externally owned
+pause survives opening and closing settings.
+
+Use trusted local US Disc 1 states from the [deck replay](#main-deck-replay).
+The commands below use the first-person checkpoint at update 2063 and the
+opening checkpoint at 1673. Never commit these files.
+
+```sh
+python3 scripts/smoke.py --features --deck-state /path/to/combat.sav --seconds 36
+python3 scripts/smoke.py --wide --deck-state /path/to/action.sav --seconds 34
+python3 scripts/smoke.py --wide --deck-state /path/to/combat.sav --seconds 34
+```
+
+The feature run exercises the controller callback before the timer can
+poll, F9, the mapped key guide, captured mouse motion, Q to aim, F5, F8
+and slot 1 through Settings. The test checks logical time before and after
+both loads, a stable update while Settings owns the pause and resumption
+afterward. The game must turn 0.014 radians for seven points of motion and
+0.007 when aimed. The test checks the world and weapon camera hooks, text
+and sprite correction, both optional HUD draws, live 2× and 4× sample
+counts and PNG dimensions for 16:10, 21:9 and 16:9. Inspect the local
+captures for full-width geometry, aligned digits and a circular compass.
+State I/O, screenshots and changing sample counts deliberately interrupt
+the feature run. Keep it separate from timing comparisons.
+
+Both timed widescreen replays on the 16 GB M1 MacBook Air used 3× resolution,
+16:9, 110% field width and 2× MSAA. Each measured 29.97 FPS, 29.97 logical
+updates/s and 100% clock with zero DMA underruns and zero frame intervals
+of 50 ms or longer inside the measurement windows. The feature run also
+exercised 4× MSAA. Switching samples can cause a one-time stall while Metal
+prepares shaders. These results cover the first mission only.
+
+The packaged fresh-card run at the original 4:3 aspect and 3× resolution
+measured 29.98 FPS and 29.96 updates/s over 54 seconds of gameplay. None
+of the 1,619 frame intervals reached 50 ms. A separate startup recovery
+test truncated a disposable profile to 100 bytes, retained a full backup
+and booted Enhanced. The recovered 65,600-byte profile and backup both
+matched the original byte-for-byte. The truncated copy survived as
+`.damaged`. Keep this test confined to disposable card directories.
+
+For a manual check, start a mission, capture the mouse, hold W and switch
+apps. On return the player should have stopped moving and the cursor should
+be free. Repeat while Settings is open and check that focus alone cannot
+resume play. Verify the preferred key names after remapping and plug in a
+physical controller to check the transition back to gamepad prompts.
+
 ## Main deck replay
 
 A below-deck pass misses the most expensive opening scene. Run the
@@ -120,8 +175,9 @@ and the transition into the mission. A restored state skips all of these.
 The optional second test uses a local RecompCore checkpoint from the same
 build family and US disc. Keep it private. The two fixtures are the
 opening explosion at logical update 1673 and the first-person view at
-2063. A GCI card save cannot substitute for a machine checkpoint. The
-release UI does not expose a save-state manager.
+2063. The timing checks require those specific mission updates. Other
+snapshots made from F1 → Saves can still be used for manual play testing.
+A GCI profile stores progress separately from the machine state.
 
 ```sh
 python3 scripts/smoke.py --deck-state /path/to/action.sav --seconds 35 --static-only

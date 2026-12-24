@@ -3,6 +3,7 @@
 #import <GameController/GameController.h>
 #import <CoreGraphics/CoreGraphics.h>
 #include "Options.hpp"
+#include "Saves.hpp"
 #import <QuartzCore/QuartzCore.h>
 #include <chrono>
 #include <stdexcept>
@@ -173,6 +174,14 @@ Pad readPad(GCExtendedGamepad *p) {
 } // namespace
 
 @class RisingControls;
+@interface RisingLabel : NSTextField
+@end
+@implementation RisingLabel
+- (NSView *)hitTest:(NSPoint)point {
+    return nil;
+}
+@end
+
 @interface RisingOverlay : NSView
 @property(weak) RisingControls *owner;
 @end
@@ -191,7 +200,11 @@ Pad readPad(GCExtendedGamepad *p) {
     NSTimer *timer;
     id monitor;
     bool captured, overlayChecked, enteredMission;
-    double started;
+    double started, refreshed, promptUntil;
+    NSTextField *stats, *hintBar;
+    bool padActive, wasPlaying, hadFocus;
+    int testStep;
+    unsigned savedTick;
     int requestedScale;
     int exercise;
 }
@@ -234,6 +247,15 @@ Pad readPad(GCExtendedGamepad *p) {
     const auto &in = session->input;
     [NSUserDefaults.standardUserDefaults setObject:@{
         @"scale" : @(session->scale),
+        @"autoPause" : @(session->autoPause),
+        @"panel" : @(session->panel),
+        @"prompts" : @(session->prompts),
+        @"aspect" : @(session->aspect),
+        @"samples" : @(session->samples),
+        @"fov" : @(session->fov.load()),
+        @"dynamic" : @(session->dynamicHUD.load()),
+        @"native" : @(in.native),
+        @"zoom" : @(in.zoom),
         @"fps" : @(session->showFPS),
         @"invert" : @(in.invert),
         @"sensitivity" : @(in.sensitivity),
@@ -263,7 +285,7 @@ Pad readPad(GCExtendedGamepad *p) {
 
 - (void)applyScale:(int)scale {
     session->scale = scale;
-    setDisplay(scale, session->showFPS);
+    setDisplay(*session);
     [self refresh];
 }
 - (void)resolution:(NSMenuItem *)sender {
@@ -272,7 +294,7 @@ Pad readPad(GCExtendedGamepad *p) {
 }
 - (void)counter:(id)sender {
     session->showFPS = !session->showFPS;
-    setDisplay(session->scale, session->showFPS);
+    setDisplay(*session);
     [self refresh];
     [self save];
 }
@@ -307,7 +329,23 @@ Pad readPad(GCExtendedGamepad *p) {
         overlay.appearance = [NSAppearance appearanceNamed:NSAppearanceNameDarkAqua];
         [window.contentView addSubview:overlay];
     }
+    pauseFor(*session, overlay != nil);
+    if (!overlay)
+        promptUntil = seconds() + 4;
     [self refresh];
+}
+
+- (NSString *)slotInfo:(int)slot {
+    auto path = session->states / saves::slotName(slot);
+    if (!saves::regular(path))
+        return @"Empty";
+    NSDictionary *attributes = [NSFileManager.defaultManager attributesOfItemAtPath:@(path.c_str())
+                                                                              error:nil];
+    NSDate *date = attributes.fileModificationDate;
+    return date ? [NSDateFormatter localizedStringFromDate:date
+                                                 dateStyle:NSDateFormatterShortStyle
+                                                 timeStyle:NSDateFormatterShortStyle]
+                : @"Unavailable";
 }
 
 - (NSString *)bindingName:(int)value {
@@ -325,6 +363,14 @@ Pad readPad(GCExtendedGamepad *p) {
 
 - (NSArray *)row:(int)row {
     const auto &in = session->input;
+    if (options.page == Saves) {
+        NSString *slot = row < 2 ? @"quick state" : [NSString stringWithFormat:@"slot %d", row / 2];
+        NSString *shortcut = row == 0 ? @"   ·   F5" : row == 1 ? @"   ·   F8" : @"";
+        return @[
+            [NSString stringWithFormat:@"%@ %@%@", row % 2 ? @"Load" : @"Save", slot, shortcut],
+            [self slotInfo:row / 2]
+        ];
+    }
     if (options.page == Display)
         return @[
             @[
@@ -333,7 +379,18 @@ Pad readPad(GCExtendedGamepad *p) {
                                            session->scale * 640, session->scale * 528]
             ],
             @[ @"Show FPS", session->showFPS ? @"On" : @"Off" ],
-            @[ @"Full screen", (window.styleMask & NSWindowStyleMaskFullScreen) ? @"On" : @"Off" ]
+            @[ @"Full screen", (window.styleMask & NSWindowStyleMaskFullScreen) ? @"On" : @"Off" ],
+            @[ @"Game aspect", @[ @"Original 4∶3", @"16∶10", @"16∶9", @"21∶9" ][session->aspect] ],
+            @[ @"World field of view", [NSString stringWithFormat:@"%d%%", session->fov.load()] ],
+            @[
+                @"Anti-aliasing", session->samples == 1
+                                      ? @"Off"
+                                      : [NSString stringWithFormat:@"%d× MSAA", session->samples]
+            ],
+            @[ @"Ammo and compass", session->dynamicHUD ? @"Hide when idle" : @"Original" ],
+            @[ @"Keyboard hints", session->prompts ? @"On" : @"Off" ],
+            @[ @"Performance   ·   F9", session->panel ? @"On" : @"Off" ],
+            @[ @"Pause on focus loss", session->autoPause ? @"On" : @"Off" ]
         ][row];
     if (row == options.rows() - 1)
         return @[ @"Restore defaults", @"This tab only" ];
@@ -343,6 +400,12 @@ Pad readPad(GCExtendedGamepad *p) {
         if (row == Buttons)
             return @[
                 @"Mouse sensitivity", [NSString stringWithFormat:@"%.0f%%", in.sensitivity * 100]
+            ];
+        if (row == Buttons + 2)
+            return @[ @"Mouse aiming", in.native ? @"Direct" : @"C-stick" ];
+        if (row == Buttons + 3)
+            return @[
+                @"Direct zoom sensitivity", [NSString stringWithFormat:@"%.0f%%", in.zoom * 100]
             ];
         if (row == Buttons + 1)
             return @[ @"Invert mouse Y", in.invert ? @"On" : @"Off" ];
@@ -414,13 +477,14 @@ Pad readPad(GCExtendedGamepad *p) {
     };
     label(@"Settings", 22, 14, w - 132, 23, white, NSTextAlignmentLeft);
     button(@"Done", -1, NSMakeRect(w - 96, 13, 78, 31), false);
-    NSArray *tabs = @[ @"Keyboard", @"Mouse", @"Controller", @"Display" ];
+    NSArray *tabs = @[ @"Keyboard", @"Mouse", @"Controller", @"Display", @"Saves" ];
     const CGFloat width = (w - 36) / int(Pages);
     for (int i = 0; i < Pages; ++i)
         button(tabs[i], -2 - i, NSMakeRect(18 + width * i, 58, width - 3, 32), options.page == i);
 
     const auto mode = options.mode;
     if (mode != Browse) {
+        const bool overwrite = mode == ConfirmSave;
         const bool reset = mode == ConfirmReset;
         const bool listen = mode == Listening;
         NSString *heading = reset ? @"Restore this tab’s defaults?" : [self row:options.row][0];
@@ -428,6 +492,8 @@ Pad readPad(GCExtendedGamepad *p) {
         if (listen)
             prompt = @[ @"Press a key", @"Click a mouse button",
                         @"Press a controller button" ][options.page];
+        else if (overwrite)
+            prompt = @"Replace the state saved in this slot?";
         else if (reset)
             prompt = @"Other tabs will keep their settings.";
         else
@@ -439,20 +505,22 @@ Pad readPad(GCExtendedGamepad *p) {
         label(prompt, 12, y + 31, w - 24, 15, gold, NSTextAlignmentCenter);
         if (!listen) {
             const bool empty = options.binding(session->input) == Unbound;
-            NSArray *choices = reset   ? @[ @"Restore", @"Cancel" ]
-                               : empty ? @[ @"Move here", @"Cancel" ]
-                                       : @[ @"Swap", @"Replace" ];
+            NSArray *choices = overwrite ? @[ @"Replace", @"Cancel" ]
+                               : reset   ? @[ @"Restore", @"Cancel" ]
+                               : empty   ? @[ @"Move here", @"Cancel" ]
+                                         : @[ @"Swap", @"Replace" ];
             for (int i = 0; i < 2; ++i)
                 button(choices[i], 100 + i, NSMakeRect(w / 2 - 145 + 150 * i, y + 68, 140, 36),
                        options.choice == i);
         }
-        button(@"Cancel   ·   Esc", -6, NSMakeRect(w / 2 - 70, h - 46, 140, 30), false);
+        button(@"Cancel   ·   Esc", -10, NSMakeRect(w / 2 - 70, h - 46, 140, 30), false);
         return;
     }
     options.scroll(visible);
     NSString *hint = @[
         @"GAMECUBE   /   KEY", @"GAMECUBE   /   BUTTON",
-        device.title ?: @"GAMECUBE   /   CONTROLLER", @"VIDEO   /   METAL"
+        device.title ?: @"GAMECUBE   /   CONTROLLER", @"VIDEO   /   METAL",
+        @"LOCAL STATES   /   SAVE DURING PLAY"
     ][options.page];
     label(hint, 24, 106, w - 135, 12, muted, NSTextAlignmentLeft);
     label([NSString stringWithFormat:@"%d / %d", options.row + 1, options.rows()], w - 106, 106, 82,
@@ -502,19 +570,77 @@ Pad readPad(GCExtendedGamepad *p) {
         [self save];
         [self refresh];
         return;
+    } else if (options.page == Saves) {
+        const int slot = options.row / 2;
+        const bool load = options.row % 2;
+        if (!load && options.mode != ConfirmSave &&
+            saves::regular(session->states / saves::slotName(slot))) {
+            options.mode = ConfirmSave;
+            options.choice = 1;
+        } else {
+            const bool proceed = options.mode != ConfirmSave || !options.choice;
+            options.cancel();
+            if (proceed && checkpoint(*session, slot, load)) {
+                [self bindings:nil];
+                return;
+            }
+            if (proceed)
+                NSBeep();
+        }
     } else if (options.page == Display) {
-        if (options.row == 0) {
+        switch (options.row) {
+        case 0:
             [self applyScale:session->scale % MaxScale + 1];
-            [self save];
-        } else if (options.row == 1)
+            break;
+        case 1:
             [self counter:nil];
-        else
+            break;
+        case 2:
             [window toggleFullScreen:nil];
+            break;
+        case 3:
+            session->aspect = (session->aspect + 1) % 4;
+            session->requestedAspect = session->aspect;
+            break;
+        case 4:
+            session->fov = session->fov >= 130 ? 90 : session->fov + 5;
+            break;
+        case 5:
+            session->samples = session->samples == 4 ? 1 : session->samples * 2;
+            setDisplay(*session);
+            break;
+        case 6:
+            session->dynamicHUD = !session->dynamicHUD;
+            session->activity = true;
+            break;
+        case 7:
+            session->prompts = !session->prompts;
+            promptUntil = seconds() + 5;
+            break;
+        case 8:
+            session->panel = !session->panel;
+            break;
+        case 9:
+            session->autoPause = !session->autoPause;
+            break;
+        }
+        [self save];
     } else if (options.row < options.bindings()) {
         options.mode = Listening;
     } else if (options.row == options.rows() - 1) {
         options.mode = ConfirmReset;
         options.choice = 1;
+    } else if (options.page == Mouse && options.row >= Buttons + 2) {
+        {
+            std::lock_guard lock(session->mutex);
+            auto &in = session->input;
+            if (options.row == Buttons + 2)
+                in.native = !in.native;
+            else
+                in.zoom = in.zoom >= 1 ? 0.25 : in.zoom + 0.25;
+            in.releaseMouse();
+        }
+        [self save];
     } else if (options.row == Buttons + 1) {
         [self tune:invert];
     } else {
@@ -536,7 +662,7 @@ Pad readPad(GCExtendedGamepad *p) {
         return;
     }
     if (tag < 0) {
-        if (tag == -6)
+        if (tag == -10)
             options.cancel();
         else
             options.select(static_cast<Page>(-tag - 2));
@@ -591,6 +717,10 @@ Pad readPad(GCExtendedGamepad *p) {
 }
 
 - (void)pad:(const Pad &)state back:(bool)back {
+    if (back || std::abs(state.x) > 0.2 || std::abs(state.y) > 0.2 || std::abs(state.cx) > 0.2 ||
+        std::abs(state.cy) > 0.2 ||
+        std::any_of(state.buttons.begin(), state.buttons.end(), [](double v) { return v > 0.2; }))
+        padActive = true;
     const bool toggle = back && !optionsHeld;
     optionsHeld = back;
     const Pad old = previous;
@@ -636,7 +766,19 @@ Pad readPad(GCExtendedGamepad *p) {
     session->input.physical = state;
 }
 - (void)usePad:(GCController *)pad {
+    controller.extendedGamepad.valueChangedHandler = nil;
     controller = pad;
+    // Send changes on arrival. The timer remains a fallback for snapshots,
+    // reconnects, and drivers that do not deliver a release callback.
+    __weak RisingControls *weak = self;
+    pad.handlerQueue = dispatch_get_main_queue();
+    pad.extendedGamepad.valueChangedHandler = ^(GCExtendedGamepad *source, GCControllerElement *) {
+        RisingControls *owner = weak;
+        if (!owner || source != owner->controller.extendedGamepad)
+            return;
+        if (owner->session->benchmark || (owner->window.keyWindow && NSApp.active))
+            [owner pad:readPad(source) back:source.buttonOptions.pressed];
+    };
     device.title = pad ? [@"Port 1  ·  " stringByAppendingString:(pad.vendorName ?: @"Gamepad")]
                        : @"Port 1  ·  No gamepad connected";
     previous = {};
@@ -706,15 +848,31 @@ Pad readPad(GCExtendedGamepad *p) {
 - (NSEvent *)event:(NSEvent *)event {
     if (event.window != window || (!session->benchmark && (!window.keyWindow || !NSApp.active)))
         return event;
-    if (session->replay)
+    if (session->replay && !session->featureTest)
         return event;
     const auto kind = event.type;
+    if (kind == NSEventTypeKeyDown || kind == NSEventTypeLeftMouseDown ||
+        (captured && kind == NSEventTypeMouseMoved)) {
+        if (padActive || !session->single || (kind == NSEventTypeLeftMouseDown && !captured))
+            promptUntil = seconds() + 4;
+        padActive = false;
+    }
     if (kind == NSEventTypeKeyDown || kind == NSEventTypeKeyUp || kind == NSEventTypeFlagsChanged) {
         const int code = event.keyCode;
         const bool modifier = kind == NSEventTypeFlagsChanged;
         const bool down = kind == NSEventTypeKeyDown;
         if (down && (event.modifierFlags & NSEventModifierFlagCommand))
             return event;
+        if (!overlay && down && (code == 96 || code == 100 || code == 101)) {
+            if (!event.isARepeat) {
+                if (code == 101) {
+                    session->panel = !session->panel;
+                    [self save];
+                } else if (!checkpoint(*session, 0, code == 100))
+                    NSBeep();
+            }
+            return nil;
+        }
         if (down && (code == 122 || code == 53)) {
             if (!event.isARepeat) {
                 if (code == 53 && captured)
@@ -912,11 +1070,190 @@ Pad readPad(GCExtendedGamepad *p) {
                                   yAxis:0];
     [p.leftTrigger setValue:frame >= 610 && frame < 650 ? 0.65 : 0];
 }
+- (NSTextField *)makeLabel {
+    auto *label = [[RisingLabel alloc] initWithFrame:NSZeroRect];
+    label.editable = NO;
+    label.selectable = NO;
+    label.bordered = NO;
+    label.backgroundColor = [NSColor colorWithWhite:0.035 alpha:0.82];
+    label.drawsBackground = YES;
+    label.font = [NSFont monospacedDigitSystemFontOfSize:13 weight:NSFontWeightMedium];
+    label.textColor = NSColor.whiteColor;
+    label.alignment = NSTextAlignmentCenter;
+    label.lineBreakMode = NSLineBreakByTruncatingTail;
+    label.wantsLayer = YES;
+    label.layer.cornerRadius = 6;
+    label.layer.masksToBounds = YES;
+    label.hidden = YES;
+    [window.contentView addSubview:label];
+    return label;
+}
+- (NSString *)prompt {
+    auto key = [&](int action) { return keyOptions()[@(session->input.keys[action])] ?: @"—"; };
+    if (session->single)
+        return [NSString
+            stringWithFormat:@"  %@  Use     %@  Crouch     %@  Jump     %@  Aim     %@  Fire  ",
+                             key(A), key(B), key(Y), key(LeftTrigger), key(RightTrigger)];
+    return
+        [NSString stringWithFormat:@"  %@  Start     %@  Confirm     %@  Back     F1  Settings  ",
+                                   key(Start), key(A), key(B)];
+}
+- (void)refreshLabels:(double)now {
+    if (now - refreshed < 0.2)
+        return;
+    refreshed = now;
+    const auto size = window.contentView.bounds.size;
+    if (session->single && !session->onFoot)
+        promptUntil = now;
+    if (wasPlaying != session->onFoot) {
+        wasPlaying = session->onFoot;
+        promptUntil = now + 5;
+    }
+    stats.hidden = overlay || !session->panel;
+    if (!stats.hidden) {
+        stats.stringValue =
+            [NSString stringWithFormat:@"  %.1f FPS   ·   %d%% speed   ·   %upx   ·   %d× AA  \n  "
+                                       @"Frame %.1f ms   ·   CPU %.1f ms   ·   ≥50 ms  %u  ",
+                                       session->fpsTenths.load() / 10., session->speed.load(),
+                                       session->width.load(), session->activeSamples.load(),
+                                       session->frameTenths.load() / 10.,
+                                       session->cpuTenths.load() / 10., session->hitches.load()];
+        stats.frame = NSMakeRect(14, window.contentView.isFlipped ? 14 : size.height - 56,
+                                 std::min(360., size.width - 28), 42);
+    }
+    hintBar.hidden = overlay || !session->prompts || padActive || now > promptUntil ||
+                     (session->single && !session->onFoot);
+    if (!hintBar.hidden) {
+        hintBar.stringValue = [self prompt];
+        const auto width = std::min(size.width - 32, hintBar.intrinsicContentSize.width + 12);
+        hintBar.frame = NSMakeRect(std::round((size.width - width) / 2),
+                                   window.contentView.isFlipped ? size.height - 40 : 18, width, 22);
+    }
+}
+// Replay only on the disposable smoke card. Use the real hotkeys and Settings
+// actions, and require logical time to rewind before testing the next state.
+- (void)exerciseFeatures:(double)t {
+    const auto n = session->logical.load();
+    if (!n || t < 14)
+        return;
+    switch (testStep) {
+    case 0: {
+        // Drive the change callback and check its effect in this same
+        // AppKit turn, before the polling timer can copy a snapshot.
+        auto *pad = controller.extendedGamepad;
+        [pad.buttonY setValue:1];
+        pad.valueChangedHandler(pad, pad.buttonY);
+        std::fprintf(stderr, "[options] callback=%d\n", session->input.physical.buttons[Y] > 0.5);
+        [pad.buttonY setValue:0];
+        pad.valueChangedHandler(pad, pad.buttonY);
+        [self key:101 down:true];
+        [self togglePointer:nil];
+        [self mouse:NSEventTypeMouseMoved];
+        ++testStep;
+        break;
+    }
+    case 1:
+        if (t < 15)
+            return;
+        std::fprintf(stderr, "[options] panel=%d prompts=%d\n",
+                     !stats.hidden && stats.stringValue.length > 0,
+                     !hintBar.hidden && [hintBar.stringValue containsString:@"E  Use"]);
+        [self key:DefaultKeys[LeftTrigger] down:true];
+        ++testStep;
+        break;
+    case 2:
+        if (t < 16)
+            return;
+        [self mouse:NSEventTypeMouseMoved];
+        ++testStep;
+        break;
+    case 3:
+        if (t < 17)
+            return;
+        [self key:DefaultKeys[LeftTrigger] down:false];
+        [self key:96 down:true];
+        savedTick = n;
+        ++testStep;
+        break;
+    case 4:
+        if (n < savedTick + 42 || !saves::regular(session->states / saves::slotName(0)))
+            return;
+        [self key:100 down:true];
+        ++testStep;
+        break;
+    case 5:
+        if (n > savedTick + 8)
+            return;
+        std::fprintf(stderr, "[options] quick_rewind=1\n");
+        [self key:122 down:true];
+        [self key:123 down:true];
+        savedTick = session->logical;
+        ++testStep;
+        break;
+    case 6:
+        if (t < 20)
+            return;
+        std::fprintf(stderr, "[options] paused=%d\n",
+                     session->pause.owned && n == savedTick && options.page == Saves);
+        [self key:125 down:true];
+        [self key:125 down:true];
+        [self key:36 down:true];
+        ++testStep;
+        break;
+    case 7:
+        if (n < savedTick + 40 || !saves::regular(session->states / saves::slotName(1)))
+            return;
+        [self key:122 down:true];
+        [self key:123 down:true];
+        for (int i = 0; i < 3; ++i)
+            [self key:125 down:true];
+        [self key:36 down:true];
+        ++testStep;
+        break;
+    case 8:
+        if (n > savedTick + 8)
+            return;
+        std::fprintf(stderr, "[options] slot_rewind=1 resumed=%d\n",
+                     !session->pause.owned && !overlay);
+        ++testStep;
+        break;
+    case 9:
+        if (t < 23)
+            return;
+        session->requestedAspect = 1;
+        ++testStep;
+        break;
+    case 10:
+        if (t < 26.5)
+            return;
+        session->requestedAspect = 3;
+        ++testStep;
+        break;
+    case 11:
+        if (t < 29.5)
+            return;
+        // Leave room for Metal to build its new sample-count pipelines.
+        session->requestedAspect = 2;
+        session->samples = 4;
+        setDisplay(*session);
+        ++testStep;
+        break;
+    }
+}
 - (void)tick:(NSTimer *)sender {
     const double now = seconds();
+    if (session->featureTest)
+        [self exerciseFeatures:now - started];
     if (session->benchmark && !session->replay)
         [self exercise:now - started];
     const bool focus = window.keyWindow && NSApp.active;
+    if (focus)
+        hadFocus = true;
+    const bool shouldPause =
+        overlay || (hadFocus && !focus && session->autoPause && !session->testing);
+    if (shouldPause != session->pause.owned)
+        pauseFor(*session, shouldPause);
+    [self refreshLabels:now];
     const bool visible = (window.occlusionState & NSWindowOcclusionStateVisible) != 0;
     if (session->visible.load() != visible) {
         session->visible = visible;
@@ -1013,7 +1350,11 @@ Pad readPad(GCExtendedGamepad *p) {
                                      handler:^NSEvent *(NSEvent *event) {
                                          return [weak event:event];
                                      }];
+    stats = [self makeLabel];
+    stats.maximumNumberOfLines = 2;
+    hintBar = [self makeLabel];
     started = seconds();
+    promptUntil = started + 7;
     timer = [NSTimer timerWithTimeInterval:1.0 / 120
                                     target:self
                                   selector:@selector(tick:)
@@ -1028,6 +1369,9 @@ Pad readPad(GCExtendedGamepad *p) {
 }
 - (void)stop {
     [timer invalidate];
+    controller.extendedGamepad.valueChangedHandler = nil;
+    [stats removeFromSuperview];
+    [hintBar removeFromSuperview];
     [NSNotificationCenter.defaultCenter removeObserver:self];
     [NSEvent removeMonitor:monitor];
     [self clear:nil];
@@ -1040,6 +1384,20 @@ namespace enhanced {
 static RisingControls *controls;
 void configure(Session &session) {
     if (session.testing) {
+        if (session.replay && std::getenv("RISING_SUN_WIDE")) {
+            session.aspect = 2;
+            session.requestedAspect = 2;
+            session.fov = 110;
+            session.samples = 2;
+        }
+        if (session.featureTest) {
+            session.samples = 2;
+            session.aspect = 2;
+            session.requestedAspect = 2;
+            session.dynamicHUD = true;
+            session.fov = 110;
+            session.input.native = true;
+        }
         if (const char *s = std::getenv("RISING_SUN_SCALE"))
             session.scale = std::clamp(std::atoi(s), 1, MaxScale);
         return;
@@ -1049,6 +1407,22 @@ void configure(Session &session) {
     if (!prefs)
         return;
     auto &in = session.input;
+    if (prefs[@"autoPause"])
+        session.autoPause = [prefs[@"autoPause"] boolValue];
+    if (prefs[@"prompts"])
+        session.prompts = [prefs[@"prompts"] boolValue];
+    session.panel = [prefs[@"panel"] boolValue];
+    session.dynamicHUD = [prefs[@"dynamic"] boolValue];
+    session.aspect = std::clamp([prefs[@"aspect"] intValue], 0, 3);
+    session.requestedAspect = session.aspect;
+    session.samples = [prefs[@"samples"] intValue];
+    if (session.samples != 2 && session.samples != 4)
+        session.samples = 1;
+    if (prefs[@"fov"])
+        session.fov = std::clamp([prefs[@"fov"] intValue], 90, 130);
+    in.native = [prefs[@"native"] boolValue];
+    if (prefs[@"zoom"])
+        in.zoom = std::clamp([prefs[@"zoom"] doubleValue], 0.25, 1.0);
     if (prefs[@"scale"])
         session.scale = std::clamp([prefs[@"scale"] intValue], 1, MaxScale);
     if (prefs[@"fps"])

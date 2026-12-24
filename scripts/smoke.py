@@ -34,8 +34,62 @@ def check(log, captures):
 
 def check_profile(session):
     card = session / "GC/USA/Card A"
-    if not any(p.is_file() and p.stat().st_size for p in card.glob("69-GR8E-*.gci")):
-        raise ValueError("No new Rising Sun profile on the disposable card")
+    for path in card.glob("69-GR8E-*.gci"):
+        if not path.is_file() or path.is_symlink():
+            continue
+        with path.open("rb") as save:
+            header = save.read(64)
+        blocks = int.from_bytes(header[56:58], "big")
+        if (header[:6] == b"GR8E69" and 0 < blocks <= 2043
+                and path.stat().st_size == 64 + blocks * 8192):
+            return
+    raise ValueError("No intact Rising Sun profile on the disposable card")
+
+
+def check_features(log, session, captures):
+    """Check real guest effects and two independent state round trips."""
+    for marker in (
+        "panel=1 prompts=1", "quick_rewind=1", "paused=1",
+        "slot_rewind=1 resumed=1", "callback=1",
+    ):
+        if f"[options] {marker}" not in log:
+            raise ValueError(f"Missing settings evidence {marker}")
+    for slot in ("quick", "slot-1"):
+        path = session / "StateSaves" / f"GR8E69-{slot}.sav"
+        if not path.is_file() or path.stat().st_size < 1024:
+            raise ValueError(f"Missing state {slot}")
+        with path.open("rb") as state:
+            if state.read(6) != b"GR8E69":
+                raise ValueError(f"Incorrect state {slot}")
+    if log.count("[galaxypad-checkpoint] released_undo_bytes=") < 3:
+        raise ValueError("Incomplete state restores")
+    yaw = {}
+    modes = set()
+    for line in log.splitlines():
+        if not line.startswith("[features] "):
+            continue
+        row = dict(re.findall(r"(\w+)=([-\d.]+)", line))
+        modes.add((row["ratio"], row["samples"]))
+        if row["foot"] == "1" and row["wide"] == "1":
+            yaw[int(row["flags"])] = float(row["yaw"])
+    if not {(2, 2), (2, 4), (1, 2), (3, 2)} <= {(int(a), int(b)) for a, b in modes}:
+        raise ValueError("Missing live aspect or MSAA transition")
+    if not {35, 39, 103, 127} <= yaw.keys():
+        raise ValueError("Incomplete camera, aim, zoom or HUD coverage")
+    for before, after, delta in ((35, 39, 0.014), (39, 103, 0.007)):
+        if abs(yaw[before] - yaw[after] - delta) > 0.0001:
+            raise ValueError("Unexpected guest turn from a seven-point mouse movement")
+    by_name = {p.stem: p for p in captures}
+    for name, aspect in (("enhanced-16x10", 1.6), ("enhanced-21x9", 21/9),
+                         ("enhanced-gameplay", 16/9)):
+        if name not in by_name:
+            raise ValueError(f"Missing frame {name}")
+        with by_name[name].open("rb") as capture:
+            header = capture.read(24)
+        width = int.from_bytes(header[16:20], "big")
+        height = int.from_bytes(header[20:24], "big")
+        if not height or abs(width / height - aspect) > 0.005:
+            raise ValueError(f"Incorrect capture dimensions {name}")
 
 
 def measure_speed(log):
@@ -225,6 +279,10 @@ def main():
         "--static-only", action="store_true",
         help="Measure the previous deck dispatch policy without enforcing the speed target",
     )
+    parser.add_argument("--wide", action="store_true",
+                        help="Benchmark the deck in 16:9 at 110 percent field width with 2x MSAA")
+    parser.add_argument("--features", action="store_true",
+                        help="Exercise options and state slots with the first-person combat checkpoint")
     args = parser.parse_args()
     if args.seconds < 6:
         parser.error("Allow at least six seconds for a capture")
@@ -234,6 +292,10 @@ def main():
         parser.error("--scale requires --enhanced")
     if args.deck_state and (not args.enhanced or not args.deck_state.is_file() or args.seconds < 32):
         parser.error("--deck-state requires Enhanced, a local checkpoint and at least 32 seconds")
+    if args.wide and (not args.deck_state or args.static_only or args.features):
+        parser.error("--wide requires a timed Enhanced --deck-state run")
+    if args.features and (not args.deck_state or args.static_only or args.seconds < 34):
+        parser.error("--features requires --deck-state and at least 34 seconds on Enhanced")
     if args.static_only and not args.deck_state:
         parser.error("--static-only requires --deck-state")
     if args.enhanced and (args.press or args.baseline):
@@ -252,6 +314,8 @@ def main():
         "RISING_SUN_BASELINE",
         "RISING_SUN_DECK_STATE",
         "RISING_SUN_STATIC_ONLY",
+        "RISING_SUN_FEATURE_TEST",
+        "RISING_SUN_WIDE",
     ):
         env.pop(variable, None)
     env.pop("RISING_SUN_SCALE", None)
@@ -259,6 +323,10 @@ def main():
         env["RISING_SUN_SCALE"] = str(args.scale)
     if args.deck_state:
         env.update(RISING_SUN_BENCH="1", RISING_SUN_DECK_STATE=str(args.deck_state.resolve()))
+        if args.wide:
+            env["RISING_SUN_WIDE"] = "1"
+        if args.features:
+            env["RISING_SUN_FEATURE_TEST"] = "1"
         if args.static_only:
             env["RISING_SUN_STATIC_ONLY"] = "1"
     elif args.press or bench:
@@ -282,8 +350,13 @@ def main():
     captures = list(session.rglob("enhanced-*.png" if args.enhanced and bench else "classic-*.png"))
     try:
         dispatches, frames = check(text, captures)
-        if args.deck_state:
+        if args.features:
+            check_features(text, session, captures)
+            print("Verified saves, pause, telemetry, controls, aim, zoom, HUD, aspect and MSAA.")
+        elif args.deck_state:
             metrics = measure_deck(text, args.scale or DEFAULT_SCALE, args.static_only)
+            if args.wide and "wide=1 samples=2 ratio=2" not in text:
+                raise ValueError("Missing wide gameplay or 2x MSAA")
             print("Control (original dispatch)" if args.static_only else "Enhanced deck replay")
             print(("Updates {start}–{end}, {speed:.2%} clock, {fps:.2f} FPS, "
                    "{updates:.2f} updates/s, {underruns} DMA underruns, "

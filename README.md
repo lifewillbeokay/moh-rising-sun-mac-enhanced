@@ -1,10 +1,9 @@
 # Rising Sun Enhanced for Mac
 
 **Rising Sun Enhanced** is the Apple silicon port of **Medal of Honor: Rising
-Sun** for GameCube. The Mac frontend adds live Metal resolution scaling, a
-toggleable FPS counter, mouse look and in-game keyboard, mouse and gamepad
-bindings. It keeps the original 4:3 picture and game timing. The performance
-target is a stable 30 FPS in gameplay.
+Sun** for GameCube. It targets a steady 30 FPS with the original game timing.
+The Mac frontend adds configurable controls, local checkpoints, performance
+monitoring and optional widescreen rendering. It starts in 4:3 at 3× resolution.
 
 **Bring your own discs.** This repository contains build tools, the Mac frontend,
 tests and documentation. You generate a private ARM64 game module on your Mac.
@@ -17,6 +16,8 @@ The app also reads your images at run time. Keep them in place.
 - Click the game to capture the mouse. **Esc** releases it. **⌘L** toggles capture.
 - **F1**, **⌘,** or controller **Back** opens settings over the game.
   **⌘F** toggles FPS. **⌃⌘F** toggles full screen.
+- **F5** quick saves, **F8** quick loads and **F9** toggles performance details.
+  On a Mac keyboard you may need to hold **fn** with these keys.
 - Change resolution in **Display → Render Resolution**. The app keeps the
   selected scale until you change it. It never lowers the resolution in play.
 
@@ -66,6 +67,18 @@ viewport and the size of your Mac window. The highest setting renders
 16 times as many pixels as native. The menus, movies
 and textures still use the original assets.
 
+Open **F1 → Display** to cycle these settings.
+
+| Setting | Effect |
+| --- | --- |
+| Game aspect | Original 4:3, 16:10, 16:9 or 21:9. Single-player gameplay shows more at the sides. Menus and split screen keep their original layout. |
+| World field of view | Adjust the width and height of the view from 90% to 130% in 5% steps. 100% uses the original lens. The weapon has its own lens. |
+| Anti-aliasing | Off, 2× or 4× Metal MSAA. Switching can briefly stall the game as Metal builds pipelines. Higher settings cost GPU time and memory. |
+| Ammo and compass | Hide after four seconds of inactivity. Button presses, changes in ammunition, low ammo or damage bring them back. |
+| Keyboard hints | Briefly show your current key bindings in menus and on foot. Using the controller hides them. |
+| Performance | Show FPS, game speed, internal width, active samples, frame interval, CPU time on the game thread and the count of gameplay intervals of at least 50 ms. Pauses and state loads can add to that count. |
+| Pause on focus loss | Pause while another app has focus. Settings always pause play. |
+
 The FPS counter appears in the top right, including in full screen. It measures
 the frame rate of the game. Loading screens and movies can run at other rates.
 The [benchmark](docs/Validation.md#benchmark-enhanced) checks the clock,
@@ -79,7 +92,8 @@ in the opening mission. Enhanced uses the runtime's ARM64 compiler for
 The keyboard, mouse and first connected macOS extended gamepad share GameCube
 port 1. The **Controls** menu shows the current controller. Connect it before
 launch or during play. Face buttons are listed by position, so the mapping
-works across button-label conventions. The game still shows GameCube prompts.
+works across button-label conventions. The game still draws its original
+GameCube prompts. The Mac adds a temporary key guide for the default preset.
 
 | GameCube input | Keyboard and mouse | Controller |
 | --- | --- | --- |
@@ -97,9 +111,8 @@ works across button-label conventions. The game still shows GameCube prompts.
 
 The actions assume the default in-game preset. Choose **Controls → Game
 Settings** or press **F1** (fn-F1 on some keyboards). **Esc** releases
-mouse capture first. With the pointer free, **Esc** opens settings. The
-game keeps running with neutral input while you edit. Use the game's Start
-button first if you need to pause.
+mouse capture first. With the pointer free, **Esc** opens settings.
+Closing settings resumes a game paused by the overlay. Click to recapture.
 
 | Settings action | Keyboard | Controller |
 | --- | --- | --- |
@@ -120,7 +133,12 @@ the previous owner. An empty row can **Move** the input from another row.
 automatically. The Mouse and Controller tabs also adjust sensitivity,
 vertical mouse inversion and stick dead zone.
 
-Mouse aim goes through the game's C-stick response curve and turn-speed limit.
+Choose **F1 → Mouse → Mouse aiming → Direct** for displacement-based mouse
+look on foot. Set **Direct zoom sensitivity** to 25%, 50%, 75% or 100%.
+The default is 50%. Direct look uses the existing sensitivity and Y inversion.
+Mounted weapons, scripted sequences and split screen use the C-stick path.
+C-stick remains the default for existing players and new installations.
+
 The capture click never fires. Leaving the game window releases the mouse and
 clears held inputs.
 
@@ -135,6 +153,23 @@ Enhanced has its own settings and virtual memory card under
 Create a profile in the original menus. Wait for the save indicator to clear
 before quitting with Command-Q. The Mac menu preferences are saved separately
 in the app's user defaults.
+
+### Quick saves and slots
+
+During a mission, press **F5** to replace the quick state. **F8** restores it.
+**F1 → Saves** provides the same actions plus five independent numbered
+slots with local timestamps. The overlay asks before overwriting an occupied
+slot. Loading replaces your current progress. Wait for the save notification
+before quitting. Use the same build and disc setup when restoring. State files
+are private machine snapshots and can include the current virtual card state.
+Continue to use the original profile saves for long-term progress.
+
+Enhanced keeps states under `~/Library/Application Support/Rising Sun Enhanced/StateSaves/`.
+It retains the previous file as `.bak` when replacing a state or memory card
+save. On startup it can recover a structurally damaged Rising Sun card file
+from its backup and preserve the damaged version as `.damaged`. Deleted
+profiles stay deleted. This check detects short files and invalid headers.
+Damage confined to the payload can pass it.
 
 ### Classic proof of concept
 

@@ -4,8 +4,8 @@
 #include "Enhanced.hpp"
 
 namespace enhanced {
-enum Page { Keyboard, Mouse, Controller, Display, Pages };
-enum Mode { Browse, Listening, Conflict, ConfirmReset };
+enum Page { Keyboard, Mouse, Controller, Display, Saves, Pages };
+enum Mode { Browse, Listening, Conflict, ConfirmReset, ConfirmSave };
 
 // UI state runs entirely on the AppKit thread. The game sees a new map
 // only after a complete assignment under Session::mutex.
@@ -16,12 +16,14 @@ struct Options {
     int pending = Unbound, occupied = Unbound;
 
     int bindings() const {
-        return page == Keyboard ? int(Count) : page == Display ? 0 : int(Buttons);
+        return page == Keyboard ? int(Count) : page >= Display ? 0 : int(Buttons);
     }
     int rows() const {
         if (page == Display)
-            return 3;
-        return bindings() + (page == Mouse ? 2 : page == Controller ? 1 : 0) + 1;
+            return 10;
+        if (page == Saves)
+            return 12;
+        return bindings() + (page == Mouse ? 4 : page == Controller ? 1 : 0) + 1;
     }
     void select(Page next) {
         *this = Options{};
@@ -30,7 +32,7 @@ struct Options {
     void move(int direction) {
         if (mode == Browse)
             row = (row + direction + rows()) % rows();
-        else if (mode == Conflict || mode == ConfirmReset)
+        else if (mode == Conflict || mode == ConfirmReset || mode == ConfirmSave)
             choice = 1 - choice;
     }
     void scroll(int visible) {
@@ -75,7 +77,8 @@ struct Options {
         case Mouse:
             in.mouse = DefaultMouse;
             in.sensitivity = Input{}.sensitivity;
-            in.invert = false;
+            in.invert = in.native = false;
+            in.zoom = Input{}.zoom;
             break;
         case Controller:
             in.mapping = DefaultPad;
