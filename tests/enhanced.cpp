@@ -4,6 +4,7 @@
 #include "../runtime/Dispatch.hpp"
 #include "../runtime/Play.hpp"
 #include "../runtime/Saves.hpp"
+#include "../runtime/Performance.hpp"
 #include <fstream>
 #include <cassert>
 #include <set>
@@ -14,14 +15,14 @@ using namespace enhanced;
 void testDispatch() {
     using namespace enhanced::dispatch;
     // Synthetic 4 KiB lookup table with original code before and after each range.
-    std::vector<int> table(0x280000 / 4);
+    std::vector<int> table(0x2a0000 / 4);
     struct {
         const char *game_id = "GR8E69";
         unsigned num_rel_modules = 0;
         unsigned num_chunk_ranges = 0;
         std::vector<Range> chunk_ranges;
     } module;
-    for (unsigned pc = 0x800356a0; pc < 0x802706a0; pc += 4096) {
+    for (unsigned pc = 0x800356a0; pc < 0x802946a0; pc += 4096) {
         const auto offset = (pc - 0x80000000) / 4;
         std::fill_n(table.begin() + offset, 1024, module.num_chunk_ranges++);
         module.chunk_ranges.push_back({pc, pc + 4096});
@@ -34,7 +35,7 @@ void testDispatch() {
     module.num_rel_modules = 1;
     assert(!route(module, table) && table == initial);
     module.num_rel_modules = 0;
-    auto &last = module.chunk_ranges[table[(0x802496a0 - 0x80000000) / 4]];
+    auto &last = module.chunk_ranges[table[(0x802726a0 - 0x80000000) / 4]];
     last.end -= 4;
     assert(!route(module, table) && table == initial);
     last.end += 4;
@@ -44,6 +45,12 @@ void testDispatch() {
         assert(index(start - 4) >= 0 && index(end) >= 0);
         assert(index(start) == -1 && index(end - 4) == -1);
     }
+    for (unsigned pc : {0x8007a6a0, 0x801376a0, 0x801486a0, 0x802706a0, 0x800a36a0, 0x801246a0,
+                        0x802786a0, 0x802886a0})
+        assert(index(pc) == -1);
+    for (unsigned pc : {0x800b0a70, 0x8012c4dc, 0x80174930, 0x80175944})
+        assert(index(pc) >= 0);
+    assert(index(0x80217d48) >= 0); // yield must return from the static dispatcher
     assert(index(0x801a81cc) >= 0);
     assert(index(0x8025a250) >= 0);
 }
@@ -83,7 +90,7 @@ void testOptions() {
     assert(in.poll(3).buttons[A]);
     assert(menu.assign(in, Unbound) && !in.poll(4).buttons[A]);
     menu.select(Display);
-    assert(!menu.assign(in, 2));
+    assert(menu.rows() == 11 && !menu.assign(in, 2));
     menu.move(-1);
     assert(menu.row == menu.rows() - 1);
 }
@@ -158,6 +165,43 @@ void testPauseAndOptions() {
     assert(!in.native && in.zoom == 0.5);
 }
 
+void testPauseShade() {
+    using namespace enhanced::play;
+    Session desktop;
+    assert(desktop.boost);
+    std::array<unsigned char, 4 * 24> vertices{};
+    for (int i = 0; i < 4; ++i) {
+        const float xy[2] = {i % 2 ? 640.f : 0.f, i > 1 ? 448.f : 0.f};
+        const uint32_t rgba = 0x6effffff;
+        std::memcpy(vertices.data() + 24 * i, xy, sizeof(xy));
+        std::memcpy(vertices.data() + 24 * i + 12, &rgba, sizeof(rgba));
+    }
+    const auto original = vertices;
+    assert(!widenPauseShade(desktop, vertices.data(), 12));
+    desktop.wide = true;
+    assert(!widenPauseShade(desktop, vertices.data(), 12));
+    desktop.pausedView = true;
+    assert(!widenPauseShade(desktop, vertices.data(), 21));
+    assert(!widenPauseShade(desktop, vertices.data(), 8));
+    assert(vertices == original);
+    vertices[72] = 1; // mismatch on the final corner cannot affect earlier vertices
+    assert(!widenPauseShade(desktop, vertices.data(), 12));
+    vertices[72] = 0;
+    assert(vertices == original);
+    for (int ratio = 1; ratio <= 3; ++ratio) {
+        desktop.activeAspect = ratio;
+        vertices = original;
+        assert(widenPauseShade(desktop, vertices.data(), 12));
+        for (int i = 0; i < 4; ++i) {
+            float x;
+            std::memcpy(&x, vertices.data() + i * 24, sizeof(x));
+            const auto projected = (x - 320.f) / (320.f * widthFactor(ratio));
+            assert(std::abs(projected - (i % 2 ? 1.f : -1.f)) < 1e-6);
+            assert(!std::memcmp(vertices.data() + 24 * i + 4, original.data() + 24 * i + 4, 20));
+        }
+    }
+}
+
 void testPlay() {
     using namespace enhanced::play;
     Session desktop;
@@ -187,6 +231,32 @@ void testPlay() {
         std::memcpy(ram.data() + (addr - 0x80000000u), &n, 4);
     };
     constexpr unsigned player = 0x80400000u, display = player + 0x4000;
+    assert(!readState({nullptr}).mission);
+    setWord(0x802f80c8, 0x817ffffc);
+    assert(!mem.progress().level);
+    setWord(0x802f80c8, player);
+    setWord(player + 0x31664, 0x010bffff);
+    setWord(player + 0x31744, 0x00050003);
+    setWord(player + 0x31760, 786);
+    setWord(player + 0x31fb8, 0x00020001);
+    const auto progress = mem.progress();
+    assert(progress.mission == 1 && progress.level == 11 && progress.shots == 5 &&
+           progress.timer == 786);
+    setWord(0x802c5208, 2);
+    setWord(0x802c526c, 1000);
+    setWord(0x803e7554, player);
+    assert(readState(mem).mission && !readState(mem).paused);
+    setWord(0x802f8050, 1);
+    assert(!readState(mem).mission && readState(mem).paused);
+    for (auto address : {0x802c51f0u, 0x802f9ce4u}) {
+        setWord(address, 1);
+        assert(!readState(mem).mission && !readState(mem).paused);
+        setWord(address, 0);
+    }
+    setWord(0x802f8050, 0);
+    setWord(0x802f8058, 1);
+    assert(!readState(mem).mission && !readState(mem).paused);
+    setWord(0x802f8058, 0);
     setWord(0x803e6d98, player);
     setWord(0x802c1b3c, 1);
     setWord(player + 0xd4c, 0x80000000);
@@ -227,11 +297,24 @@ void testPlay() {
         assert(near(orthoFactor(-0.0001f) * widthFactor(i), 1));
         assert(near(orthoFactor(-1) * widthFactor(i), 1) && orthoFactor(1) == 1);
     }
+    desktop.logical = 0;
+    cpu.fpr[1] = 0.6;
+    cpu.fpr[2] = 0.45;
+    assert(!intercept(cpu) && cpu.fpr[1] == 0.6);
+    desktop.pausedView = true;
+    assert(!intercept(cpu));
+    assert(near(std::tan(cpu.fpr[1]), std::tan(0.6) * widthFactor(3) * 1.1));
+    cpu.pc = cpu.lr = 0x800b0a70;
+    in.dx = 7;
+    assert(!intercept(cpu) && in.dx == 7);
+    cpu.pc = 0x8012c4dc;
     cpu.lr = 0x800c8be4;
     cpu.fpr[1] = 0.6;
     cpu.fpr[2] = 0.45;
     assert(!intercept(cpu) && near(std::tan(cpu.fpr[1]), std::tan(0.6) * widthFactor(3)));
     assert(near(cpu.fpr[2], 0.45));
+    desktop.pausedView = false;
+    desktop.logical = 1000;
     setWord(0x802c1b3c, 2);
     const auto fov = cpu.fpr[1];
     assert(!intercept(cpu) && cpu.fpr[1] == fov);
@@ -264,9 +347,77 @@ void testPlay() {
     session = nullptr;
 }
 
+void testPerformance() {
+    namespace fs = std::filesystem;
+    using namespace enhanced::perf;
+    assert(!perf::enabled);
+    assert(replayPad(105, 0).y == 0 && replayPad(95, 100).y == 0);
+    assert(replayPad(110, 100).y > 0 && replayPad(150, 100).y == 0);
+    assert(replayPad(155, 100).cx > 0 && replayPad(177, 100).cx == 0);
+    assert(replayPad(185, 100).buttons[RightTrigger] && !replayPad(210, 100).buttons[RightTrigger]);
+    completed(0.001);
+    completed(-1);
+    assert(activity().gpu == 1000 && !activity().gpu);
+    History history;
+    Frame f;
+    f.wall = 33367;
+    f.cpu = 21000;
+    f.guest = 33367;
+    for (unsigned i = 1; i <= 120; ++i) {
+        f.update = i;
+        assert(!history.add(f));
+    }
+    assert(history.count == 90 && history.ago(89).update == 31);
+    f.wall = 40000;
+    for (unsigned i = 121; i <= 130; ++i) {
+        f.update = i;
+        assert(history.add(f) == (i == 129));
+    }
+    assert(!history.add(f));
+    f.update = 100;
+    f.wall = 50000;
+    f.guest = 50000;
+    assert(!history.add(f) && history.count == 1);
+    assert(std::string_view(signal(f)) == "guest-retrace");
+    f.cpu = 35500;
+    f.guest = 33367;
+    assert(std::string_view(signal(f)) == "cpu");
+    f.metal.drawable = 8200;
+    assert(std::string_view(signal(f)) == "drawable");
+    f.metal.waits = 11000;
+    assert(std::string_view(signal(f)) == "metal-wait");
+    f.metal.compile = 9000;
+    assert(std::string_view(signal(f)) == "shader");
+    f.update = 0;
+    assert(!history.add(f) && !history.count);
+    f.update = 77;
+    f.wall = 100000;
+    assert(history.add(f));
+    f.level = 2;
+    f.wall = 33000;
+    f.underruns = 1;
+    assert(history.add(f) && history.count == 1);
+    std::string pattern = (fs::temp_directory_path() / "perf-XXXXXX").string();
+    assert(::mkdtemp(pattern.data()));
+    fs::path dir(pattern);
+    for (int i = 0; i < 10; ++i) {
+        Writer writer(dir);
+        writer.submit(history);
+    }
+    assert(std::distance(fs::directory_iterator(dir), fs::directory_iterator{}) == 8);
+    std::ifstream stream(dir / "slow-0.csv");
+    std::string line;
+    assert(std::getline(stream, line) && line.find("guest_us") != std::string::npos);
+    assert(std::getline(stream, line) && line.find("77,0,2,33000,") == 0 &&
+           line.find("shader") != std::string::npos);
+    fs::remove_all(dir);
+}
+
 int main() {
+    testPerformance();
     testSaves();
     testPauseAndOptions();
+    testPauseShade();
     testPlay();
     testDispatch();
     testOptions();

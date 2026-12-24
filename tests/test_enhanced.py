@@ -5,10 +5,22 @@ import subprocess
 import tempfile
 import unittest
 
-from scripts.smoke import check_features, measure_deck, measure_speed, require_enhanced, require_pacing
+from scripts.smoke import (
+    check_budget_transition, check_features, measure_deck,
+    measure_speed, require_enhanced, require_pacing,
+)
 
 
 class EnhancedTests(unittest.TestCase):
+    def test_fresh_campaign_budget(self):
+        before = "[enhanced] t=75 budget=1.00\n"
+        after = "[enhanced] t=76 budget=1.50\n"
+        reset = "[runtime] Dispatcher is 0x1234\n"
+        check_budget_transition(reset + before + after)
+        for log in (before, after, before + reset + after, before + after.replace("budget", "missing")):
+            with self.assertRaises(ValueError):
+                check_budget_transition(log)
+
     def test_feature_evidence(self):
         with tempfile.TemporaryDirectory() as temp:
             root = Path(temp)
@@ -17,13 +29,16 @@ class EnhancedTests(unittest.TestCase):
             for slot in ("quick", "slot-1"):
                 (states / f"GR8E69-{slot}.sav").write_bytes(b"GR8E69" + bytes(1024))
             captures = []
-            for name, w, h in (("gameplay", 16, 9), ("16x10", 16, 10), ("21x9", 21, 9)):
+            for name, w, h in (("gameplay", 16, 9), ("16x10", 16, 10), ("21x9", 21, 9),
+                               ("paused", 16, 9)):
                 path = root / f"enhanced-{name}.png"
                 path.write_bytes(bytes(16) + w.to_bytes(4, "big") + h.to_bytes(4, "big"))
                 captures.append(path)
             log = "[galaxypad-checkpoint] released_undo_bytes=1\n" * 3
             log += """[options] panel=1 prompts=1
 [options] paused=1
+[menu] paused=1 ratio=2 foot=0 playing=0
+[menu] paused=0 ratio=2 foot=1 playing=1
 [options] callback=1
 [options] quick_rewind=1
 [options] slot_rewind=1 resumed=1
@@ -39,25 +54,51 @@ class EnhancedTests(unittest.TestCase):
                 with self.subTest(marker=marker), self.assertRaises(ValueError):
                     check_features(log.replace(marker, marker.split("=")[0] + "=0"), root, captures)
             with self.assertRaises(ValueError):
-                check_features(log, root, captures[:2])
+                check_features(log + "\n[pacing] update=2211 gap=1536ms cpu=41.3ms", root, captures)
+            with self.assertRaises(ValueError):
+                check_features(log, root, captures[:-1])
+            with self.assertRaises(ValueError):
+                check_features(log.replace("paused=1 ratio=2", "paused=1 ratio=0"), root, captures)
+            captures[-1].write_bytes(bytes(16) + (4).to_bytes(4, "big") + (3).to_bytes(4, "big"))
+            with self.assertRaises(ValueError):
+                check_features(log, root, captures)
+            captures[-1].write_bytes(captures[0].read_bytes())
             (states / "GR8E69-quick.sav").unlink()
             with self.assertRaises(ValueError):
                 check_features(log, root, captures)
 
     def test_deck_guardrails(self):
-        for start, end in ((1673, 1920), (2063, 2490)):
+        for start, end in ((1673, 1920), (2063, 2490), (9599, 9990), (619, 995)):
             lines = ["[enhanced] ARM64 rendering ranges active"]
             for n in range(start, end + 1):
                 lines.extend([
-                    f"[enhanced] t={n // 30} width=1920",
+                    f"[enhanced] t={n // 30} width=1920 budget=1.50",
                     f"[probe] mission=1 active=1 shell=0 logical={n} frames={n} "
                     f"us={n * 33333} ticks={n * 16200000} hz=486000000 "
                     "underruns=0 gaps50=2 gaps100=1",
                 ])
             log = "\n".join(lines)
             metrics = measure_deck(log, 3)
+            wide = log.replace("[probe]", "[features] wide=1 samples=1 ratio=2\n[probe]")
+            self.assertEqual(metrics, measure_deck(wide, 3, wide_samples=1))
+            for item in ("ratio=2", "samples=1", "wide=1"):
+                with self.assertRaises(ValueError):
+                    measure_deck(wide.replace(item, "invalid"), 3, wide_samples=1)
+            self.assertEqual(metrics["late_updates"], 0)
+            # A late update and a short catch-up can leave the average unchanged.
+            slow = log
+            for i in range(end - 20, end, 2):
+                slow = slow.replace(f"ticks={i * 16200000}", f"ticks={i * 16200000 + 8100000}")
+            late = measure_deck(slow, 3)
+            self.assertEqual(late["late_updates"], 10)
+            with self.assertRaises(ValueError):
+                require_pacing(late)
             self.assertEqual(metrics, measure_deck("\n".join(lines[:1] + lines[3:]), 3))
-            self.assertEqual(metrics, measure_deck(log.replace("ARM64", "static"), 3, True))
+            control = log.replace("budget=1.50", "budget=1.00")
+            self.assertEqual(metrics, measure_deck(control.replace("ARM64", "static"), 3, True))
+            self.assertEqual(metrics, measure_deck(control, 3, original_budget=True))
+            with self.assertRaises(ValueError):
+                measure_deck(control, 3)
             with self.assertRaises(ValueError):
                 measure_deck(log, 3, True)
             require_pacing(metrics)

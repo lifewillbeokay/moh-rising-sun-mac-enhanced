@@ -3,6 +3,7 @@
 #include "Dispatch.hpp"
 #include "Worker.hpp"
 #include "Play.hpp"
+#include "Performance.hpp"
 #include "Saves.hpp"
 #include "VideoCommon/PerformanceMetrics.h"
 #include "VideoCommon/VideoEvents.h"
@@ -30,7 +31,6 @@
 #include "Core/CoreTiming.h"
 #include "Core/HW/SystemTimers.h"
 #include "Core/HW/Memmap.h"
-#include "Common/Swap.h"
 #include "VideoCommon/VideoConfig.h"
 #include "Core/HW/GCPad.h"
 #include "Core/HW/DVD/DVDInterface.h"
@@ -53,6 +53,8 @@ void enhanced::pauseFor(Session &session, bool wanted) {
     auto state = Core::GetState(system);
     auto action =
         session.pause.update(wanted, state == Core::State::Running, state == Core::State::Paused);
+    if (action == PauseOwner::Resume)
+        perf::resumed = true;
     if (action != PauseOwner::None)
         Core::SetState(system,
                        action == PauseOwner::Pause ? Core::State::Paused : Core::State::Running,
@@ -146,25 +148,10 @@ static void log_message(moderngekko::RuntimeLogLevel, const char *category, cons
     std::fprintf(stderr, "[%s] %s\n", category, message);
 }
 
-// Read only on the CPU thread or with the CPU thread guard held. The
-// original compiler stores the shell flag as a big-endian four-byte word.
-struct PlayState {
-    u32 logical, shell, state;
-    bool mission;
-};
-
+// Read only on the CPU thread or with the CPU thread guard held.
+using enhanced::play::PlayState;
 static PlayState play_state(Core::System &system) {
-    const auto *ram = system.GetMemory().GetRAM();
-    if (!ram)
-        return {};
-    const auto word = [ram](u32 offset) { return Common::swap32(ram + offset); };
-    const u32 state = word(0x2c5208);
-    const u32 logical = word(0x2c526c);
-    const u32 shell = word(0x2f9ce4);
-    const bool mission = !shell && (state == 2 || state == 3) && word(0x3e7554) &&
-                         !word(0x2f8050) && !word(0x2f8058) && !word(0x2c51f0) && logical > 3 &&
-                         logical < 1000000;
-    return {logical, shell, state, mission};
+    return enhanced::play::readState({system.GetMemory().GetRAM()});
 }
 
 // The controller lock serializes GCPad::GetInput. Its first channel is A.
@@ -178,6 +165,8 @@ static void connect_input(enhanced::Session &session) {
                 std::lock_guard lock(session.mutex);
                 auto &in = session.input;
                 pad = in.poll(std::chrono::duration<double>(now).count(), session.onFoot);
+                if (session.profiling)
+                    pad = enhanced::replayPad(session.logical, session.actionStart);
                 if (session.dynamicHUD &&
                     std::any_of(pad.buttons.begin(), pad.buttons.end(),
                                 [](double pressure) { return pressure > 0.15; }))
@@ -224,16 +213,28 @@ struct Probe {
         const auto us = std::chrono::duration_cast<std::chrono::microseconds>(
                             std::chrono::steady_clock::now() - start)
                             .count();
-        const auto [logical, shell, state, mission] = play_state(system);
+        const auto [logical, shell, state, mission, paused] = play_state(system);
         if (desktop && desktop->benchmark)
-            std::fprintf(stderr, "[enhanced] t=%lld width=%u counter=%d fps10=%d input=%u pad=%u\n",
+            std::fprintf(stderr,
+                         "[enhanced] t=%lld width=%u counter=%d fps10=%d input=%u pad=%u cpu10=%d "
+                         "budget=%.2f\n",
                          static_cast<long long>(sec), desktop->width.load(),
                          desktop->counter.load(), desktop->fpsTenths.load(),
-                         desktop->evidence.load(), desktop->gameInput.load());
+                         desktop->evidence.load(), desktop->gameInput.load(),
+                         desktop->cpuTenths.load(), system.GetCoreTiming().GetOverclock());
         if (desktop && desktop->replay && mission &&
             (desktop->featureTest || desktop->requestedAspect)) {
             enhanced::play::Memory mem{system.GetMemory().GetRAM()};
             const auto p = mem.player();
+            if (desktop->profiling) {
+                const auto progress = mem.progress();
+                std::fprintf(stderr,
+                             "[scenario] update=%u map=%u level=%u shots=%u timer=%u ammo=%d "
+                             "pad=%u fov=%d\n",
+                             logical, progress.mission, progress.level, progress.shots,
+                             progress.timer, p ? mem.ammo(p) : -1, desktop->actionEvidence.load(),
+                             desktop->fov.load());
+            }
             std::fprintf(
                 stderr, "[features] t=%lld flags=%u foot=%d wide=%d samples=%d ratio=%d yaw=%.5f\n",
                 sec, desktop->features.load(), desktop->onFoot.load(), desktop->wide.load(),
@@ -309,13 +310,17 @@ struct Probe {
         }
         thread = std::thread([this, &runtime, duration, press, bench, play, desktop, start] {
             unsigned last = 0;
+            bool restoreQueued = false;
+            const auto *end = std::getenv("RISING_SUN_PROFILE_END");
+            const auto target =
+                desktop && desktop->profiling && end ? std::strtoul(end, nullptr, 10) : 0;
             while (!finished.load()) {
                 std::this_thread::sleep_for(100ms);
                 auto elapsed = std::chrono::steady_clock::now() - start;
                 const auto sec = std::chrono::duration_cast<std::chrono::seconds>(elapsed).count();
                 const auto ms =
                     std::chrono::duration_cast<std::chrono::milliseconds>(elapsed).count();
-                if (sec >= duration) {
+                if (sec >= duration || (target && desktop->logical.load() > target)) {
                     if (desktop && bench) {
                         // One-shot PNG dumping can wait for the encoder on
                         // the graphics thread. Request the final capture only
@@ -341,14 +346,17 @@ struct Probe {
                 last = sec;
                 if (desktop && bench) {
                     if (desktop->replay) {
-                        if (desktop->featureTest && (sec == 25 || sec == 28)) {
+                        if (desktop->featureTest && (sec == 25 || sec == 28 || sec == 34)) {
                             Core::QueueHostJob([sec](Core::System &) {
-                                Core::SaveScreenShot(sec == 25 ? "enhanced-16x10"
-                                                               : "enhanced-21x9");
+                                Core::SaveScreenShot(sec == 34   ? "enhanced-paused"
+                                                     : sec == 25 ? "enhanced-16x10"
+                                                                 : "enhanced-21x9");
                             });
                             wake_for_probe();
                         }
-                        if (sec == 12) {
+                        if (!restoreQueued &&
+                            (sec == 12 || (desktop->profiling && sec >= 7 && desktop->ready))) {
+                            restoreQueued = true;
                             Core::QueueHostJob([](Core::System &system) {
                                 if (Core::GetState(system) == Core::State::Running &&
                                     g_static_recomp_core && g_static_recomp_core->IsModuleActive())
@@ -404,15 +412,77 @@ void insert_disc(const fs::path &path) {
     system.GetDVDInterface().ChangeDisc(guard, path.string());
 }
 
+// The CPU thread owns the history and samples live counters at the same
+// boundary as the panel. Exclude the first interval after a restore or menu.
+struct Monitor {
+    enhanced::perf::History history;
+    enhanced::perf::Writer writer;
+    unsigned lastUpdate = 0;
+    uint64_t lastTicks = 0, lastUnderruns = 0;
+    explicit Monitor(const fs::path &directory) : writer(directory) {}
+
+    void record(const enhanced::Session &desktop, Core::System &system,
+                moderngekko::Runtime &runtime, uint64_t wall, uint64_t cpu) {
+        const auto metal = enhanced::perf::activity();
+        const auto update = desktop.logical.load();
+        const auto previous = std::exchange(lastUpdate, update);
+        if (!update) {
+            history.reset();
+            return;
+        }
+        const auto stats = runtime.GetDiagnosticsSnapshot();
+        const auto ticks = system.GetCoreTiming().GetTicks();
+        const auto before = std::exchange(lastTicks, ticks);
+        const auto underruns = std::exchange(lastUnderruns, stats.dma_underruns);
+        if (!previous || update < previous || update > previous + 2 || ticks < before ||
+            stats.dma_underruns < underruns) {
+            history.reset();
+            return;
+        }
+        const auto progress = enhanced::play::Memory{system.GetMemory().GetRAM()}.progress();
+        const auto guest =
+            (ticks - before) * 1000000 / system.GetSystemTimers().GetTicksPerSecond();
+        enhanced::perf::Frame f{update,
+                                progress.mission,
+                                progress.level,
+                                wall,
+                                cpu,
+                                guest,
+                                stats.dma_underruns - underruns,
+                                metal,
+                                stats.draw_calls,
+                                desktop.width.load(),
+                                unsigned(desktop.activeSamples.load()),
+                                unsigned(system.GetCoreTiming().GetOverclock() * 100),
+                                unsigned(desktop.activeAspect.load()),
+                                unsigned(desktop.fov.load())};
+        if (history.add(f))
+            writer.submit(history);
+        if (desktop.profiling)
+            std::fprintf(stderr,
+                         "[timing] update=%u wall=%llu cpu=%llu guest=%llu wait=%llu drawable=%llu "
+                         "compile=%llu gpu=%llu builds=%llu draws=%u\n",
+                         update, f.wall, f.cpu, f.guest, metal.waits, metal.drawable, metal.compile,
+                         metal.gpu, metal.builds, f.draws);
+    }
+};
+
 int run(const std::vector<fs::path> &discs, const Options &options) {
     fs::create_directories(options.support);
     enhanced::Session desktop;
     enhanced::dispatch::enabled = options.enhanced && !std::getenv("RISING_SUN_STATIC_ONLY");
+    enhanced::perf::enabled = options.enhanced;
     desktop.testing = options.smoke_seconds != 0;
     desktop.benchmark = desktop.testing && std::getenv("RISING_SUN_BENCH");
     desktop.replay = desktop.benchmark && std::getenv("RISING_SUN_DECK_STATE");
     if (options.enhanced) {
         desktop.featureTest = desktop.replay && std::getenv("RISING_SUN_FEATURE_TEST");
+        desktop.profiling =
+            desktop.replay && !desktop.featureTest && std::getenv("RISING_SUN_PROFILE");
+        if (desktop.profiling) {
+            if (const auto *start = std::getenv("RISING_SUN_ACTION_START"))
+                desktop.actionStart = std::strtoul(start, nullptr, 10);
+        }
         desktop.states = options.support / "StateSaves";
         fs::create_directories(desktop.states);
         enhanced::saves::enabled = true;
@@ -424,7 +494,9 @@ int run(const std::vector<fs::path> &discs, const Options &options) {
     }
     moderngekko::RuntimeConfig config;
     config.game_root = options.temporary;
-    config.disc_image = discs.front();
+    config.disc_image = desktop.replay && options.enhanced && std::getenv("RISING_SUN_SECOND_DISC")
+                            ? discs.at(1)
+                            : discs.front();
     config.user_directory = options.support;
     config.module = moderngekko::ModuleSource::DynamicPath(options.resources.parent_path() /
                                                            "Frameworks/gGR8E69_recomp.dylib");
@@ -453,8 +525,16 @@ int run(const std::vector<fs::path> &discs, const Options &options) {
     Config::SetBase(Config::GFX_WIDESCREEN_HACK, false);
     Config::SetBase(Config::GFX_MSAA, 1u);
     Config::SetBase(Config::GFX_SSAA, false);
+    std::unique_ptr<Monitor> monitor;
+    if (options.enhanced)
+        monitor = std::make_unique<Monitor>(options.support / "Performance");
     Common::EventHook field, frame, priority;
     if (options.enhanced) {
+        // StaticRecomp forces both fastmem modes off in JitBase::RefreshConfig.
+        // Match those effective values so unrelated display and timing changes
+        // do not make DoesConfigNeedRefresh invalidate both CPU caches.
+        Config::SetBase(Config::MAIN_FASTMEM, false);
+        Config::SetBase(Config::MAIN_PAGE_TABLE_FASTMEM, false);
         enhanced::setDisplay(desktop);
         connect_input(desktop);
         // On macOS the runtime draws and executes the game on the same
@@ -480,21 +560,34 @@ int run(const std::vector<fs::path> &discs, const Options &options) {
         // The CPU owns guest state. Keep presentation in the original aspect
         // outside single-player missions, including the front end and movies.
         {
-            field = GetVideoEvents().vi_end_field_event.Register([&desktop, aspect = 0]() mutable {
+            field = GetVideoEvents().vi_end_field_event.Register([&desktop, aspect = 0,
+                                                                  boosted = false]() mutable {
                 auto &system = Core::System::GetInstance();
                 desktop.ready = g_static_recomp_core && g_static_recomp_core->IsModuleActive();
                 auto play = desktop.ready ? play_state(system) : PlayState{};
                 desktop.logical = play.mission ? play.logical : 0;
                 enhanced::play::Memory mem{system.GetMemory().GetRAM()};
-                const auto player = play.mission ? mem.player() : 0;
-                desktop.single = player != 0;
-                const bool foot = mem.onFoot(player);
+                const auto player = (play.mission || play.paused) ? mem.player() : 0;
+                const bool view = player && !mem.word(player + 0x1c28);
+                const bool wasPaused = desktop.pausedView;
+                desktop.pausedView = play.paused && view;
+                // A missed retrace costs the original game an extra 16.7 ms.
+                // Allow more guest work between retraces only in single player.
+                // Keep the video rate, real-time throttle and time base unchanged.
+                const bool boost = view && enhanced::dispatch::active && desktop.boost;
+                if (boost != boosted) {
+                    if (boost)
+                        Config::SetCurrent(Config::MAIN_OVERCLOCK, 1.5f);
+                    Config::SetCurrent(Config::MAIN_OVERCLOCK_ENABLE, boost);
+                    boosted = boost;
+                }
+                desktop.single = play.mission && player;
+                const bool foot = play.mission && mem.onFoot(player);
                 if (desktop.onFoot.exchange(foot) != foot) {
                     std::lock_guard lock(desktop.mutex);
                     desktop.input.dx = desktop.input.dy = desktop.input.mx = desktop.input.my = 0;
                 }
-                const int next =
-                    player && !mem.word(player + 0x1c28) ? desktop.requestedAspect.load() : 0;
+                const int next = view ? desktop.requestedAspect.load() : 0;
                 if (next != aspect) {
                     const auto ratio = enhanced::play::ratios[next];
                     Config::SetBase(Config::GFX_CUSTOM_ASPECT_RATIO_WIDTH, ratio.w);
@@ -505,6 +598,9 @@ int run(const std::vector<fs::path> &discs, const Options &options) {
                     desktop.wide = next != 0;
                     aspect = next;
                 }
+                if (desktop.featureTest && wasPaused != desktop.pausedView)
+                    std::fprintf(stderr, "[menu] paused=%d ratio=%d foot=%d playing=%d\n",
+                                 desktop.pausedView, aspect, foot, desktop.logical.load() != 0);
                 if (!play.mission || !desktop.benchmark)
                     return;
                 // Check the game's own port 1 PADStatus after PADClamp, in
@@ -513,6 +609,17 @@ int run(const std::vector<fs::path> &discs, const Options &options) {
                 if (pad[10])
                     return;
                 const auto n = play.logical;
+                if (desktop.profiling && desktop.actionStart) {
+                    const auto expected = enhanced::replayPad(n, desktop.actionStart);
+                    unsigned evidence = 0;
+                    if (expected.y && s8(pad[3]) > 0)
+                        evidence |= 1;
+                    if (expected.cx && s8(pad[4]) > 0)
+                        evidence |= 2;
+                    if (expected.buttons[enhanced::RightTrigger] && pad[7] > 0)
+                        evidence |= 4;
+                    desktop.actionEvidence.fetch_or(evidence);
+                }
                 unsigned bits = 0;
                 if (n >= 270 && n < 355 && s8(pad[3]) > 0)
                     bits |= 1;
@@ -529,17 +636,25 @@ int run(const std::vector<fs::path> &discs, const Options &options) {
                 desktop.gameInput.fetch_or(bits);
             });
             frame = GetVideoEvents().after_frame_event.Register(
-                [&desktop, previous = std::chrono::steady_clock::now(),
+                [&desktop, &monitor, &created, previous = std::chrono::steady_clock::now(),
                  lastCPU = uint64_t{0}](Core::System &system) mutable {
                     const auto now = std::chrono::steady_clock::now();
                     const auto gap =
                         std::chrono::duration_cast<std::chrono::milliseconds>(now - previous)
                             .count();
                     const auto cpuTime = clock_gettime_nsec_np(CLOCK_THREAD_CPUTIME_ID);
-                    desktop.frameTenths =
+                    const auto wall =
                         std::chrono::duration_cast<std::chrono::microseconds>(now - previous)
-                            .count() /
-                        100;
+                            .count();
+                    const auto cpu = (cpuTime - lastCPU) / 1000;
+                    if (enhanced::perf::resumed.exchange(false)) {
+                        monitor->lastUpdate = 0;
+                        previous = now;
+                        lastCPU = cpuTime;
+                        enhanced::perf::activity();
+                        return;
+                    }
+                    desktop.frameTenths = wall / 100;
                     previous = now;
                     if (lastCPU)
                         desktop.cpuTenths = (cpuTime - lastCPU) / 100000;
@@ -556,6 +671,7 @@ int run(const std::vector<fs::path> &discs, const Options &options) {
                     desktop.speed = speed >= 0 && speed < 100 ? int(speed * 100 + 0.5) : 0;
                     desktop.activeSamples = g_ActiveConfig.iMultisamples;
                     desktop.counter = g_ActiveConfig.bShowFPS;
+                    monitor->record(desktop, system, *created.runtime, wall, cpu);
                     const double fps = metrics.GetFPS();
                     desktop.fpsTenths = fps >= 0 && fps < 1000 ? int(fps * 10 + 0.5) : 0;
                 });

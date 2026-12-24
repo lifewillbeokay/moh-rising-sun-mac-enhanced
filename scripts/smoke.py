@@ -48,12 +48,17 @@ def check_profile(session):
 
 def check_features(log, session, captures):
     """Check real guest effects and two independent state round trips."""
+    if any(int(gap) >= 1000 for gap in re.findall(r"\[pacing\] update=\d+ gap=(\d+)ms", log)):
+        raise ValueError("One-second gameplay stall or host pause counted as a frame")
     for marker in (
         "panel=1 prompts=1", "quick_rewind=1", "paused=1",
         "slot_rewind=1 resumed=1", "callback=1",
     ):
         if f"[options] {marker}" not in log:
             raise ValueError(f"Missing settings evidence {marker}")
+    paused = log.find("[menu] paused=1 ratio=2 foot=0 playing=0")
+    if paused < 0 or "[menu] paused=0 ratio=2 foot=1 playing=1" not in log[paused:]:
+        raise ValueError("Start/Return changed the view or failed to resume")
     for slot in ("quick", "slot-1"):
         path = session / "StateSaves" / f"GR8E69-{slot}.sav"
         if not path.is_file() or path.stat().st_size < 1024:
@@ -81,7 +86,7 @@ def check_features(log, session, captures):
             raise ValueError("Unexpected guest turn from a seven-point mouse movement")
     by_name = {p.stem: p for p in captures}
     for name, aspect in (("enhanced-16x10", 1.6), ("enhanced-21x9", 21/9),
-                         ("enhanced-gameplay", 16/9)):
+                         ("enhanced-paused", 16/9), ("enhanced-gameplay", 16/9)):
         if name not in by_name:
             raise ValueError(f"Missing frame {name}")
         with by_name[name].open("rb") as capture:
@@ -175,60 +180,99 @@ def require_pacing(metrics):
         raise ValueError("Gameplay outside the 30 FPS guardrail")
     if (
         metrics.get("gaps100") != 0
+        or metrics.get("late_updates", 0) > 0.01 * metrics["frames"]
         or "gaps50" not in metrics
         or not 0 <= metrics["gaps50"] <= 0.01 * metrics["frames"]
     ):
         raise ValueError("Enhanced frame pacing guardrail failed")
 
 
-def measure_deck(log, scale, static_only=False):
+def measure_deck(log, scale, static_only=False, original_budget=False, wide_samples=None,
+                 window=None):
     """Replay a private checkpoint, comparing exactly the same game updates."""
     if ("[enhanced] ARM64 rendering ranges active" in log) == static_only:
         raise ValueError("Unexpected deck dispatch mode")
     rows = []
-    width = None
+    width = budget = display = None
     for line in log.splitlines():
         if line.startswith("[enhanced] t="):
             match = re.search(r"\bwidth=(\d+)", line)
             width = int(match[1]) if match else None
+            match = re.search(r"\bbudget=(\d+\.\d+)\b", line)
+            budget = float(match[1]) if match else None
+        if line.startswith("[features] "):
+            display = dict(re.findall(r"(wide|ratio|samples)=(\d+)\b", line))
         if line.startswith("[probe] "):
             row = {k: int(v) for k, v in re.findall(r"(\w+)=(\d+)\b", line)}
-            row["width"] = width
+            row["width"], row["budget"], row["display"] = width, budget, display
             rows.append(row)
-            width = None
+            width = budget = display = None
     # The first VI after a restore can see either the saved update or the
     # next one. Keep the measurement endpoints identical in both cases.
-    windows = {1673: (1710, 1920), 1674: (1710, 1920),
-               2063: (2140, 2490), 2064: (2140, 2490)}
-    if not rows or rows[0].get("logical") not in windows:
-        raise ValueError("Expected the opening or first-person deck checkpoint")
-    start, end = windows[rows[0]["logical"]]
+    windows = {
+        1673: (1710, 1920), 1674: (1710, 1920),  # first deck explosion
+        2063: (2140, 2490), 2064: (2140, 2490),  # first-person combat
+        9599: (9640, 9990), 9600: (9640, 9990),  # late deck near gun
+        619: (645, 995), 620: (645, 995),        # boat, includes explosion at 650
+    }
+    if not rows or (window is None and rows[0].get("logical") not in windows):
+        raise ValueError("Expected a known deck or boat checkpoint")
+    start, end = window if window is not None else windows[rows[0]["logical"]]
+    if end - start < 150 or rows[0].get("logical", start + 1) > start:
+        raise ValueError("Replay must begin before the window and cover at least 150 updates")
     rows = rows[start - rows[0]["logical"] : end - rows[0]["logical"] + 1]
     if len(rows) != end - start + 1:
         raise ValueError("Incomplete deck replay")
     for i, row in enumerate(rows, start):
+        if wide_samples and row["display"] != {"wide": "1", "ratio": "2", "samples": str(wide_samples)}:
+            raise ValueError("Incorrect aspect or sample count during replay")
         if (
             row.get("logical") != i or row.get("active") != 1 or row.get("mission") != 1
             or row.get("shell") != 0 or row.get("hz") != 486000000
             or row["width"] != 640 * scale
+            or row["budget"] != (1.0 if static_only or original_budget else 1.5)
             or not {"us", "frames", "ticks", "underruns", "gaps50", "gaps100"} <= row.keys()
         ):
-            raise ValueError("Discontinuous deck replay or incorrect resolution")
+            raise ValueError("Discontinuous replay, wrong resolution or wrong CPU budget")
     first, last = rows[0], rows[-1]
     delta = {k: last[k] - first[k] for k in ("frames", "ticks", "underruns", "gaps50", "gaps100")}
     duration = (last["us"] - first["us"]) / 1e6
+    # Each normal update spans two NTSC fields. Count missed retraces in
+    # guest time even when catch-up hides them in the host frame counter.
+    late_updates = 0
     rates = []
     for a, b in zip(rows, rows[1:]):
         if b["us"] <= a["us"] or b["ticks"] <= a["ticks"] or b["frames"] < a["frames"]:
             raise ValueError("Discontinuous deck timing")
+        if (b["ticks"] - a["ticks"]) * 24 > first["hz"]:  # > 41.67 ms
+            late_updates += 1
     for a, b in zip(rows, rows[150:]):
         seconds = (b["us"] - a["us"]) / 1e6
         rates.extend((150 / seconds, (b["frames"] - a["frames"]) / seconds))
     return dict(
-        **delta, start=start, end=end, fps=delta["frames"] / duration,
+        **delta, start=start, end=end, fps=delta["frames"] / duration, late_updates=late_updates,
         updates=(end - start) / duration, speed=delta["ticks"] / (duration * first["hz"]),
         rate_min=min(rates), rate_max=max(rates),
     )
+
+
+def check_budget_transition(log):
+    """The fresh campaign should reach boosted play without rebuilding the JIT."""
+    previous = None
+    for line in log.splitlines():
+        if line.startswith("[runtime] Dispatcher is ") and previous == "1.00":
+            previous = None
+        if not line.startswith("[enhanced] t="):
+            continue
+        match = re.search(r"\bbudget=(\d+\.\d+)\b", line)
+        if not match:
+            raise ValueError("Missing CPU budget in Enhanced benchmark")
+        if match[1] == "1.50":
+            if previous != "1.00":
+                raise ValueError("CPU budget transition missing or rebuilt the dispatcher")
+            return
+        previous = match[1]
+    raise ValueError("Enhanced CPU budget never activated")
 
 
 def require_enhanced(log, metrics, scale):
@@ -274,13 +318,18 @@ def main():
         "--baseline", action="store_true", help="Measure the same route with worker idling disabled"
     )
     mode.add_argument("--press", action="store_true", help="Alternate Start and A on pad 1")
-    mode.add_argument("--deck-state", type=Path, help="Replay a trusted local deck state with neutral input")
+    mode.add_argument("--deck-state", type=Path, help="Replay a trusted local deck or boat state")
     parser.add_argument(
         "--static-only", action="store_true",
         help="Measure the previous deck dispatch policy without enforcing the speed target",
     )
-    parser.add_argument("--wide", action="store_true",
-                        help="Benchmark the deck in 16:9 at 110 percent field width with 2x MSAA")
+    parser.add_argument("--original-budget", action="store_true",
+                        help="Time Enhanced dispatch at the original GameCube CPU budget")
+    display = parser.add_mutually_exclusive_group()
+    display.add_argument("--widescreen", action="store_true",
+                         help="Replay at 16:9, 100 percent field width and MSAA off")
+    display.add_argument("--wide", action="store_true",
+                         help="Benchmark the deck in 16:9 at 110 percent field width with 2x MSAA")
     parser.add_argument("--features", action="store_true",
                         help="Exercise options and state slots with the first-person combat checkpoint")
     args = parser.parse_args()
@@ -292,10 +341,12 @@ def main():
         parser.error("--scale requires --enhanced")
     if args.deck_state and (not args.enhanced or not args.deck_state.is_file() or args.seconds < 32):
         parser.error("--deck-state requires Enhanced, a local checkpoint and at least 32 seconds")
-    if args.wide and (not args.deck_state or args.static_only or args.features):
-        parser.error("--wide requires a timed Enhanced --deck-state run")
-    if args.features and (not args.deck_state or args.static_only or args.seconds < 34):
-        parser.error("--features requires --deck-state and at least 34 seconds on Enhanced")
+    if (args.wide or args.widescreen or args.original_budget) and (
+        not args.deck_state or args.static_only or args.features
+    ):
+        parser.error("Display and CPU comparisons require a timed Enhanced --deck-state run")
+    if args.features and (not args.deck_state or args.static_only or args.seconds < 39):
+        parser.error("--features requires --deck-state and at least 39 seconds on Enhanced")
     if args.static_only and not args.deck_state:
         parser.error("--static-only requires --deck-state")
     if args.enhanced and (args.press or args.baseline):
@@ -316,6 +367,12 @@ def main():
         "RISING_SUN_STATIC_ONLY",
         "RISING_SUN_FEATURE_TEST",
         "RISING_SUN_WIDE",
+        "RISING_SUN_16_9",
+        "RISING_SUN_ORIGINAL_BUDGET",
+        "RISING_SUN_PROFILE",
+        "RISING_SUN_PROFILE_END",
+        "RISING_SUN_SECOND_DISC",
+        "RISING_SUN_ACTION_START",
     ):
         env.pop(variable, None)
     env.pop("RISING_SUN_SCALE", None)
@@ -325,6 +382,10 @@ def main():
         env.update(RISING_SUN_BENCH="1", RISING_SUN_DECK_STATE=str(args.deck_state.resolve()))
         if args.wide:
             env["RISING_SUN_WIDE"] = "1"
+        if args.widescreen:
+            env["RISING_SUN_16_9"] = "1"
+        if args.original_budget:
+            env["RISING_SUN_ORIGINAL_BUDGET"] = "1"
         if args.features:
             env["RISING_SUN_FEATURE_TEST"] = "1"
         if args.static_only:
@@ -354,14 +415,20 @@ def main():
             check_features(text, session, captures)
             print("Verified saves, pause, telemetry, controls, aim, zoom, HUD, aspect and MSAA.")
         elif args.deck_state:
-            metrics = measure_deck(text, args.scale or DEFAULT_SCALE, args.static_only)
-            if args.wide and "wide=1 samples=2 ratio=2" not in text:
-                raise ValueError("Missing wide gameplay or 2x MSAA")
-            print("Control (original dispatch)" if args.static_only else "Enhanced deck replay")
+            samples = 2 if args.wide else 1 if args.widescreen else None
+            metrics = measure_deck(text, args.scale or DEFAULT_SCALE, args.static_only,
+                                   args.original_budget, samples)
+            if args.static_only:
+                print("Control (original dispatch)")
+            elif args.original_budget:
+                print("Control (original CPU budget)")
+            else:
+                print("Enhanced replay")
             print(("Updates {start}–{end}, {speed:.2%} clock, {fps:.2f} FPS, "
                    "{updates:.2f} updates/s, {underruns} DMA underruns, "
-                   "{gaps50} intervals ≥50 ms, {gaps100} ≥100 ms.").format(**metrics))
-            if not args.static_only:
+                   "{late_updates} late game updates, {gaps50} intervals ≥50 ms, "
+                   "{gaps100} ≥100 ms.").format(**metrics))
+            if not args.static_only and not args.original_budget:
                 require_pacing(metrics)
                 if not 0.99 <= metrics["speed"] <= 1.01 or metrics["underruns"]:
                     raise ValueError("Deck clock or audio guardrail failed")
@@ -397,6 +464,7 @@ def main():
                 require_full_speed(metrics)
                 if args.enhanced:
                     scale = args.scale or DEFAULT_SCALE
+                    check_budget_transition(text)
                     require_enhanced(text, metrics, scale)
                     print(
                         f"Verified {scale}× throughout gameplay, live display toggles, "

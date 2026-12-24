@@ -215,6 +215,22 @@ struct PauseOwner {
     }
 };
 
+// A disposable replay drives the ordinary pad at fixed game updates. Keep
+// both sticks and the trigger neutral before the window and after each pulse.
+inline Pad replayPad(unsigned update, unsigned start) {
+    Pad pad{};
+    if (!start || update < start)
+        return pad;
+    const auto t = update - start;
+    if (t >= 10 && t < 50)
+        pad.y = 0.75;
+    if (t >= 55 && t < 77)
+        pad.cx = 0.45;
+    if (t >= 85 && t < 110)
+        pad.buttons[RightTrigger] = 1;
+    return pad;
+}
+
 struct Session {
     std::mutex mutex;
     Input input;
@@ -222,7 +238,11 @@ struct Session {
     std::atomic<int> fpsTenths{0};
     std::atomic<bool> counter{false}, visible{false};
     std::atomic<unsigned> evidence{0}, gameInput{0};
+    bool pausedView = false; // CPU thread, guest Start menu only
     bool testing = false, benchmark = false, replay = false;
+    bool profiling = false;
+    unsigned actionStart = 0;
+    std::atomic<unsigned> actionEvidence{0};
     int scale = DefaultScale;
     bool showFPS = true;
     std::filesystem::path states;
@@ -233,7 +253,7 @@ struct Session {
     std::atomic<unsigned> hitches{0}, features{0};
     std::atomic<bool> onFoot{false}, dynamicHUD{false}, wide{false}, single{false};
     std::atomic<int> requestedAspect{0}, activeAspect{0};
-    std::atomic<bool> ready{false};
+    std::atomic<bool> boost{true}, ready{false};
     std::atomic<bool> activity{false};
 };
 

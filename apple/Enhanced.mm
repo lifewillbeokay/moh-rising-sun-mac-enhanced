@@ -248,6 +248,7 @@ Pad readPad(GCExtendedGamepad *p) {
     [NSUserDefaults.standardUserDefaults setObject:@{
         @"scale" : @(session->scale),
         @"autoPause" : @(session->autoPause),
+        @"boost" : @(session->boost.load()),
         @"panel" : @(session->panel),
         @"prompts" : @(session->prompts),
         @"aspect" : @(session->aspect),
@@ -390,7 +391,8 @@ Pad readPad(GCExtendedGamepad *p) {
             @[ @"Ammo and compass", session->dynamicHUD ? @"Hide when idle" : @"Original" ],
             @[ @"Keyboard hints", session->prompts ? @"On" : @"Off" ],
             @[ @"Performance   ·   F9", session->panel ? @"On" : @"Off" ],
-            @[ @"Pause on focus loss", session->autoPause ? @"On" : @"Off" ]
+            @[ @"Pause on focus loss", session->autoPause ? @"On" : @"Off" ],
+            @[ @"GameCube CPU budget", session->boost ? @"Enhanced (150%)" : @"Original (100%)" ]
         ][row];
     if (row == options.rows() - 1)
         return @[ @"Restore defaults", @"This tab only" ];
@@ -622,6 +624,9 @@ Pad readPad(GCExtendedGamepad *p) {
             break;
         case 9:
             session->autoPause = !session->autoPause;
+            break;
+        case 10:
+            session->boost = !session->boost;
             break;
         }
         [self save];
@@ -1134,7 +1139,7 @@ Pad readPad(GCExtendedGamepad *p) {
 // actions, and require logical time to rewind before testing the next state.
 - (void)exerciseFeatures:(double)t {
     const auto n = session->logical.load();
-    if (!n || t < 14)
+    if ((!n && testStep < 12) || t < 14)
         return;
     switch (testStep) {
     case 0: {
@@ -1236,6 +1241,30 @@ Pad readPad(GCExtendedGamepad *p) {
         session->requestedAspect = 2;
         session->samples = 4;
         setDisplay(*session);
+        ++testStep;
+        break;
+    case 12:
+        if (t < 32)
+            return;
+        [controller.extendedGamepad.buttonMenu setValue:1];
+        ++testStep;
+        break;
+    case 13:
+        if (t < 32.4)
+            return;
+        [controller.extendedGamepad.buttonMenu setValue:0];
+        ++testStep;
+        break;
+    case 14:
+        if (t < 35.5)
+            return;
+        [self key:DefaultKeys[Start] down:true];
+        ++testStep;
+        break;
+    case 15:
+        if (t < 36)
+            return;
+        [self key:DefaultKeys[Start] down:false];
         ++testStep;
         break;
     }
@@ -1384,11 +1413,21 @@ namespace enhanced {
 static RisingControls *controls;
 void configure(Session &session) {
     if (session.testing) {
+        if (session.replay && std::getenv("RISING_SUN_16_9")) {
+            session.requestedAspect = session.aspect = 2;
+            session.panel = true;
+        }
+        session.boost = !std::getenv("RISING_SUN_ORIGINAL_BUDGET");
         if (session.replay && std::getenv("RISING_SUN_WIDE")) {
             session.aspect = 2;
             session.requestedAspect = 2;
             session.fov = 110;
             session.samples = 2;
+        }
+        if (session.profiling) {
+            session.requestedAspect = session.aspect = 2;
+            session.samples = 2;
+            session.fov = 100;
         }
         if (session.featureTest) {
             session.samples = 2;
@@ -1407,6 +1446,8 @@ void configure(Session &session) {
     if (!prefs)
         return;
     auto &in = session.input;
+    if (prefs[@"boost"])
+        session.boost = [prefs[@"boost"] boolValue];
     if (prefs[@"autoPause"])
         session.autoPause = [prefs[@"autoPause"] boolValue];
     if (prefs[@"prompts"])
