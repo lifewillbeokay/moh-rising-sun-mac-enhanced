@@ -111,8 +111,7 @@ def require_full_speed(metrics):
         raise ValueError("GameCube clock outside real-time tolerance")
 
 
-def require_enhanced(log, metrics, scale):
-    """Prove actual device, graphics and input state in addition to the clock."""
+def require_pacing(metrics):
     if not (
         29.5 <= metrics["fps"] <= 30.5
         and 29.5 <= metrics["updates"] <= 30.5
@@ -126,6 +125,61 @@ def require_enhanced(log, metrics, scale):
         or not 0 <= metrics["gaps50"] <= 0.01 * metrics["frames"]
     ):
         raise ValueError("Enhanced frame pacing guardrail failed")
+
+
+def measure_deck(log, scale, static_only=False):
+    """Replay a private checkpoint, comparing exactly the same game updates."""
+    if ("[enhanced] ARM64 rendering ranges active" in log) == static_only:
+        raise ValueError("Unexpected deck dispatch mode")
+    rows = []
+    width = None
+    for line in log.splitlines():
+        if line.startswith("[enhanced] t="):
+            match = re.search(r"\bwidth=(\d+)", line)
+            width = int(match[1]) if match else None
+        if line.startswith("[probe] "):
+            row = {k: int(v) for k, v in re.findall(r"(\w+)=(\d+)\b", line)}
+            row["width"] = width
+            rows.append(row)
+            width = None
+    # The first VI after a restore can see either the saved update or the
+    # next one. Keep the measurement endpoints identical in both cases.
+    windows = {1673: (1710, 1920), 1674: (1710, 1920),
+               2063: (2140, 2490), 2064: (2140, 2490)}
+    if not rows or rows[0].get("logical") not in windows:
+        raise ValueError("Expected the opening or first-person deck checkpoint")
+    start, end = windows[rows[0]["logical"]]
+    rows = rows[start - rows[0]["logical"] : end - rows[0]["logical"] + 1]
+    if len(rows) != end - start + 1:
+        raise ValueError("Incomplete deck replay")
+    for i, row in enumerate(rows, start):
+        if (
+            row.get("logical") != i or row.get("active") != 1 or row.get("mission") != 1
+            or row.get("shell") != 0 or row.get("hz") != 486000000
+            or row["width"] != 640 * scale
+            or not {"us", "frames", "ticks", "underruns", "gaps50", "gaps100"} <= row.keys()
+        ):
+            raise ValueError("Discontinuous deck replay or incorrect resolution")
+    first, last = rows[0], rows[-1]
+    delta = {k: last[k] - first[k] for k in ("frames", "ticks", "underruns", "gaps50", "gaps100")}
+    duration = (last["us"] - first["us"]) / 1e6
+    rates = []
+    for a, b in zip(rows, rows[1:]):
+        if b["us"] <= a["us"] or b["ticks"] <= a["ticks"] or b["frames"] < a["frames"]:
+            raise ValueError("Discontinuous deck timing")
+    for a, b in zip(rows, rows[150:]):
+        seconds = (b["us"] - a["us"]) / 1e6
+        rates.extend((150 / seconds, (b["frames"] - a["frames"]) / seconds))
+    return dict(
+        **delta, start=start, end=end, fps=delta["frames"] / duration,
+        updates=(end - start) / duration, speed=delta["ticks"] / (duration * first["hz"]),
+        rate_min=min(rates), rate_max=max(rates),
+    )
+
+
+def require_enhanced(log, metrics, scale):
+    """Prove actual device, graphics and input state in addition to the clock."""
+    require_pacing(metrics)
     if "[enhanced] window=1 gamepad=1 snapshot=1" not in log:
         raise ValueError("Missing Enhanced window or virtual Game Controller")
     samples = {}
@@ -166,6 +220,11 @@ def main():
         "--baseline", action="store_true", help="Measure the same route with worker idling disabled"
     )
     mode.add_argument("--press", action="store_true", help="Alternate Start and A on pad 1")
+    mode.add_argument("--deck-state", type=Path, help="Replay a trusted local deck state with neutral input")
+    parser.add_argument(
+        "--static-only", action="store_true",
+        help="Measure the previous deck dispatch policy without enforcing the speed target",
+    )
     args = parser.parse_args()
     if args.seconds < 6:
         parser.error("Allow at least six seconds for a capture")
@@ -173,6 +232,10 @@ def main():
         args.enhanced = not (args.press or args.baseline)
     if args.scale and not args.enhanced:
         parser.error("--scale requires --enhanced")
+    if args.deck_state and (not args.enhanced or not args.deck_state.is_file() or args.seconds < 32):
+        parser.error("--deck-state requires Enhanced, a local checkpoint and at least 32 seconds")
+    if args.static_only and not args.deck_state:
+        parser.error("--static-only requires --deck-state")
     if args.enhanced and (args.press or args.baseline):
         parser.error("Use --benchmark for Enhanced input and display validation")
     name = "Enhanced" if args.enhanced else "Classic"
@@ -181,20 +244,26 @@ def main():
     session = Path(tempfile.mkdtemp(prefix="boot-", dir=ROOT / ".build"))
     print("Test directory", session, flush=True)
     env = dict(os.environ, STATICRECOMP_DISPATCH_SAMPLES="1", RISING_SUN_TEST_DIR=str(session))
-    bench = args.benchmark or args.baseline
+    bench = args.benchmark or args.baseline or bool(args.deck_state)
     for variable in (
         "RISING_SUN_PRESS",
         "RISING_SUN_BENCH",
         "RISING_SUN_WALK",
         "RISING_SUN_BASELINE",
+        "RISING_SUN_DECK_STATE",
+        "RISING_SUN_STATIC_ONLY",
     ):
         env.pop(variable, None)
     env.pop("RISING_SUN_SCALE", None)
     if args.scale:
         env["RISING_SUN_SCALE"] = str(args.scale)
-    if args.press or bench:
+    if args.deck_state:
+        env.update(RISING_SUN_BENCH="1", RISING_SUN_DECK_STATE=str(args.deck_state.resolve()))
+        if args.static_only:
+            env["RISING_SUN_STATIC_ONLY"] = "1"
+    elif args.press or bench:
         env["RISING_SUN_PRESS"] = "1"
-    if bench:
+    if bench and not args.deck_state:
         env.update(RISING_SUN_BENCH="1", RISING_SUN_WALK="1")
     if args.baseline:
         env["RISING_SUN_BASELINE"] = "1"
@@ -213,10 +282,20 @@ def main():
     captures = list(session.rglob("enhanced-*.png" if args.enhanced and bench else "classic-*.png"))
     try:
         dispatches, frames = check(text, captures)
-        if args.press or bench:
+        if args.deck_state:
+            metrics = measure_deck(text, args.scale or DEFAULT_SCALE, args.static_only)
+            print("Control (original dispatch)" if args.static_only else "Enhanced deck replay")
+            print(("Updates {start}–{end}, {speed:.2%} clock, {fps:.2f} FPS, "
+                   "{updates:.2f} updates/s, {underruns} DMA underruns, "
+                   "{gaps50} intervals ≥50 ms, {gaps100} ≥100 ms.").format(**metrics))
+            if not args.static_only:
+                require_pacing(metrics)
+                if not 0.99 <= metrics["speed"] <= 1.01 or metrics["underruns"]:
+                    raise ValueError("Deck clock or audio guardrail failed")
+        elif args.press or bench:
             check_profile(session)
             print("The game saved a profile on the disposable card.")
-        if bench:
+        if bench and not args.deck_state:
             metrics = measure_speed(text)
             print(("Baseline" if args.baseline else name) + " gameplay")
             print(
@@ -228,6 +307,8 @@ def main():
             )
             if args.benchmark:
                 if args.enhanced:
+                    if "[enhanced] overlay=1" not in text or not (session / "settings.png").is_file():
+                        raise ValueError("In-window settings check failed")
                     if not any(
                         p.name == "enhanced-gameplay.png" and p.stat().st_size for p in captures
                     ):

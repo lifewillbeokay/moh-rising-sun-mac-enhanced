@@ -39,19 +39,30 @@ enum Action {
 };
 using Keys = std::array<int, Count>;
 using GamepadMap = std::array<int, Buttons>;
+constexpr int Unbound = -1;
+constexpr int MouseButtons = 5;
+constexpr int PadButtons = Buttons + 3; // Left bumper and both stick clicks.
 // Physical macOS key codes. E C R Space F Return Q T, arrows, WASD, IJKL.
 constexpr Keys DefaultKeys{14,  8,   15, 49, 3, 36, 12, 17, 126, 125,
                            123, 124, 13, 1,  0, 2,  34, 40, 38,  37};
 constexpr GamepadMap DefaultPad{0, 1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11};
-template <class T> void bind(T &map, size_t action, int value) {
-    auto previous = std::find(map.begin(), map.end(), value);
-    if (previous != map.end())
-        *previous = map[action];
+constexpr GamepadMap DefaultMouse{-1, -1, -1, -1, 2, -1, 1, 0, -1, -1, -1, -1};
+
+template <class T> int conflict(const T &map, size_t action, int value) {
+    if (value == Unbound || map[action] == value)
+        return Unbound;
+    const auto it = std::find(map.begin(), map.end(), value);
+    return it == map.end() ? Unbound : static_cast<int>(it - map.begin());
+}
+template <class T> void bind(T &map, size_t action, int value, bool swap = true) {
+    const int previous = conflict(map, action, value);
+    if (previous != Unbound)
+        map[previous] = swap ? map[action] : Unbound;
     map[action] = value;
 }
 
 struct Pad {
-    std::array<double, Buttons> buttons{};
+    std::array<double, PadButtons> buttons{};
     double x = 0, y = 0, cx = 0, cy = 0;
 
     double value(std::string_view group, std::string_view name) const {
@@ -103,13 +114,15 @@ struct Pad {
 struct Input {
     Keys keys = DefaultKeys;
     GamepadMap mapping = DefaultPad;
+    GamepadMap mouse = DefaultMouse;
+    std::array<bool, MouseButtons> clicks{};
     std::array<bool, 128> held{};
     Pad physical{};
-    bool primary = false, secondary = false, middle = false, invert = false;
+    bool invert = false;
     double sensitivity = 1, deadzone = 0.14, dx = 0, dy = 0, mx = 0, my = 0, last = 0;
 
     void releaseMouse() {
-        primary = secondary = middle = false;
+        clicks.fill(false);
         dx = dy = mx = my = last = 0;
     }
     void reset() {
@@ -118,17 +131,16 @@ struct Input {
         physical = {};
     }
 
+    bool pressed(int action) const { return keys[action] != Unbound && held[keys[action]]; }
+
     Pad poll(double now) {
         Pad out;
-        auto key = [&](int i) { return double(held[keys[i]]); };
-        for (int i = 0; i < Buttons; ++i)
-            out.buttons[i] = std::max(key(i), physical.buttons[mapping[i]]);
-        if (primary)
-            out.buttons[RightTrigger] = 1;
-        if (secondary)
-            out.buttons[LeftTrigger] = 1;
-        if (middle)
-            out.buttons[Z] = 1;
+        auto key = [&](int i) { return double(pressed(i)); };
+        for (int i = 0; i < Buttons; ++i) {
+            const bool clicked = mouse[i] != Unbound && clicks[mouse[i]];
+            const double pad = mapping[i] == Unbound ? 0 : physical.buttons[mapping[i]];
+            out.buttons[i] = clicked || pressed(i) ? 1 : pad;
+        }
 
         // Integrate relative motion between polls. A short decay carries a
         // small movement across a 30 Hz game update, even with a 60 Hz pad.
@@ -178,7 +190,7 @@ struct Session {
     std::atomic<int> fpsTenths{0};
     std::atomic<bool> counter{false}, visible{false};
     std::atomic<unsigned> evidence{0}, gameInput{0};
-    bool testing = false, benchmark = false;
+    bool testing = false, benchmark = false, replay = false;
     int scale = DefaultScale;
     bool showFPS = true;
 };

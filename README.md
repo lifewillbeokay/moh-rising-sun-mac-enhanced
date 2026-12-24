@@ -2,8 +2,8 @@
 
 **Rising Sun Enhanced** is the Apple silicon port of **Medal of Honor: Rising
 Sun** for GameCube. The Mac frontend adds live Metal resolution scaling, a
-toggleable FPS counter, mouse look and remappable keyboard and gamepad
-controls. It keeps the original 4:3 picture and game timing. The performance
+toggleable FPS counter, mouse look and in-game keyboard, mouse and gamepad
+bindings. It keeps the original 4:3 picture and game timing. The performance
 target is a stable 30 FPS in gameplay.
 
 **Bring your own discs.** This repository contains build tools, the Mac frontend,
@@ -15,7 +15,8 @@ The app also reads your images at run time. Keep them in place.
 - Run `./scripts/run.sh` or open `.build/Rising Sun Enhanced.app` after building.
 - Use **E** to confirm, **C** to go back, and **Return** for Start or pause.
 - Click the game to capture the mouse. **Esc** releases it. **⌘L** toggles capture.
-- **⌘,** opens Input Bindings. **⌘F** toggles FPS. **⌃⌘F** toggles full screen.
+- **F1**, **⌘,** or controller **Back** opens settings over the game.
+  **⌘F** toggles FPS. **⌃⌘F** toggles full screen.
 - Change resolution in **Display → Render Resolution**. The app keeps the
   selected scale until you change it. It never lowers the resolution in play.
 
@@ -68,9 +69,10 @@ and textures still use the original assets.
 The FPS counter appears in the top right, including in full screen. It measures
 the frame rate of the game. Loading screens and movies can run at other rates.
 The [benchmark](docs/Validation.md#benchmark-enhanced) checks the clock,
-rendered frames and logical updates independently. See the
-[M1 results and test limits](docs/Validation.md#enhanced-m1-results-in-day-of-infamy)
-for measurements from the opening mission.
+rendered frames and logical updates independently. The
+[main deck test](docs/Validation.md#main-deck-replay) covers the explosions
+in the opening mission. Enhanced uses the runtime's ARM64 compiler for
+[selected rendering routines](docs/Architecture.md#enhanced-cpu-dispatch).
 
 ## Controls
 
@@ -93,11 +95,31 @@ works across button-label conventions. The game still shows GameCube prompts.
 | D-pad | Arrow keys | D-pad |
 | Start | Return | Menu |
 
-The actions assume the default in-game preset. **Controls → Input Bindings**
-reassigns keys and controller buttons. Selecting an occupied input swaps the
-two assignments. **Restore Defaults** resets the input settings. The keyboard
-map uses physical US key positions. Use the Controls menu to adjust mouse
-sensitivity, invert vertical mouse movement, or change the stick dead zone.
+The actions assume the default in-game preset. Choose **Controls → Game
+Settings** or press **F1** (fn-F1 on some keyboards). **Esc** releases
+mouse capture first. With the pointer free, **Esc** opens settings. The
+game keeps running with neutral input while you edit. Use the game's Start
+button first if you need to pause.
+
+| Settings action | Keyboard | Controller |
+| --- | --- | --- |
+| Switch tabs | Left / Right or Tab | D-pad left / right or bumpers |
+| Select a row | Up / Down | D-pad up / down |
+| Change a setting | Return or Space | South |
+| Clear a binding | Delete | West |
+| Cancel or back out | Esc | East outside controller capture |
+| Close settings | F1 or ⌘, | Back / Options |
+
+Click a row or select it and press Return, then press the desired key,
+mouse button or controller button. The keyboard uses physical US key
+positions. The mouse tab accepts five buttons. While assigning a controller
+button, East is a valid binding. Press Esc to cancel or Back to close.
+For an occupied input, **Swap** trades bindings and **Replace** clears
+the previous owner. An empty row can **Move** the input from another row.
+**Restore defaults** applies only to the current input tab. Changes save
+automatically. The Mouse and Controller tabs also adjust sensitivity,
+vertical mouse inversion and stick dead zone.
+
 Mouse aim goes through the game's C-stick response curve and turn-speed limit.
 The capture click never fires. Leaving the game window releases the mouse and
 clears held inputs.

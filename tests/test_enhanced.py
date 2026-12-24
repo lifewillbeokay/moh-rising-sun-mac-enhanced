@@ -5,10 +5,36 @@ import subprocess
 import tempfile
 import unittest
 
-from scripts.smoke import measure_speed, require_enhanced
+from scripts.smoke import measure_deck, measure_speed, require_enhanced, require_pacing
 
 
 class EnhancedTests(unittest.TestCase):
+    def test_deck_guardrails(self):
+        for start, end in ((1673, 1920), (2063, 2490)):
+            lines = ["[enhanced] ARM64 rendering ranges active"]
+            for n in range(start, end + 1):
+                lines.extend([
+                    f"[enhanced] t={n // 30} width=1920",
+                    f"[probe] mission=1 active=1 shell=0 logical={n} frames={n} "
+                    f"us={n * 33333} ticks={n * 16200000} hz=486000000 "
+                    "underruns=0 gaps50=2 gaps100=1",
+                ])
+            log = "\n".join(lines)
+            metrics = measure_deck(log, 3)
+            self.assertEqual(metrics, measure_deck("\n".join(lines[:1] + lines[3:]), 3))
+            self.assertEqual(metrics, measure_deck(log.replace("ARM64", "static"), 3, True))
+            with self.assertRaises(ValueError):
+                measure_deck(log, 3, True)
+            require_pacing(metrics)
+            self.assertAlmostEqual(metrics["fps"], 30, places=2)
+            for broken in (log.replace("ARM64", "generic"), "\n".join(lines[:-2]),
+                           log.replace(f"logical={end}", "logical=3"),
+                           log.replace("width=1920", "width=640")):
+                with self.assertRaises(ValueError):
+                    measure_deck(broken, 3)
+            with self.assertRaises(ValueError):
+                require_pacing({**metrics, "gaps100": 1})
+
     def test_input(self):
         with tempfile.TemporaryDirectory() as tmp:
             exe = Path(tmp) / "controls"
