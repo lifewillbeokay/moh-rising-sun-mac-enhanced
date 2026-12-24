@@ -3,6 +3,7 @@
 #include "Dispatch.hpp"
 #include "Worker.hpp"
 #include "Navigation.hpp"
+#include "Behavior.hpp"
 #include "Performance.hpp"
 #include "Saves.hpp"
 #include "VideoCommon/PerformanceMetrics.h"
@@ -492,6 +493,10 @@ int run(const std::vector<fs::path> &discs, const Options &options) {
             if (auto restored = enhanced::saves::recover(options.support / "GC/USA" / name))
                 std::fprintf(stderr, "[enhanced] recovered %d card files\n", restored);
         enhanced::configure(desktop);
+        enhanced::behavior::counters = {};
+        enhanced::behavior::hearingEnabled = !std::getenv("RISING_SUN_ORIGINAL_HEARING");
+        enhanced::behavior::gunnerEnabled = !std::getenv("RISING_SUN_ORIGINAL_GUNNER");
+        enhanced::behavior::zonesEnabled = !std::getenv("RISING_SUN_ORIGINAL_ZONES");
         enhanced::navigation::counters = {};
         enhanced::navigation::retreatEnabled = !std::getenv("RISING_SUN_ORIGINAL_RETREAT");
         enhanced::navigation::recoveryEnabled = !std::getenv("RISING_SUN_ORIGINAL_RECOVERY");
@@ -699,6 +704,10 @@ int run(const std::vector<fs::path> &discs, const Options &options) {
         Pad::GetConfig()->GetController(0)->ClearInputOverrideFunction();
         enhanced::shutdown();
         if (desktop.profiling) {
+            const auto &behavior = enhanced::behavior::counters;
+            std::fprintf(stderr, "[behavior] snapshots=%u fallbacks=%u staleSources=%u distances=%u overlaps=%u\n",
+                         behavior.snapshots, behavior.fallbacks, behavior.staleSources,
+                         behavior.distances, behavior.overlaps);
             const auto &ai = enhanced::navigation::counters;
             std::fprintf(stderr, "[navigation] walks=%u retreats=%u retries=%u crossings=%u\n",
                          ai.walks, ai.retreats, ai.retries, ai.crossings);

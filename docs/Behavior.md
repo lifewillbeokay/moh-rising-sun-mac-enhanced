@@ -1,0 +1,100 @@
+# Enhanced campaign AI
+
+[Behavior.hpp](../runtime/Behavior.hpp) runs on the game CPU thread in
+single-player missions on GR8E69 revision 0. It complements the
+[navigation fixes](Navigation.md). Classic, multiplayer, lockstep, host
+calls and direct dispatch debugging bypass the changes. The matching
+source, disc data and translated game module stay unchanged.
+
+## 4. Delayed hearing
+
+The original game stores a threat for each soldier immediately. It also
+passes a pointer to a shared threat to a five-tick timer. A second noise
+can overwrite the first one before scripts receive either event.
+
+At the accepted timer's ownership check, Enhanced gives sound events 48
+and 49 from `PropagateSoundToMe` a private copy of the threat. The original
+timer still selects the earlier duplicate. Its normal reference counting
+keeps the copy alive across the script queue and releases it on cancellation
+or completion. A source object can disappear while the sound waits.
+Enhanced checks the source's queue identity at delivery and again before
+script execution. A stale source becomes null while the position survives.
+
+The 32-byte event payload holds the source identity in the threat's final
+padding word. A marker in the allocated block's unused free-list link
+disappears on release. If the pool layout fails validation or at least
+64 of the 128 blocks are busy, registration keeps the original shared
+pointer. The profile counts these fallbacks. Hearing range, immediate threat
+ranking and listener selection remain under the original game's control.
+
+## 5. Mounted machine gunners
+
+In the hostile player loop of `ShouldILeaveMMG`, the original five-unit
+test measured the distance from the world origin. Enhanced measures the
+length of the same three-dimensional offset the game uses for direction.
+The original comparison excludes exactly five units. The gunner still
+uses the original cone, target, claim, forced-post, rear-hit and timer logic.
+
+## 6. Overlapping buddy zones
+
+The most recently entered active area wins. An exit removes the newest
+entry with that ID. A duplicate entry needs a matching exit, and an
+unmatched exit leaves other active areas alone. This affects the AI
+buddy query only. Scripts still decide when to teleport.
+
+The original query reads the active ID at offset `0x38`. Only enter and
+exit use the count at `0x3c`. Mixed overlaps encode a tag, six previous
+four-bit IDs and the current depth there. Single-area runs use the ordinary
+count. IDs outside 1–15 and more than seven entries fall back to the
+original count and last ID. Reconstructing the behavior clears both fields.
+Checkpoint restores carry both the zone history and queued sound records
+in guest RAM. Older checkpoints cannot recover history already lost.
+
+## Verification
+
+Run `python3 -m unittest discover -s tests -p 'test_behavior.py' -v`.
+The [fixture](../tests/behavior.cpp) uses synthetic guest records. With a
+local game module, it also runs the translated calls with each change
+disabled and enabled. It supplies square root, cosine and game state,
+and inspects the arguments at entry to the script interpreter.
+
+| Controlled case | Original | Enhanced |
+| --- | --- | --- |
+| Listeners A and B hear X=2 and X=32, respectively | Both get the last position | A gets 2 and B gets 32 in both orders |
+| Player one unit behind a gun at Y=3, then Y=103 | Leave, then stay | Leave in both locations |
+| Player behind the gun at distances 4.99, 5 and 5.01 far from the origin | Stay at all three | Leave only at 4.99 |
+| Enter 1, enter 2, exit 2 | Query reports 2 | Query reports 1 |
+
+A separate local test used the [original Guadalcanal
+probe](https://github.com/lifewillbeokay/moh-rising-sun/blob/c19de51ca7673123585cc0ffeb1630dd6589e0c1/docs/research/mac-port-pathing.md#overlapping-buddy-zones-on-guadalcanal)
+with the compiled Enhanced enter and exit hooks. It used the original
+point-in-trigger and buddy query routines and the US Disc 1 geometry.
+Backtracking through 326–222, 339–340, 2640–2639 and 2502–2639 restored
+IDs 1, 2, 9 and 10 respectively. All four original returns reported
+an exited ID. These checks establish script inputs and area queries.
+A visible change in guard movement or a specific scripted warp depends
+on the mission.
+
+For comparisons, start a fresh mission with one switch at a time. Existing
+snapshots still validate their sources and mixed overlaps still unwind.
+
+```sh
+RISING_SUN_ORIGINAL_HEARING=1 ./scripts/run.sh
+RISING_SUN_ORIGINAL_GUNNER=1 ./scripts/run.sh
+RISING_SUN_ORIGINAL_ZONES=1 ./scripts/run.sh
+```
+
+[Checkpoint replays](Performance.md) print a `[behavior]` line at shutdown.
+`snapshots` counts accepted private sound copies, `fallbacks` counts failed
+allocations and `staleSources` counts cleared source pointers. `distances`
+counts corrected range checks and `overlaps` counts entries into mixed
+zones. A zero counter gives no coverage for that branch.
+
+The local 145-second boot test reached the first mission after saving to
+a disposable card and exercised keyboard, mouse and virtual gamepad input.
+Eleven checkpoint replays covered scenes in all nine missions. Deck explosion
+and deck gun used neutral input. Deck combat, boat, Fall, Midnight, Pistol
+Pete, Singapore, Kwai, Gold and Supercarrier replayed movement, turning and
+the right trigger. These windows recorded 306 private sound copies and zero
+pool fallbacks. None reached a stale source, a gunner range check or a mixed
+buddy entry. The controlled cases above cover those paths separately.
