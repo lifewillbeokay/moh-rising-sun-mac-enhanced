@@ -129,6 +129,19 @@ function(enhanced_source target relative digest header)
 endfunction()
 
 function(enhanced_saves)
+    # Track the actual inserted volume. Selecting a menu item only schedules
+    # a swap and the previous disc can still be present for a field.
+    enhanced_source(core Core/HW/DVD/DVDInterfaceDisc.cpp
+        3db257b0d4f8258526219f7fa31d2151825faa1e52b8688f23123810a325ad1b Saves.hpp
+        "m_system.GetDVDThread().SetDisc(std::move(disc));"
+        [=[const auto number = enhanced::saves::enabled && disc ? disc->GetDiscNumber() : std::nullopt;
+  m_system.GetDVDThread().SetDisc(std::move(disc));
+  if (enhanced::saves::enabled)
+    enhanced::saves::mountedDisc = number && *number < 2 ? *number + 1u : 0u;]=]
+        "m_disc_path_to_insert = new_path;"
+        [=[if (enhanced::saves::enabled)
+    enhanced::saves::mountedDisc = 0;
+  m_disc_path_to_insert = new_path;]=])
     enhanced_source(core Core/HW/GCMemcard/GCMemcardDirectory.cpp
         c5d7d1c547efa9a5be0b39ffab8a1dda5852c8647fe20648c4a791b9438d7916 Saves.hpp
         [=[File::IOFile gci(save.m_filename, "wb");]=]
@@ -165,10 +178,39 @@ function(enhanced_saves)
   });]=])
     enhanced_source(core Core/State.cpp
         4e3c656c2153fdde6c323b638262bf4cf2937ce621845ba8a37fa647ce1e4c6b Saves.hpp
+        # Capture the disc on the CPU thread before handing off compression.
+        "struct CompressAndDumpStateArgs\n{"
+        [=[struct CompressAndDumpStateArgs
+{
+  unsigned disc = 0;]=]
+        "CompressAndDumpStateArgs dump_args{"
+        [=[CompressAndDumpStateArgs dump_args{
+        .disc = enhanced::saves::mountedDisc.load(),]=]
+        # F8 can follow an asynchronous F5. Check the published file after
+        # pending saves drain, before replacing any live state or undo buffer.
+        "s_compress_and_dump_thread.WaitForCompletion();\n\n  auto& movie = system.GetMovie();"
+        [=[s_compress_and_dump_thread.WaitForCompletion();
+  if (enhanced::saves::enabled)
+  {
+    if (const char* error = enhanced::saves::loadError(enhanced::saves::stateDisc(filename),
+                                                       enhanced::saves::mountedDisc.load()))
+    {
+      std::fprintf(stderr, "[enhanced] State restore rejected. %s\n", error);
+      Core::DisplayMessage(error, 5000);
+      return;
+    }
+  }
+
+  auto& movie = system.GetMovie();]=]
         "if (!f.IsGood())\n    Core::DisplayMessage(\"Failed to write state file\", 2000);"
         [=[if (enhanced::saves::enabled)
   {
-    const bool good = f.IsGood() && f.Flush();
+    static_assert(offsetof(StateHeaderLegacy, reserved2) == enhanced::saves::DiscOffset);
+    const auto tag = enhanced::saves::discTag(save_args.disc);
+    static_assert(sizeof(StateHeaderLegacy::reserved2) == tag.size());
+    const bool good = f.IsGood() && (save_args.disc == 1 || save_args.disc == 2) &&
+                      f.Seek(enhanced::saves::DiscOffset, File::SeekOrigin::Begin) &&
+                      f.WriteBytes(tag.data(), tag.size()) && f.Flush();
     if (!f.Close() || !good || !enhanced::saves::publish(temp_filename, filename, false))
     {
       File::Delete(temp_filename);

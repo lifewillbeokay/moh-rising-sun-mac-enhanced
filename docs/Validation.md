@@ -140,11 +140,25 @@ python3 scripts/smoke.py --wide --deck-state /path/to/action.sav --seconds 34
 python3 scripts/smoke.py --wide --deck-state /path/to/combat.sav --seconds 34
 ```
 
+The feature run simulates a focus change with the right trigger and Back
+held. It requires both controls to stay inactive until released, then
+checks the trigger works on the next press. It also checks a left Shift
+release while right Shift remains held. These are synthetic events.
+Physical controller disconnect and focus transitions still need a manual
+check on each controller model.
+
 The feature run exercises the controller callback before the timer can
 poll, F9, the mapped key guide, captured mouse motion, Q to aim, F5, F8
 and slot 1 through Settings. The test checks logical time before and after
 both loads, a stable update while Settings owns the pause and resumption
-afterward. It also presses Menu on the virtual controller to enter the
+afterward. Both new files must identify Disc 1. In a separate disposable
+Supercarrier Sabotage replay, quick and numbered slots recorded Disc 2
+and both restored. An attempt to restore the tagged quick state with
+Disc 1 mounted was rejected before a state load. The original untagged
+checkpoints remained usable. The card recovery test truncates the same
+synthetic card twice and checks that both damaged copies survive.
+
+The feature run also presses Menu on the virtual controller to enter the
 game's pause menu and Return to resume. Both transitions must preserve
 16:9, and the paused capture must keep that ratio. Check for continuous
 dimming at the edges, centered text and an unchanged world camera.

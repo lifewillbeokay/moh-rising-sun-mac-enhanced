@@ -146,7 +146,10 @@ Mounted weapons, scripted sequences and split screen use the C-stick path.
 C-stick remains the default for existing players and new installations.
 
 The capture click never fires. Leaving the game window releases the mouse and
-clears held inputs.
+clears held inputs. If you return with a controller button held or a
+stick tilted, release that button or recenter that stick to use it again.
+Other controls remain available. The same rule applies on reconnect,
+after closing Settings and after loading a state.
 
 ## Discs, settings and saves
 
@@ -165,7 +168,12 @@ in the app's user defaults.
 During a mission, press **F5** to replace the quick state. **F8** restores it.
 **F1 → Saves** provides the same actions plus five independent numbered
 slots with local timestamps. The overlay asks before overwriting an occupied
-slot. Loading replaces your current progress. Wait for the save notification
+slot. New states show their disc number next to the timestamp. Use
+**Disc → Insert Disc 1** or **Insert Disc 2** before loading a state for
+the other disc. Close Settings to let a pending disc change finish.
+Older states have no disc label, so choose the correct disc manually.
+
+Loading replaces your current progress. Wait for the save notification
 before quitting. Use the same build and disc setup when restoring. State files
 are private machine snapshots and can include the current virtual card state.
 Continue to use the original profile saves for long-term progress.
@@ -173,8 +181,9 @@ Continue to use the original profile saves for long-term progress.
 Enhanced keeps states under `~/Library/Application Support/Rising Sun Enhanced/StateSaves/`.
 It retains the previous file as `.bak` when replacing a state or memory card
 save. On startup it can recover a structurally damaged Rising Sun card file
-from its backup and preserve the damaged version as `.damaged`. Deleted
-profiles stay deleted. This check detects short files and invalid headers.
+from its backup and preserve the damaged version as `.damaged`. Later
+recoveries keep distinct copies such as `.damaged.1`. Deleted profiles
+stay deleted. This check detects short files and invalid headers.
 Damage confined to the payload can pass it.
 
 ### Performance diagnostics

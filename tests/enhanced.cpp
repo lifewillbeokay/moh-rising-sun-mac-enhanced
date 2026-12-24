@@ -95,6 +95,39 @@ void testOptions() {
     assert(menu.row == menu.rows() - 1);
 }
 
+void testPadRelease() {
+    PadRelease gate;
+    Pad held{};
+    held.buttons[RightTrigger] = 0.85;
+    held.x = .6;
+    held.cy = -.5;
+    gate.arm();
+    auto sample = [&](const Pad &raw, bool &options) {
+        auto filtered = raw;
+        gate.filter(filtered, options, .14);
+        return filtered;
+    };
+    bool back = true;
+    auto first = sample(held, back);
+    assert(!first.buttons[RightTrigger] && !first.x && !first.cy && !back);
+    held.buttons[A] = 1;
+    held.cy = 0;
+    back = true;
+    auto second = sample(held, back);
+    assert(second.buttons[A] && !second.buttons[RightTrigger] && !back);
+    held.cy = .5;
+    held.buttons[RightTrigger] = 0;
+    back = false;
+    auto third = sample(held, back);
+    assert(!third.x && third.cy == .5 && !third.buttons[RightTrigger] && !back);
+    held.buttons[RightTrigger] = .85;
+    held.x = 0;
+    back = true;
+    assert(sample(held, back).buttons[RightTrigger] == .85 && back);
+    held.x = -.7;
+    assert(sample(held, back).x == -.7);
+}
+
 void testSaves() {
     namespace fs = std::filesystem;
     using namespace enhanced::saves;
@@ -129,6 +162,12 @@ void testSaves() {
     fs::resize_file(path, 7);
     assert(recover(dir) == 1 && value(path) == 11 && validCard(path));
     assert(fs::file_size(path.string() + ".damaged") == 7);
+    // A previous recovery must not block a later one or lose either damaged copy.
+    fs::resize_file(path, 19);
+    assert(recover(dir) == 1 && value(path) == 11 && validCard(path));
+    assert(fs::file_size(path.string() + ".damaged") == 7);
+    assert(fs::file_size(path.string() + ".damaged.1") == 19);
+    assert(recover(dir) == 0);
     fs::remove(path);
     assert(recover(dir) == 0 && !fs::exists(path));
     fs::create_symlink(path.string() + ".bak", path);
@@ -139,6 +178,21 @@ void testSaves() {
     std::ofstream(temp) << "next";
     assert(publish(temp, quick, false) && fs::file_size(quick) == 4 &&
            fs::file_size(quick.string() + ".bak") == 3);
+    assert(stateDisc(quick) == StateDisc::Invalid);
+    auto state = [&](unsigned disc) {
+        std::array<char, 1024> data{};
+        std::memcpy(data.data(), "GR8E69", 6);
+        if (disc)
+            std::memcpy(data.data() + DiscOffset, discTag(disc).data(), 4);
+        std::ofstream(quick, std::ios::binary).write(data.data(), data.size());
+        return stateDisc(quick);
+    };
+    assert(state(0) == StateDisc::Legacy && !loadError(stateDisc(quick), 2));
+    assert(state(1) == StateDisc::First && !loadError(stateDisc(quick), 1));
+    assert(loadError(stateDisc(quick), 2) && loadError(stateDisc(quick), 0));
+    assert(state(2) == StateDisc::Second && !loadError(stateDisc(quick), 2));
+    assert(loadError(stateDisc(quick), 1));
+    assert(state(3) == StateDisc::Invalid && loadError(stateDisc(quick), 1));
     fs::remove_all(dir);
 }
 
@@ -416,6 +470,7 @@ void testPerformance() {
 int main() {
     testPerformance();
     testSaves();
+    testPadRelease();
     testPauseAndOptions();
     testPauseShade();
     testPlay();

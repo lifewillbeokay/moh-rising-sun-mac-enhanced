@@ -111,6 +111,31 @@ struct Pad {
     }
 };
 
+// AppKit can miss releases while another window owns input. Suppress only
+// controls already held on return. New presses still work independently.
+struct PadRelease {
+    bool sample = false, options = false, move = false, look = false;
+    std::array<bool, PadButtons> buttons{};
+
+    void arm() { sample = true; }
+    void filter(Pad &pad, bool &back, double deadzone) {
+        auto suppress = [this](bool &blocked, bool held) {
+            blocked = held && (sample || blocked);
+            return blocked;
+        };
+        if (suppress(options, back))
+            back = false;
+        for (int i = 0; i < PadButtons; ++i)
+            if (suppress(buttons[i], pad.buttons[i] > 0.15))
+                pad.buttons[i] = 0;
+        if (suppress(move, std::hypot(pad.x, pad.y) > deadzone))
+            pad.x = pad.y = 0;
+        if (suppress(look, std::hypot(pad.cx, pad.cy) > deadzone))
+            pad.cx = pad.cy = 0;
+        sample = false;
+    }
+};
+
 // All input sources meet here. Read once per emulated pad poll so X and Y,
 // both analog pressures and the digital buttons come from a single sample.
 struct Input {
