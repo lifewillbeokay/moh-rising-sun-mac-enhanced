@@ -30,7 +30,9 @@ inline constexpr Range Hot[] = {
     {0x800c66a0, 0x800c76a0}, // world object queries
     {0x800d86a0, 0x800d96a0}, // AI collision and combat filters
     {0x800de6a0, 0x800df6a0}, // AI physics position and orientation
-    {0x800e86a0, 0x800ed6a0}, // path bounds and traversal
+    {0x800e86a0, 0x800ea6a0}, // path bounds and traversal
+    // Keep the two chunks containing the Enhanced navigation hooks static.
+    {0x800ec6a0, 0x800ed6a0},
     {0x801236a0, 0x801276a0}, // proximity walks, volumes and flex positions
     {0x8012d6a0, 0x8014f6a0}, // lighting, culling, collision sweeps and projectiles
     {0x801b66a0, 0x801cc6a0}, // mesh, compartment drawing and texture passes

@@ -4,6 +4,9 @@
 Sun** for GameCube. It targets 30 FPS at normal game speed.
 The Mac frontend adds configurable controls, local checkpoints, performance
 monitoring and optional widescreen rendering. It starts in 4:3 at 3× resolution.
+In solo missions, [Enhanced navigation](docs/Navigation.md) helps companions
+move out of doorways and lets AI walkers steer around obstacles and choose
+reachable routes between areas.
 
 **Bring your own discs.** This repository contains build tools, the Mac frontend,
 tests and documentation. You generate a private ARM64 game module on your Mac.

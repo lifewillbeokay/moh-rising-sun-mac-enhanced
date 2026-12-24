@@ -23,3 +23,4 @@
 !/apple/*.cmake
 !/tests/worker.cpp
 !/tests/enhanced.cpp
+!/tests/navigation.cpp

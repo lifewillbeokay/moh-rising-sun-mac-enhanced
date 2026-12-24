@@ -1,0 +1,525 @@
+// SPDX-License-Identifier: GPL-3.0-or-later
+#pragma once
+
+#include "Play.hpp"
+#include <array>
+#include <functional>
+#include <queue>
+#include <vector>
+
+namespace enhanced::navigation {
+using play::Memory;
+using Address = std::uint32_t;
+
+// GR8E69 rev 0. No retained guest pointers or host timers across checkpoint loads.
+inline bool retreatEnabled = true, recoveryEnabled = true, routesEnabled = true;
+struct Counters {
+    unsigned walks = 0, retreats = 0, retries = 0, crossings = 0;
+};
+inline Counters counters; // CPU thread only, reported after profiling stops
+
+constexpr Address Retreat = 0x800ebab8, Progress = 0x800eaab0, Walk = 0x800eaf30,
+                  Walk3D = 0x800eaf1c,
+                  CrossNetwork = 0x800ec54c, SameNetwork = 0x800ec564;
+constexpr bool boundary(Address pc) {
+    return pc == Retreat || pc == Progress || pc == Walk || pc == Walk3D ||
+           pc == CrossNetwork || pc == SameNetwork;
+}
+
+struct Point {
+    float x, y, z;
+    bool valid() const {
+        return std::isfinite(x) && std::isfinite(y) && std::isfinite(z);
+    }
+};
+inline Point read(Memory m, Address a) {
+    return {m.number(a), m.number(a + 4), m.number(a + 8)};
+}
+inline void write(Memory m, Address a, Point p) {
+    m.put(a, p.x);
+    m.put(a + 4, p.y);
+    m.put(a + 8, p.z);
+}
+inline float xy(Point a, Point b) {
+    const float x = a.x - b.x, y = a.y - b.y;
+    return std::sqrt(x * x + y * y);
+}
+inline float distance(Point a, Point b) {
+    const float d = xy(a, b), z = a.z - b.z;
+    return std::sqrt(d * d + z * z);
+}
+inline Point toward(Point from, Point to, float fraction) {
+    return {from.x + fraction * (to.x - from.x), from.y + fraction * (to.y - from.y),
+            from.z + fraction * (to.z - from.z)};
+}
+
+// Live 16-byte area records. Ordinary links store a 14-bit index and two edge
+// vertex numbers. The game's A* expansion also excludes areas with inArea clear.
+struct Mesh {
+    Memory m;
+    Address vertices = m.word(0x802c3470), points = m.word(0x802c3474);
+    Address base = m.word(0x802c3478), count = m.word(0x802c347c);
+    Address trees = m.word(0x802c3480), networks = m.word(0x802c3484);
+
+    bool valid() const {
+        return count && count <= 0x4000 && points && points <= 65536 && networks && networks <= 256 &&
+               Memory::contains(base, 16 * count) && Memory::contains(vertices, 12 * points) &&
+               Memory::contains(trees, 12 * networks);
+    }
+    bool cell(Address a) const {
+        return a >= base && (a - base) % 16 == 0 && (a - base) / 16 < count;
+    }
+    unsigned index(Address a) const { return (a - base) / 16; }
+    unsigned network(Address a) const { return m.word(a + 4) & 255; }
+    bool enabled(Address a) const { return cell(a) && (m.word(a + 4) & 0xff00); }
+    unsigned corners(Address a) const {
+        auto flags = m.word(a + 4);
+        return (flags >> 24) + ((flags >> 16) & 255);
+    }
+    // Imported BPD arrays can be two-byte aligned even for four-byte link records.
+    unsigned half(Address entry) const {
+        return (m.word(entry & ~3u) >> ((entry & 2) ? 0 : 16)) & 0xffff;
+    }
+    bool vertex(Address a, unsigned i, Point &out) const {
+        const Address indices = m.word(a + 8);
+        if (!Memory::contains(indices & ~3u, 4 + 2 * (i + 1)) || (indices & 1))
+            return false;
+        const auto v = half(indices + 2 * i);
+        if (v >= points)
+            return false;
+        out = read(m, vertices + 12 * v);
+        return out.valid();
+    }
+    bool center(Address a, Point &out) const {
+        Point sum{};
+        const auto n = corners(a);
+        if (n < 3)
+            return false;
+        for (unsigned i = 0; i < n; ++i) {
+            Point v;
+            if (!vertex(a, i, v))
+                return false;
+            sum.x += v.x;
+            sum.y += v.y;
+            sum.z += v.z;
+        }
+        out = {sum.x / n, sum.y / n, sum.z / n};
+        return out.valid();
+    }
+    bool inside(Address a, Point p) const {
+        // A BSP leaf also covers space outside the convex walkable boundary.
+        const auto n = corners(a);
+        Point prev;
+        if (n < 3 || !vertex(a, n - 1, prev) || !p.valid())
+            return false;
+        int side = 0;
+        for (unsigned i = 0; i < n; ++i) {
+            Point v;
+            if (!vertex(a, i, v))
+                return false;
+            float cross = (p.y - prev.y) * (v.x - prev.x) - (p.x - prev.x) * (v.y - prev.y);
+            if (std::abs(cross) >= 0.001f) {
+                int sign = cross > 0 ? 1 : -1;
+                if (side && side != sign)
+                    return false;
+                side = sign;
+            }
+            prev = v;
+        }
+        return side != 0;
+    }
+    template <class Visit> bool neighbors(Address a, Visit visit) const {
+        const auto n = (m.word(a + 4) >> 16) & 255;
+        const auto links = m.word(a + 12);
+        if (n && ((links & 1) || !Memory::contains(links & ~3u, 4 * n + (links & 2))))
+            return false;
+        for (unsigned i = 0; i < n; ++i) {
+            auto id = half(links + 4 * i) & 0x3fff;
+            if (id >= count)
+                return false;
+            const auto next = base + 16 * id;
+            if (enabled(next) && network(next) == network(a))
+                visit(next);
+        }
+        return true;
+    }
+
+    // Never introduce a portal detour when ordinary A* can stay on this network.
+    bool connected(Address start, Address goal) const {
+        std::vector<bool> seen(count);
+        std::vector<Address> open{start};
+        seen[index(start)] = true;
+        while (!open.empty()) {
+            auto a = open.back();
+            open.pop_back();
+            if (a == goal)
+                return true;
+            if (!neighbors(a, [&](Address next) {
+                    if (!seen[index(next)]) {
+                        seen[index(next)] = true;
+                        open.push_back(next);
+                    }
+                }))
+                return true; // malformed adjacency, defer to the guest
+        }
+        return false;
+    }
+
+    // The original partition uses positive child indices and complemented leaves.
+    Address locate(Point p, unsigned net) const {
+        if (!p.valid())
+            return 0;
+        for (unsigned i = 0; i < networks; ++i) {
+            const auto t = trees + 12 * i;
+            if (m.word(t + 8) >> 24 != net)
+                continue;
+            const auto root = m.word(t), n = m.word(t + 4);
+            if (!n || n > 65536 || !Memory::contains(root, n * 24))
+                return 0;
+            unsigned at = 0;
+            for (unsigned depth = 0; depth < n && at < n; ++depth) {
+                const auto b = root + 24 * at;
+                const auto plane = read(m, b);
+                const float d = p.x * plane.x + p.y * plane.y + p.z * plane.z + m.number(b + 12);
+                if (!std::isfinite(d))
+                    return 0;
+                at = m.word(b + (d > 0 ? 16 : 20));
+                if (~at < count) {
+                    auto a = base + 16 * ~at;
+                    return network(a) == net ? a : 0;
+                }
+                if (!at)
+                    return 0;
+            }
+        }
+        return 0;
+    }
+};
+
+// Prefer a short sidestep clear of the player-to-buddy line. Search only
+// nearby connected polygons. Interpolate XYZ on the polygon, never toward Z=0.
+enum class RetreatResult { Unsupported, Blocked, Found };
+inline RetreatResult stepAside(const Mesh &mesh, Address start, Point actor, Point player, Point &out) {
+    if (!mesh.enabled(start) || !actor.valid() || !player.valid() ||
+        mesh.locate(actor, mesh.network(start)) != start)
+        return RetreatResult::Unsupported;
+    const float gap = xy(actor, player);
+    if (gap >= 6)
+        return RetreatResult::Unsupported;
+    std::array<Address, 64> queue{start};
+    unsigned end = 1;
+    float best = -1;
+    bool metDistance = false;
+    for (unsigned j = 0; j < end; ++j) {
+        auto a = queue[j];
+        Point middle;
+        if (!mesh.center(a, middle))
+            return RetreatResult::Unsupported;
+        for (unsigned i = 0; i < mesh.corners(a); ++i) {
+            Point v;
+            if (!mesh.vertex(a, i, v))
+                return RetreatResult::Unsupported;
+            const float radius = xy(v, middle);
+            const auto p = toward(v, middle, radius > 0.5f ? 0.5f / radius : 1.f);
+            const float away = xy(p, player), travel = xy(p, actor);
+            if (away < gap + 0.5f || travel < 0.6f || travel > 12 || away < travel ||
+                mesh.locate(p, mesh.network(start)) != a)
+                continue;
+            const float side = std::abs((p.x - actor.x) * (actor.y - player.y) -
+                                        (p.y - actor.y) * (actor.x - player.x)) / std::max(0.01f, gap);
+            const float score = std::min(6.f, away) + std::min(1.f, side) - 0.05f * travel;
+            // Use a shorter clear point only in confined spaces.
+            if ((away >= 6 && !metDistance) || ((away >= 6) == metDistance && score > best)) {
+                metDistance = away >= 6;
+                best = score;
+                out = p;
+            }
+        }
+        if (!mesh.neighbors(a, [&](Address next) {
+                if (end < queue.size() &&
+                    std::find(queue.begin(), queue.begin() + end, next) == queue.begin() + end)
+                    queue[end++] = next;
+            }))
+            return RetreatResult::Unsupported;
+    }
+    return best >= 0 ? RetreatResult::Found : RetreatResult::Blocked;
+}
+
+struct Crossing {
+    Address from, to, entrance, exit;
+    Point in, out;
+};
+
+inline bool trigger(Memory m, Address object, Point &p) {
+    if (!Memory::contains(object, 12))
+        return false;
+    const auto data = m.word(object + 8);
+    const unsigned offset = (m.word(object) & 0x40000000) ? 48 : 16;
+    if (!Memory::contains(data, offset + 12))
+        return false;
+    p = read(m, data + offset);
+    return p.valid();
+}
+
+// Walk the live network map and its per-network link lists, including only
+// registered directions. An unpaired record is not a traversable crossing.
+inline bool crossings(const Mesh &mesh, std::vector<Crossing> &edges) {
+    auto m = mesh.m;
+    const auto header = m.word(0x8031cfb0), size = m.word(0x8031cfb4);
+    if (!size || size > 256 || !Memory::contains(header, 16))
+        return false;
+    std::vector<Address> stack{m.word(header + 4)};
+    unsigned seen = 0, links = 0;
+    while (!stack.empty()) {
+        const auto node = stack.back();
+        stack.pop_back();
+        if (++seen > size || !Memory::contains(node, 32))
+            return false;
+        for (auto child : {m.word(node + 8), m.word(node + 12)})
+            if (child)
+                stack.push_back(child);
+        const auto net = m.word(node + 20) >> 24;
+        const auto head = m.word(node + 28);
+        if (net != m.word(node + 16) >> 24 || !Memory::contains(head, 8))
+            return false;
+        for (Address l = m.word(head); l != head; l = m.word(l)) {
+            if (++links > 1024 || !Memory::contains(l, 28))
+                return false;
+            Crossing c{};
+            c.entrance = m.word(l + 20);
+            c.exit = m.word(l + 12);
+            if (!c.entrance || !c.exit)
+                continue;
+            if (!trigger(m, c.entrance, c.in) || !trigger(m, c.exit, c.out))
+                return false;
+            c.from = mesh.locate(c.in, net);
+            c.to = mesh.locate(c.out, m.word(l + 8) >> 24);
+            if (!c.from || !c.to)
+                return false;
+            if (mesh.enabled(c.from) && mesh.enabled(c.to))
+                edges.push_back(c);
+        }
+    }
+    return seen == size;
+}
+
+// Compare full walks through active cells and registered trigger pairs. Costs
+// approximate walking via cell centers. The guest runs A* for each actual leg.
+inline const Crossing *route(const Mesh &mesh, Address start, Address goal, Point actor, Point target,
+                             const std::vector<Crossing> &edges) {
+    if (!mesh.enabled(start) || !mesh.enabled(goal) || start == goal || edges.empty() ||
+        !actor.valid() || !target.valid())
+        return nullptr;
+    struct Label {
+        float cost = INFINITY;
+        Point center{};
+        const Crossing *first = nullptr;
+    };
+    using Entry = std::pair<float, Address>;
+    std::priority_queue<Entry, std::vector<Entry>, std::greater<Entry>> pending;
+    std::vector<Label> labels(mesh.count);
+    labels[mesh.index(start)] = {0, actor, nullptr};
+    pending.emplace(0, start);
+    while (!pending.empty()) {
+        auto [cost, a] = pending.top();
+        pending.pop();
+        const auto &here = labels[mesh.index(a)];
+        if (cost > here.cost)
+            continue;
+        if (a == goal)
+            return here.first;
+        auto relax = [&](Address next, const Crossing *via) {
+            auto &there = labels[mesh.index(next)];
+            if (there.cost <= here.cost)
+                return;
+            Point p = target;
+            if (next != goal && !mesh.center(next, p))
+                return;
+            const auto length = via ? distance(here.center, via->in) + distance(via->in, via->out) +
+                                          distance(via->out, p)
+                                    : distance(here.center, p);
+            if (here.cost + length < there.cost) {
+                there = {here.cost + length, p, here.first ? here.first : via};
+                pending.emplace(there.cost, next);
+            }
+        };
+        if (!mesh.neighbors(a, [&](Address next) { relax(next, nullptr); }))
+            return nullptr;
+        for (const auto &edge : edges)
+            if (edge.from == a)
+                relax(edge.to, &edge);
+    }
+    return nullptr;
+}
+
+// The original walker has already resolved target volume (r30) and called
+// GetClosestPathNode. Keep border projection and failures on the guest path.
+template <class Guest> bool destination(Guest &cpu, Memory m) {
+    const auto path = cpu.gpr[28], end = cpu.gpr[27], goalSlot = cpu.gpr[26], target = cpu.gpr[31];
+    if (!Memory::contains(path, 0xbc) || end != path + 0x70 || !Memory::contains(goalSlot, 4) ||
+        !Memory::contains(target, 12) || !m.word(0x8031cfb4))
+        return false;
+    const auto body = m.word(path + 0x1c), start = m.word(path + 8);
+    Mesh mesh{m};
+    if (!mesh.valid() || !mesh.enabled(start) || !Memory::contains(body, 28) ||
+        mesh.network(start) != cpu.gpr[29] || !mesh.cell(cpu.gpr[3]))
+        return false;
+    auto p = read(m, target);
+    const auto goal = mesh.locate(p, cpu.gpr[30]);
+    if (!mesh.cell(goal) || goal == start ||
+        (cpu.pc == SameNetwork && (goal != cpu.gpr[3] || !mesh.inside(goal, p) ||
+                                   mesh.connected(start, goal))))
+        return false;
+    std::vector<Crossing> edges;
+    if (!crossings(mesh, edges))
+        return false;
+    auto chosen = route(mesh, start, goal, read(m, body + 16), p, edges);
+    if (!chosen) {
+        if (cpu.pc == SameNetwork)
+            return false;
+        // A registered network ID is insufficient if every approach is blocked.
+        m.putWord(path + 0xa4, 0);
+        m.putWord(path + 0xa8, 0);
+        m.putWord(path + 0xac, 0);
+        cpu.gpr[3] = 0xffffffffu;
+        cpu.pc = 0x800ec5e4;
+        return true;
+    }
+    ++counters.crossings;
+    m.putWord(path + 0xa4, 1);
+    m.putWord(path + 0xa8, chosen->entrance);
+    m.putWord(path + 0xac, chosen->exit);
+    write(m, end, chosen->in);
+    m.putWord(goalSlot, chosen->from);
+    cpu.gpr[3] = 3;
+    cpu.pc = 0x800ec5e4; // FindDestinationOnNetwork epilogue
+    return true;
+}
+
+// The original one-second sample deadline, best squared distance and streak
+// are serialized by the game. Small oscillations must not count as progress.
+inline bool stalled(Memory m, Address path, float squared) {
+    const auto old = m.number(path + 0x9c);
+    const bool advanced = !(old > 0) || std::sqrt(squared) + 0.05f < std::sqrt(old);
+    const auto streak = advanced ? 0u : m.word(path + 0xa0) + 1;
+    if (streak >= 4)
+        ++counters.retries;
+    if (advanced)
+        m.put(path + 0x9c, squared);
+    m.putWord(path + 0xa0, streak >= 4 ? 0 : streak);
+    return streak >= 4;
+}
+
+// Offset only this frame's locomotion objective. Keep the requested destination,
+// solution, portal and arrival checks intact. Stay inside the current convex cell.
+inline void steer(const Mesh &mesh, Address cell, Point actor, Address objective, unsigned streak) {
+    if (!mesh.enabled(cell))
+        return;
+    const auto goal = read(mesh.m, objective);
+    const float d = xy(actor, goal);
+    if (!(d > 0.5f))
+        return;
+    const float dx = (goal.x - actor.x) / d, dy = (goal.y - actor.y) / d;
+    for (float side : {0.65f, -0.65f}) {
+        const auto offset = streak == 2 ? side : -side;
+        const Point step{actor.x - 0.12f * dx - offset * dy, actor.y - 0.12f * dy + offset * dx, actor.z};
+        if (mesh.locate(step, mesh.network(cell)) == cell && mesh.inside(cell, actor) &&
+            mesh.inside(cell, step)) {
+            write(mesh.m, objective, step);
+            return;
+        }
+    }
+}
+
+template <class Guest> bool recover(Guest &cpu, Memory m) {
+    const auto path = cpu.gpr[31];
+    if (!Memory::contains(path, 0xbc) || m.word(path + 0xb4) != 1 || m.word(path + 0x98) ||
+        !m.word(path + 8) || !m.word(path + 0x80))
+        return false;
+    if (cpu.pc == Progress) {
+        // Immediately after DistanceSquared. Continue at the regular deadline
+        // update or the guest's existing RetryPath call with its live stack.
+        const float sq = cpu.fpr[1];
+        if (!std::isfinite(sq) || sq < 0)
+            return false;
+        cpu.pc = stalled(m, path, sq) ? 0x800eab3c : 0x800eab00;
+        return true;
+    }
+
+    const auto body = m.word(path + 0x1c), move = m.word(path + 0x20);
+    if (!Memory::contains(body, 28) || !Memory::contains(move, 0x44))
+        return false;
+    const auto actor = read(m, body + 16);
+    const float now = m.number(0x80309c00);
+    if (!actor.valid() || !std::isfinite(now))
+        return false;
+    // UpdateAStarPathWalk can return into the same translated chunk.
+    // Both subsequent distance calls always cross a chunk boundary.
+    ++counters.walks;
+    // Same-cell walks return before the original progress sample.
+    if (m.word(path + 8) == m.word(path + 0x80) && now >= m.number(path + 0x94)) {
+        const float d = distance(actor, read(m, path + 0x70));
+        if (!std::isfinite(d) || d <= m.number(move + 0x34) + 0.5f)
+            return false;
+        m.put(path + 0x94, now + 1);
+        if (stalled(m, path, d * d)) {
+            cpu.gpr[3] = path;
+            cpu.gpr[4] = body + 16;
+            cpu.gpr[5] = path + 0x70; // unused second vector in this revision
+            // Recompute the arrival distance after RetryPath clobbers f1.
+            cpu.lr = 0x800eaefc;
+            cpu.pc = 0x800eac10;
+            return true;
+        }
+    }
+    const auto streak = m.word(path + 0xa0);
+    // Back off for the first 350 ms of each attempt, then resume the walk.
+    const auto remaining = m.number(path + 0x94) - now;
+    if ((streak == 2 || streak == 3) && m.word(path + 0x28) && remaining > 0.65f && remaining <= 1.001f) {
+        Mesh mesh{m};
+        if (mesh.valid())
+            steer(mesh, m.word(path + 0x14), actor, move + 16, streak);
+    }
+    return false;
+}
+
+template <class Guest> bool intercept(Guest &cpu) {
+    if (!play::session || !play::session->logical || !cpu.ram || cpu.ram_size < 0x1800000 ||
+        cpu.exception)
+        return false;
+    Memory m{cpu.ram};
+    if (!m.player() || m.word(0x802c1b30))
+        return false;
+    if (cpu.pc == Retreat) {
+        // Only the six-unit, option-zero script request through FindRunAwayPoint.
+        const auto path = cpu.gpr[3], source = cpu.gpr[4], out = cpu.gpr[26], sp = cpu.gpr[1];
+        if (!retreatEnabled || cpu.gpr[31] != m.player() || cpu.lr != 0x800dcbc8 || cpu.gpr[5] ||
+            cpu.fpr[1] != 6 || !Memory::contains(sp, 0x48) || m.word(sp + 0x44) != 0x800fbd00 ||
+            !Memory::contains(path, 0xbc) || !m.word(path + 0x28) ||
+            !Memory::contains(source, 12) || !Memory::contains(out, 12))
+            return false;
+        const auto body = m.word(path + 0x1c);
+        Mesh mesh{m};
+        Point p;
+        if (!mesh.valid() || !Memory::contains(body, 28))
+            return false;
+        auto result = stepAside(mesh, m.word(path + 0x14), read(m, body + 16), read(m, source), p);
+        if (result == RetreatResult::Unsupported)
+            return false;
+        if (result == RetreatResult::Blocked) {
+            cpu.gpr[3] = 0;
+            cpu.pc = cpu.lr; // normal search failure, no unsafe fallback point
+            return true;
+        }
+        ++counters.retreats;
+        write(m, out, p);
+        cpu.pc = 0x800dcbfc; // success and normal FindRunAwayPoint epilogue
+        return true;
+    }
+    if (cpu.lr != cpu.pc)
+        return false;
+    if (cpu.pc == Progress || cpu.pc == Walk || cpu.pc == Walk3D)
+        return recoveryEnabled && recover(cpu, m);
+    return routesEnabled && (cpu.pc == CrossNetwork || cpu.pc == SameNetwork) && destination(cpu, m);
+}
+} // namespace enhanced::navigation

@@ -100,10 +100,13 @@ submission, including per-instruction bookkeeping and floating-point helpers.
 The [deck replays](Validation.md#main-deck-replay) compare the same game
 updates at a fixed render width.
 
-Enhanced uses RecompCore's existing ARM64 just-in-time compiler for 176 of
+Enhanced uses RecompCore's existing ARM64 just-in-time compiler for 174 of
 the 655 translated chunks. The [range list](../runtime/Dispatch.hpp) covers
 groups of nearby functions, including some outside the sampled hot paths.
-The packaged static module is identical for both editions. The change is
+The two chunks from
+`0x800ea6a0` to `0x800ec6a0` (exclusive) stay on the static path to expose
+the [navigation hooks](Navigation.md) to the dispatch loop. The packaged
+static module is identical for both editions. The change is
 local to the host's dispatch table. Before the first CPU burst, the host
 checks the game ID and every selected 4 KiB chunk boundary. It marks the
 selected entries as outside static coverage. Both directions of transfer
