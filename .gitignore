@@ -25,3 +25,4 @@
 !/tests/enhanced.cpp
 !/tests/navigation.cpp
 !/tests/behavior.cpp
+!/tests/scoring.cpp
