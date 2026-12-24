@@ -2,6 +2,8 @@
 #pragma once
 
 #include <algorithm>
+#include <array>
+#include <iterator>
 #include <cstdint>
 #include <string_view>
 
@@ -19,12 +21,20 @@ struct Range {
 // outside these ranges. End addresses are exclusive.
 inline constexpr Range Hot[] = {
     {0x8005f6a0, 0x800646a0}, // particles
-    {0x800706a0, 0x800806a0}, // collision geometry, transforms and math
+    {0x8006c6a0, 0x8006d6a0}, // material animation and glare
+    {0x800706a0, 0x800846a0}, // collision geometry, transforms, skeletons and joints
+    {0x800866a0, 0x800906a0}, // pose blending, playback and transitions
     {0x800a36a0, 0x800a96a0}, // scene object visibility and animation
-    {0x801246a0, 0x801256a0}, // proximity volumes
-    {0x8012d6a0, 0x8014a6a0}, // lighting, collision tests, culling and scene sweeps
-    {0x801b66a0, 0x801c86a0}, // mesh and compartment drawing
-    {0x801d56a0, 0x801f06a0}, // EAGL including animation and matrix math
+    {0x800ba6a0, 0x800bb6a0}, // attachment transforms
+    {0x800bd6a0, 0x800bf6a0}, // soldier update and AI
+    {0x800c66a0, 0x800c76a0}, // world object queries
+    {0x800d86a0, 0x800d96a0}, // AI collision and combat filters
+    {0x800de6a0, 0x800df6a0}, // AI physics position and orientation
+    {0x800e86a0, 0x800ed6a0}, // path bounds and traversal
+    {0x801236a0, 0x801276a0}, // proximity walks, volumes and flex positions
+    {0x8012d6a0, 0x8014f6a0}, // lighting, culling, collision sweeps and projectiles
+    {0x801b66a0, 0x801cc6a0}, // mesh, compartment drawing and texture passes
+    {0x801d56a0, 0x801f86a0}, // EAGL, matrix math and animation delta decoding
     {0x802056a0, 0x802076a0}, // sprite and shape lookup
     // Keep 0x80217d48 (THREAD_yieldticks) static. The worker idle check
     // runs on the static return to 0x801a81cc.
@@ -33,8 +43,45 @@ inline constexpr Range Hot[] = {
     {0x802406a0, 0x8024a6a0}, // GX state and texture submission
     {0x8026e6a0, 0x802736a0}, // math and trigonometry
     {0x802786a0, 0x8027a6a0}, // reference lists and node transforms
-    {0x802886a0, 0x8028a6a0}, // scene pairs and subvolumes
+    {0x802876a0, 0x8028a6a0}, // scene pairs and subvolumes
 };
+
+// The ARM64 dispatcher can skip the C++ return check only for validated
+// fallback destinations. The first chunk starts at an offset within a page.
+// Zero means that ShouldYieldAt would return false. Keep all other entries
+// on the slow path, including unverified and invalidated static code.
+inline constexpr std::uint32_t FirstChunk = Hot[0].start;
+inline constexpr auto NeedsYieldCheck = [] {
+    constexpr auto end = Hot[std::size(Hot) - 1].end;
+    std::array<std::uint8_t, ((end - FirstChunk) >> 12)> checks{};
+    for (auto &v : checks)
+        v = 1;
+    for (auto [a, b] : Hot)
+        for (auto pc = a; pc < b; pc += 4096)
+            checks[(pc - FirstChunk) >> 12] = 0;
+    return checks;
+}();
+static_assert(NeedsYieldCheck.size() < 4096); // ARM64 CMP immediate
+
+constexpr bool routed(std::uint32_t pc) {
+    for (auto range : Hot)
+        if (pc >= range.start && pc < range.end)
+            return true;
+    return false;
+}
+
+// The emitter already wrote dispatcher branches. Keep link records only for
+// known ARM64-to-ARM64 edges. The runtime manages timing and invalidation
+// of those links. Unlisted targets must still pass through ShouldYieldAt.
+template <typename Block> bool prepareLinks(Block &block) {
+    if (!active || !routed(block.effectiveAddress))
+        return false;
+    auto &edges = block.linkData;
+    edges.erase(std::remove_if(edges.begin(), edges.end(),
+                               [](const auto &edge) { return !routed(edge.exitAddress); }),
+                edges.end());
+    return true;
+}
 
 // Both the static dispatch loop and the ARM64 backend's return-to-static
 // check use this table. A missing entry runs from live guest RAM through

@@ -5,6 +5,11 @@
 #include "../runtime/Play.hpp"
 #include "../runtime/Saves.hpp"
 #include "../runtime/Performance.hpp"
+#include "../runtime/CodeRanges.hpp"
+#include "../runtime/Xfb.hpp"
+#include "../runtime/Gather.hpp"
+#include "../runtime/Interrupts.hpp"
+#include <array>
 #include <fstream>
 #include <cassert>
 #include <set>
@@ -41,10 +46,20 @@ void testDispatch() {
     last.end += 4;
     assert(route(module, table));
     auto index = [&](unsigned pc) { return table.at((pc - 0x80000000) / 4); };
+    unsigned previous = 0;
     for (auto [start, end] : Hot) {
+        assert(start > previous && end > start && (end - start) % 4096 == 0);
+        previous = end;
         assert(index(start - 4) >= 0 && index(end) >= 0);
         assert(index(start) == -1 && index(end - 4) == -1);
     }
+    for (unsigned pc = 0x800356a0; pc < 0x802946a0; pc += 4)
+        assert(routed(pc) == (index(pc) == -1));
+    // Material animation, mesh submission, scene sweeps, skeleton joints,
+    // transition blending, soldier AI, path bounds, physics and tracers.
+    for (unsigned pc : {0x8006cb60, 0x801c87c0, 0x8014a818, 0x80082760, 0x8008edcc,
+                        0x800be2a4, 0x800e8914, 0x800ded40, 0x8014e30c})
+        assert(index(pc) == -1);
     for (unsigned pc : {0x8007a6a0, 0x801376a0, 0x801486a0, 0x802706a0, 0x800a36a0, 0x801246a0,
                         0x802786a0, 0x802886a0})
         assert(index(pc) == -1);
@@ -53,6 +68,49 @@ void testDispatch() {
     assert(index(0x80217d48) >= 0); // yield must return from the static dispatcher
     assert(index(0x801a81cc) >= 0);
     assert(index(0x8025a250) >= 0);
+    // Mirror the emitted unsigned subtraction, shift and bounds check.
+    const auto bypass = [](unsigned pc) {
+        const auto i = (pc - FirstChunk) >> 12;
+        return active && i < NeedsYieldCheck.size() && NeedsYieldCheck[i] == 0;
+    };
+    assert(!bypass(FirstChunk));
+    active = true;
+    for (unsigned pc = 0x800356a0; pc < 0x802946a0; pc += 4)
+        assert(bypass(pc) == (index(pc) == -1));
+    for (auto [start, end] : Hot) {
+        assert(((start - FirstChunk) | (end - FirstChunk)) % 4096 == 0);
+        assert(!bypass(start - 1) && bypass(start) && bypass(end - 1) && !bypass(end));
+    }
+    for (unsigned pc : {0u, 0x80000000u, 0x90000000u, 0xffffffffu, 0x801a81ccu, 0x80217d48u,
+                        0x800b0a70u, 0x8012c4dcu, 0x80174930u, 0x80175944u})
+        assert(!bypass(pc));
+    active = false;
+}
+
+void testBlockLinks() {
+    using namespace enhanced::dispatch;
+    struct Edge {
+        unsigned exitAddress, tag;
+    };
+    struct Block {
+        unsigned effectiveAddress;
+        std::vector<Edge> linkData;
+    };
+    // Keep the original order and metadata of supported exits. The emitter
+    // has already written a dispatcher branch for everything else.
+    Block mixed{0x8014e30c, {{0x800b0a70, 1}, {0x8014e30c, 2}, {0x801a81cc, 3},
+                             {0x8007aa38, 4}, {0x80217d48, 5}, {0x8012c4dc, 6},
+                             {0x0007aa38, 7}, {0x8025a250, 8}, {0x80174930, 9}}};
+    assert(!active && !prepareLinks(mixed) && mixed.linkData.size() == 9);
+    active = true;
+    Block outside{0x801a81cc, {{0x8007aa38, 1}}};
+    assert(!prepareLinks(outside) && outside.linkData.size() == 1);
+    assert(prepareLinks(mixed) && mixed.linkData.size() == 2);
+    assert(mixed.linkData[0].tag == 2 && mixed.linkData[1].tag == 4);
+    // The block is still eligible as an incoming target with no local exits.
+    Block leaf{0x8007aa38, {{0x80175944, 1}}};
+    assert(prepareLinks(leaf) && leaf.linkData.empty());
+    active = false;
 }
 
 void testOptions() {
@@ -401,6 +459,27 @@ void testPlay() {
     session = nullptr;
 }
 
+void testXfbFill() {
+    // Compare the entire destination, including padding and guard bytes,
+    // with the scalar YUV pattern. Every row restarts on the first byte.
+    auto check = [](unsigned offset, unsigned stride, unsigned width, unsigned rows) {
+        std::vector<std::uint8_t> reference(offset + rows * stride + width + 32, 0xa5);
+        auto result = reference;
+        for (unsigned y = 0; y < rows; ++y)
+            for (unsigned x = 0; x < width; ++x)
+                reference[offset + y * stride + x] = (x & 1) ? 254 : 1;
+        xfb::fill(result.data() + offset, stride, width, rows);
+        assert(result == reference);
+    };
+    for (unsigned width = 0; width <= 257; ++width) {
+        check(0, width, width, 0);
+        check(1, width + 3, width, 4);
+        check(7, width / 2, width, 3);
+        check(15, width, width, 2);
+    }
+    check(0, 1280, 1280, 480);
+}
+
 void testPerformance() {
     namespace fs = std::filesystem;
     using namespace enhanced::perf;
@@ -467,14 +546,146 @@ void testPerformance() {
     fs::remove_all(dir);
 }
 
+void testGather() {
+    constexpr std::uint32_t port = 0xcc008000;
+    std::array<std::uint8_t, 64> bytes{};
+    struct {
+        std::uint8_t *gather_pipe_base_ptr;
+        std::uint8_t *gather_pipe_ptr;
+        bool m_enable_dcache = false;
+    } state{bytes.data(), bytes.data()};
+    auto tryWidth = [&](auto value) {
+        for (unsigned offset = 0; offset <= 36; ++offset) {
+            bytes.fill(0xa5);
+            auto expected = bytes;
+            state.gather_pipe_ptr = bytes.data() + offset;
+            const auto fit = offset + sizeof(value) < 32;
+            const bool stored = gather::append(true, port, value, state, false,
+                                               [](auto address) { return address == port; });
+            assert(stored == fit);
+            if (fit)
+                for (std::size_t i = 0; i < sizeof(value); ++i)
+                    expected[offset + sizeof(value) - 1 - i] = (value >> (8 * i)) & 255;
+            assert(bytes == expected);
+            assert(state.gather_pipe_ptr == bytes.data() + offset + (fit ? sizeof(value) : 0));
+        }
+    };
+    tryWidth(std::uint8_t{0x81});
+    tryWidth(std::uint16_t{0x8234});
+    tryWidth(std::uint32_t{0x9abcdef0});
+
+    // A mapping or watchpoint can change between consecutive stores.
+    state.gather_pipe_ptr = bytes.data();
+    const auto before = bytes;
+    bool allowed = false;
+    auto write = [&](unsigned address = port, bool active = true, bool recording = false) {
+        return gather::append(active, address, 0xfedcba98u, state, recording,
+                              [&](auto) { return allowed; });
+    };
+    assert(!write());
+    allowed = true;
+    assert(!write(port, false) && !write(port, true, true));
+    assert(!write(0x0c008000) && !write(port + 4) && !write(0x80000000));
+    state.m_enable_dcache = true;
+    assert(!write());
+    state.m_enable_dcache = false;
+    state.gather_pipe_base_ptr = nullptr;
+    assert(!write());
+    state.gather_pipe_base_ptr = bytes.data();
+    assert(before == bytes && state.gather_pipe_ptr == bytes.data());
+    assert(write());
+    allowed = false;
+    assert(!write() && state.gather_pipe_ptr == bytes.data() + 4);
+}
+
+void testInterrupts() {
+    struct Guest {
+        std::uint32_t pc, lr, msr, cr, xer, gpr[32]{};
+        std::int64_t downcount = 0;
+        bool host_call = false;
+    };
+    constexpr unsigned disable = 0x80257798, enable = 0x802577ac, restore = 0x802577c0;
+    Guest cpu{disable, 0x80123457, 0x8000, 0, 0};
+    assert(!dispatch::active && !interrupts::handle(cpu));
+    dispatch::active = true;
+    cpu.host_call = true;
+    assert(!interrupts::handle(cpu));
+    cpu.host_call = false;
+    cpu.lr = 0x80257840;
+    assert(!interrupts::handle(cpu));
+    cpu.pc = disable + 4;
+    cpu.lr = 0x80123457;
+    assert(!interrupts::handle(cpu) && !cpu.downcount && cpu.msr == 0x8000);
+
+    for (auto pc : {disable, enable, restore})
+        for (auto msr : {0x2030u, 0xa030u})
+            for (auto arg : {0u, 1u, 2u, 0x80000000u, 0xffffffffu})
+                for (auto xer : {0u, 0x80000000u}) {
+                    cpu = Guest{pc, 0x80123457, msr, 0x5abcde12, xer};
+                    cpu.gpr[3] = arg;
+                    cpu.gpr[5] = 0x12345678;
+                    assert(interrupts::handle(cpu));
+                    assert(cpu.pc == 0x80123454 && cpu.lr == 0x80123457);
+                    assert(cpu.gpr[3] == (msr == 0xa030) && cpu.xer == xer);
+                    if (pc == restore) {
+                        assert(cpu.gpr[4] == msr && cpu.gpr[5] == cpu.msr);
+                        assert(cpu.msr == (arg ? 0xa030 : 0x2030));
+                        const auto cmp = !arg ? 2u : (arg & 0x80000000) ? 8u : 4u;
+                        assert(cpu.cr == (((cmp + (xer != 0)) << 28) | 0xabcde12));
+                        assert(cpu.downcount == (arg ? -8 : -7));
+                    } else {
+                        assert(cpu.msr == (pc == disable ? 0x2030 : 0xa030));
+                        assert(cpu.gpr[4] == cpu.msr && cpu.gpr[5] == 0x12345678);
+                        assert(cpu.cr == 0x5abcde12 && cpu.downcount == -5);
+                    }
+                }
+    dispatch::active = false;
+}
+
+void testCacheLines() {
+    using enhanced::cache::dataLine;
+    using enhanced::dispatch::Range;
+    // Synthetic chunks cover adjacent code, a hole, and partial cache lines.
+    constexpr Range chunks[] = {{0x8000101c, 0x8000201c}, {0x8000201c, 0x80002024},
+                                {0x80002080, 0x800020a0}, {0x80500000, 0x80500100}};
+    constexpr Range code[] = {{0x8000101c, 0x80002024}, chunks[2], chunks[3]};
+    struct {
+        const Range *code_ranges;
+        unsigned num_code_ranges, num_rel_modules;
+    } module{code, 3, 0};
+
+    assert(!dispatch::active && !dataLine(module, 0x81000000, 32));
+    dispatch::active = true;
+    for (unsigned line = 0x80000000; line < 0x81800000; line += 32) {
+        bool overlaps = false;
+        for (const auto &chunk : chunks)
+            overlaps |= line < chunk.end && line + 32 > chunk.start;
+        assert(dataLine(module, line, 32) == !overlaps);
+    }
+    for (unsigned address : {0x1000u, 0x81000001u, 0x81800000u, 0xc1000000u, 0xffffffe0u})
+        assert(!dataLine(module, address, 32));
+    for (unsigned length : {0u, 4u, 31u, 33u, 64u, 0xffffffffu})
+        assert(!dataLine(module, 0x81000000, length));
+    module.num_rel_modules = 1;
+    assert(!dataLine(module, 0x81000000, 32));
+    module = {nullptr, 0, 0};
+    assert(!dataLine(module, 0x81000000, 32));
+    dispatch::active = false;
+}
+
 int main() {
+    testGather();
+    testInterrupts();
+    testCacheLines();
     testPerformance();
+    testXfbFill();
     testSaves();
     testPadRelease();
     testPauseAndOptions();
     testPauseShade();
     testPlay();
     testDispatch();
+    testBlockLinks();
     testOptions();
     Input in;
     assert(std::set<int>(in.keys.begin(), in.keys.end()).size() == Count);
