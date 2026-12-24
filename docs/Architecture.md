@@ -100,7 +100,7 @@ submission, including per-instruction bookkeeping and floating-point helpers.
 The [deck replays](Validation.md#main-deck-replay) compare the same game
 updates at a fixed render width.
 
-Enhanced uses RecompCore's existing ARM64 just-in-time compiler for 129 of
+Enhanced uses RecompCore's existing ARM64 just-in-time compiler for 176 of
 the 655 translated chunks. The [range list](../runtime/Dispatch.hpp) covers
 groups of nearby functions, including some outside the sampled hot paths.
 The packaged static module is identical for both editions. The change is
@@ -120,6 +120,35 @@ return to the dispatcher. Unknown or invalidated code still takes the
 normal verification path. REL modules, host calls, forced fallback ranges
 and addresses outside main RAM bypass the shortcut.
 
+### Reducing transfers between CPU backends
+
+Profiling the deck showed repeated transfers between calls that work
+on the same data. For example, a collision sweep could enter the ARM64
+backend and return to static code for a projectile tracer. The selected
+ranges now cover more of these calls together. They include textured
+mesh passes, material animation, skeleton decoding and pose blending,
+scene collision and proximity queries, soldier updates, path bounds,
+AI physics transforms and projectile routines. They run the original
+instructions in the original order. No simulation work moves to a job
+queue or runs at a reduced frequency.
+
+The pinned fallback normally sends every block exit through the dispatcher
+so that static code can regain control. The Enhanced overlay in
+[Classic.cmake](../apple/Classic.cmake) lets the existing ARM64 linker
+connect direct exits **only when both addresses are in routed ranges**.
+The emitter first writes a working dispatcher branch for every exit.
+Before the block cache registers any links, `prepareLinks` removes the
+records that would let it rewrite a branch to an outside destination.
+An eligible block with no local exits can still receive incoming links.
+The backend retains its cycle checks, slow exits at timing boundaries,
+feature flag checks and unlinking on cache invalidation.
+
+Global fallback linking stays off. The overlay respects the debugger,
+JIT profiling and the runtime's block-linking disable flag. Activation
+requires successful routing without host-call handlers or lookup callbacks.
+The tests compare the link predicate to the dispatch table over the entire
+synthetic text region, including the input, perspective, HUD and idle hooks.
+
 Keep the chunk containing `THREAD_yieldticks` at `0x80217d48` static.
 The idle check runs as the static dispatcher returns from this call.
 Moving the return to ARM64 bypassed the check and consumed much of the
@@ -135,6 +164,40 @@ or paired quantization assumptions can request recompilation through the
 primary core while leaving the failing fallback block cached. A second
 hash-checked build-local overlay selects the general ARM64 implementations
 for those cases. It leaves the dependency checkout intact.
+
+### Campaign CPU profiles
+
+The [campaign measurements](Performance.md#campaign-cpu-profiling) identified
+work common to both light and heavy scenes. The host applies five changes
+through pinned build overlays. The translated library stays byte-identical.
+
+* [Dispatch](../runtime/Dispatch.hpp) gives the ARM64 dispatcher a byte
+  per 4 KiB chunk. An active, routed destination can skip the call to
+  `StaticRecompShouldYieldAt`. The index is relative to the first chunk,
+  whose start falls partway through a page. Other destinations retain
+  the original return check, and both paths keep PC and cycle accounting.
+* [Interrupts](../runtime/Interrupts.hpp) handles the three verified static
+  OS interrupt entry points. It preserves the guest interrupt flag, return
+  value, scratch registers, condition code, return PC and cycle costs.
+  In-chunk returns stay with the translated function. A local differential
+  test compares the full CPU state with the packaged module.
+* [CodeRanges](../runtime/CodeRanges.hpp) skips static code lookup for
+  aligned 32-byte data lines that cannot overlap a verified code range.
+  The fallback JIT still sees the invalidation first. Aliases, relocated
+  sections, debug mode and potential code writes retain the full lookup.
+* [Gather](../runtime/Gather.hpp) appends big-endian payloads to the GX
+  buffer only for the live, optimizable port mapping. The original MMU
+  handles a store that reaches or crosses a burst boundary, watchpoints,
+  data cache emulation and recorded writes.
+* [Xfb](../runtime/Xfb.hpp) writes the original repeating YUV marker in
+  64-byte groups plus a tail when a display copy stays in video memory.
+  It leaves row padding untouched.
+
+Classic bypasses the Enhanced shortcuts. Both editions share a Release
+host built with `-O3` for five files covering dispatch, code invalidation,
+register transfers and condition codes. This leaves floating-point rules
+unchanged. The register tests use the host build flags and exercise signed
+zeros, infinities, subnormals and NaN payloads.
 
 ## Metal and scheduling
 

@@ -72,12 +72,26 @@ class PerformanceTests(unittest.TestCase):
         metrics = perf.measure(log, case)
         self.assertEqual(perf.failures(metrics), [])
         self.assertEqual((metrics["cpu_p95"], metrics["cpu_p99"]), (21, 31))
+        self.assertEqual(metrics["cpu_mean"], 21.5)
         self.assertEqual((metrics["shots"], metrics["timer"], metrics["pad"]), (1, 400, 7))
         self.assertEqual((metrics["ammo_start"], metrics["ammo_end"]), (8, 7))
         self.assertEqual(metrics["builds"], 200)
         self.assertEqual(metrics["underruns"], 0)
         # A mounted or disabled weapon can consume the trigger without a scored shot.
         self.assertEqual(perf.measure(log.replace("shots=1", "shots=0"), case)["shots"], 0)
+
+    def test_render_work_averages_include_intervals_without_completions(self):
+        case, log = fixture()
+        # Exclude the interval ending at the baseline. Two command buffers
+        # completing together must count just once in the whole-window sum.
+        for update, gpu, draws in [(300, 99999, 3000), (301, 0, 1000), (302, 19000, 1100)]:
+            start = log.index(f"[timing] update={update} ")
+            log = log[:start] + log[start:].replace(
+                "gpu=9500 draws=1046", f"gpu={gpu} draws={draws}", 1)
+        metrics = perf.measure(log, case)
+        self.assertEqual(metrics["gpu_mean"], 9.5)
+        self.assertEqual(metrics["draws_mean"], 1046.04)
+        self.assertEqual(metrics["draws_max"], 1100)
 
     def test_original_budget_control(self):
         case, log = fixture()
@@ -99,6 +113,23 @@ class PerformanceTests(unittest.TestCase):
             perf.measure(log, dict(case, end=401))
         with self.assertRaises(ValueError):
             perf.validate(dict(case, disc=2))
+
+    def test_same_endpoints_can_hide_changed_behavior(self):
+        case, log = fixture()
+        original = perf.measure(log, case)
+        self.assertEqual(original["events"],
+                         [[300, 0, 0, 8], [387, 7, 0, 8], [388, 7, 1, 7]])
+        for old, new in (("shots=1 timer=776", "shots=0 timer=776"),
+                         ("timer=774 ammo=8 pad=7", "timer=774 ammo=8 pad=0"),
+                         ("timer=800 ammo=7", "timer=800 ammo=8")):
+            with self.subTest(old=old):
+                changed = perf.measure(log.replace(old, new), case)
+                self.assertEqual(perf.failures(changed, original),
+                                 ["input, shot or ammo sequence changed"])
+        legacy = dict(original)
+        del legacy["events"]
+        self.assertFalse(perf.failures(original, legacy))
+        self.assertTrue(perf.failures(legacy, original))
 
     def test_baselines_and_gates(self):
         case, log = fixture()

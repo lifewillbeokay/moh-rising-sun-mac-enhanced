@@ -133,12 +133,24 @@ def measure(log, case):
         raise ValueError("Missing movement, aim or trigger at the game's PADStatus")
     for name in ("cpu", "wall", "guest", "wait", "drawable", "compile", "gpu"):
         times = sorted(r[name] for r in frames)
+        values[f"{name}_mean"] = sum(times) / len(times) / 1000
         for p in (50, 95, 99):
             values[f"{name}_p{p}"] = times[math.ceil(len(times) * p / 100) - 1] / 1000
     if any(b["timer"] < a["timer"] or b["shots"] < a["shots"] for a, b in zip(game, game[1:])):
         raise ValueError("Live statistics reset during replay")
+    # A delayed shot or a transient clip change can leave both endpoints
+    # unchanged. Keep a sparse trace keyed to logical updates, not wall time.
+    events = []
+    previous = None
+    for row in game:
+        state = (row["pad"], row["shots"] - game[0]["shots"], row["ammo"])
+        if state != previous:
+            events.append([row["update"], *state])
+            previous = state
     values.update(ammo_start=game[0]["ammo"], ammo_end=game[-1]["ammo"],
+                  events=events,
                   builds=sum(r["builds"] for r in frames),
+                  draws_mean=sum(r["draws"] for r in frames) / len(frames),
                   draws_max=max(r["draws"] for r in frames),
                   shots=game[-1]["shots"] - game[0]["shots"],
                   timer=game[-1]["timer"] - game[0]["timer"],
@@ -163,6 +175,8 @@ def failures(metrics, baseline=None):
         if (any(metrics[k] != baseline[k] for k in ("shots", "ammo_start", "ammo_end"))
                 or abs(metrics["timer"] - baseline["timer"]) > 1):
             errors.append("shots, ammo or level timer changed")
+        if "events" in baseline and metrics.get("events") != baseline["events"]:
+            errors.append("input, shot or ammo sequence changed")
     return errors
 
 
@@ -183,7 +197,7 @@ def window(log, case):
     return update + 60, update + 300
 
 
-def launch(case, directory, binary, state, discover=False):
+def launch(case, directory, binary, state, discover=False, *, on_start=None):
     env = {k: v for k, v in os.environ.items() if not k.startswith("RISING_SUN_")}
     env.update(STATICRECOMP_DISPATCH_SAMPLES="1", RISING_SUN_BENCH="1", RISING_SUN_PROFILE="1",
                RISING_SUN_SCALE=str(SETTINGS["scale"]), RISING_SUN_DECK_STATE=str(state),
@@ -200,8 +214,17 @@ def launch(case, directory, binary, state, discover=False):
     seconds = 22 if discover else 19 + math.ceil((case["end"] - case["start"]) / 27)
     log = directory / "boot.log"
     with log.open("w") as out:
-        subprocess.run([binary, "--smoke", str(seconds), *discs], env=env, stdout=out,
-                       stderr=subprocess.STDOUT, check=True, timeout=seconds + 60)
+        command = [binary, "--smoke", str(seconds), *discs]
+        with subprocess.Popen(command, env=env, stdout=out, stderr=subprocess.STDOUT) as process:
+            try:
+                if on_start:
+                    on_start(process, directory, case)
+                if process.wait(timeout=seconds + 60):
+                    raise subprocess.CalledProcessError(process.returncode, command)
+            except BaseException:
+                if process.poll() is None:
+                    process.kill()
+                raise
     return log.read_text(errors="replace")
 
 
@@ -235,6 +258,10 @@ def run(args, cases):
                     print("  Above the 25 ms CPU headroom target", flush=True)
                 if before:
                     print(f"  p95 CPU change {m['cpu_p95'] - before['cpu_p95']:+.2f} ms", flush=True)
+                    if "draws_mean" in before and "gpu_mean" in before:
+                        print(f"  mean draws {before['draws_mean']:.1f} → {m['draws_mean']:.1f}, "
+                              f"mean completed GPU time {before['gpu_mean']:.2f} → "
+                              f"{m['gpu_mean']:.2f} ms per interval", flush=True)
             except (OSError, ValueError, KeyError, subprocess.SubprocessError) as error:
                 result["errors"] = [str(error)]
             for error in result["errors"]:

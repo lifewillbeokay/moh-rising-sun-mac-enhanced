@@ -39,6 +39,7 @@ function(classic_idle)
     string(REPLACE "${needle}" [=[const bool lockstep_enabled = m_lockstep_verifier->IsEnabled();
   if (enhanced::dispatch::enabled && m_fallback_jit && m_module &&
       !lockstep_enabled && !dispatch_trace && !m_guest.host_call &&
+      !m_module_source.host_call_contains && !m_module_source.host_call_range_contains &&
       !m_direct_boundary_enabled && m_forced_fallback_ranges.empty() &&
       enhanced::dispatch::route(*m_module, m_chunk_lookup_table))
   {
@@ -50,7 +51,9 @@ function(classic_idle)
         message(FATAL_ERROR "RecompCore dispatch setup not found")
     endif()
     set(needle "m_module->dispatch(&m_guest, linked_dispatch_address);")
-    string(REPLACE "${needle}" [=[if (!((linked_dispatch_address == 0x800b0a70 ||
+    string(REPLACE "${needle}" [=[if (!(!lockstep_enabled && !m_has_rel_modules &&
+                !m_direct_boundary_enabled && enhanced::interrupts::handle(m_guest)) &&
+              !((linked_dispatch_address == 0x800b0a70 ||
                 linked_dispatch_address == 0x8012c4dc ||
                 linked_dispatch_address == 0x80174930 ||
                 linked_dispatch_address == 0x80175944) &&
@@ -61,7 +64,7 @@ function(classic_idle)
         message(FATAL_ERROR "GR8E69 dispatch boundary missing")
     endif()
     set(overlay "${CMAKE_BINARY_DIR}/classic_run.cpp")
-    file(CONFIGURE OUTPUT "${overlay}" CONTENT "#include \"Worker.hpp\"\n#include \"Dispatch.hpp\"\n#include \"Play.hpp\"\n@hooked@" @ONLY)
+    file(CONFIGURE OUTPUT "${overlay}" CONTENT "#include \"Worker.hpp\"\n#include \"Dispatch.hpp\"\n#include \"Interrupts.hpp\"\n#include \"Play.hpp\"\n@hooked@" @ONLY)
     set_source_files_properties("${src}" TARGET_DIRECTORY core PROPERTIES HEADER_FILE_ONLY TRUE)
     set_source_files_properties("${overlay}" TARGET_DIRECTORY core PROPERTIES
         INCLUDE_DIRECTORIES "${CMAKE_CURRENT_FUNCTION_LIST_DIR}/../runtime")
@@ -89,6 +92,19 @@ function(enhanced_arm64)
         endif()
         set(patched "${replacement}")
     endforeach()
+    # Leave global block linking off for StaticRecomp. At finalization only
+    # the exits between verified Enhanced ranges may use the native linker.
+    set(needle "blocks.FinalizeBlock(*b, jo.enableBlocklink, code_block, m_code_buffer);")
+    string(REPLACE "${needle}" [=[const bool local_links =
+          !jo.enableBlocklink && IsStaticRecompFallback() && !IsDebuggingEnabled() &&
+          !IsProfilingEnabled() && !SConfig::GetInstance().bJITNoBlockLinking &&
+          enhanced::dispatch::prepareLinks(*b);
+      blocks.FinalizeBlock(*b, jo.enableBlocklink || local_links, code_block, m_code_buffer);]=]
+        linked "${patched}")
+    if(linked STREQUAL patched)
+        message(FATAL_ERROR "ARM64 block finalization not found")
+    endif()
+    set(patched "${linked}")
     set(overlay "${CMAKE_BINARY_DIR}/enhanced_arm64.cpp")
     file(CONFIGURE OUTPUT "${overlay}" CONTENT "#include \"Dispatch.hpp\"\n@patched@" @ONLY)
     set_source_files_properties("${src}" TARGET_DIRECTORY core PROPERTIES HEADER_FILE_ONLY TRUE)
@@ -127,6 +143,35 @@ function(enhanced_source target relative digest header)
         INCLUDE_DIRECTORIES "${CMAKE_CURRENT_FUNCTION_LIST_DIR}/../runtime")
     target_sources(${target} PRIVATE "${output}")
 endfunction()
+
+function(enhanced_cache_lines)
+    enhanced_source(core Core/PowerPC/StaticRecomp/StaticRecompCore_SMC.cpp
+        77313e4f890f4e393c76227fbb00c032433d290bfbf1d8ba0c9728521437590b CodeRanges.hpp
+        [=[  u32 linked_address = address;
+  ResolveNativeAddress(address, &linked_address, nullptr);]=]
+        [=[  // The fallback JIT has already processed this invalidation. The
+  // static guard only needs to demote overlapping translated chunks.
+  if (!IsDebuggingEnabled() && m_active_rel_sections.empty() &&
+      enhanced::cache::dataLine(*m_module, address, length))
+    return;
+  u32 linked_address = address;
+  ResolveNativeAddress(address, &linked_address, nullptr);]=])
+endfunction()
+cmake_language(DEFER CALL enhanced_cache_lines)
+
+function(enhanced_gather)
+    enhanced_source(core Core/PowerPC/MMU.cpp
+        31f62c611efa0a76565e222b9dcd207db18af986aa083f1992dbe67c4c48c58e Gather.hpp
+        [=[  Memcheck(address, var, true, sizeof(T));]=]
+        [=[  static_assert(GPFifo::GATHER_PIPE_SIZE == 32);
+  if (enhanced::gather::append(enhanced::dispatch::active, address, static_cast<T>(var),
+                               m_ppc_state, StaticRecompLockstep::g_hw_write_sink ||
+                                                StaticRecompLockstep::g_lc_write_journal,
+                               [this](u32 a) { return IsOptimizableGatherPipeWrite(a); }))
+    return;
+  Memcheck(address, var, true, sizeof(T));]=])
+endfunction()
+cmake_language(DEFER CALL enhanced_gather)
 
 function(enhanced_saves)
     # Track the actual inserted volume. Selecting a menu item only schedules
@@ -294,8 +339,38 @@ cmake_language(DEFER CALL enhanced_menu_quad)
 # ARM64 asks about the destination of each block. Consult the same live
 # table as the static dispatcher on the verified Enhanced RAM path.
 function(enhanced_yield)
+    enhanced_source(core Core/PowerPC/JitArm64/JitAsm.cpp
+        b4171a9b72ef2c82da5d9626130ce05a12bafee94cc39bedd7739d0da2cf84fe Dispatch.hpp
+        "    ABI_CallFunction(&StaticRecompShouldYieldAt, DISPATCHER_PC);"
+        [=[    // The dispatcher can be generated before the static module is routed.
+    // Read the CPU-owned activation byte at execution time. W0 == 0 rejoins
+    // the original spill and branch, preserving PC and timing on every exit.
+    const bool fast_yield = enhanced::dispatch::enabled && !enable_debugging && !IsProfilingEnabled();
+    FixupBranch routed;
+    if (fast_yield)
+    {
+      LDRB(IndexType::Unsigned, ARM64Reg::W8, ARM64Reg::X8,
+           MOVPage2R(ARM64Reg::X8, &enhanced::dispatch::active));
+      const FixupBranch inactive = CBZ(ARM64Reg::W8);
+      MOVI2R(ARM64Reg::W8, enhanced::dispatch::FirstChunk);
+      SUB(ARM64Reg::W8, DISPATCHER_PC, ARM64Reg::W8);
+      LSR(ARM64Reg::W8, ARM64Reg::W8, 12);
+      CMP(ARM64Reg::W8, static_cast<u32>(enhanced::dispatch::NeedsYieldCheck.size()));
+      const FixupBranch outside = B(CC_HS);
+      MOVP2R(ARM64Reg::X9, enhanced::dispatch::NeedsYieldCheck.data());
+      LDRB(ARM64Reg::W0, ARM64Reg::X9, ARM64Reg::X8);
+      routed = CBZ(ARM64Reg::W0);
+      SetJumpTarget(outside);
+      SetJumpTarget(inactive);
+    }
+    ABI_CallFunction(&StaticRecompShouldYieldAt, DISPATCHER_PC);
+    if (fast_yield)
+      SetJumpTarget(routed);]=])
     enhanced_source(core Core/PowerPC/StaticRecomp/StaticRecompCore.cpp
         15fd513a3c03c4031b02f99a726211edbd5c2de52e2e166e80398ffc8a5e9234 Dispatch.hpp
+        "  g_static_recomp_core = this;"
+        [=[  enhanced::dispatch::active = false;
+  g_static_recomp_core = this;]=]
         "if (m_module_active && DispatchableAt(address))"
         [=[if (enhanced::dispatch::active && m_module_active && !m_has_rel_modules &&
       !m_module_source.host_call_contains && m_forced_fallback_ranges.empty() &&
@@ -314,6 +389,17 @@ function(enhanced_yield)
   if (m_module_active && DispatchableAt(address))]=])
 endfunction()
 cmake_language(DEFER CALL enhanced_yield)
+
+function(enhanced_xfb)
+    enhanced_source(videocommon VideoCommon/TextureCacheBase.cpp
+        fd24659fb68b5114d4d37284771af0c0193e73c17a3ebc2745daf3039142d832 Xfb.hpp
+        [=[      UninitializeXFBMemory(dst, dstStride, bytes_per_row, num_blocks_y);]=]
+        [=[      if (enhanced::dispatch::enabled)
+        enhanced::xfb::fill(dst, dstStride, bytes_per_row, num_blocks_y);
+      else
+        UninitializeXFBMemory(dst, dstStride, bytes_per_row, num_blocks_y);]=])
+endfunction()
+cmake_language(DEFER CALL enhanced_xfb)
 
 # Observe existing Metal waits and command completions without adding fences.
 function(enhanced_metal_timing)
@@ -343,3 +429,17 @@ function(enhanced_metal_timing)
         [=[{ enhanced::perf::Timer timer(enhanced::perf::local.waits); [m_wait_buffer waitUntilCompleted]; }]=])
 endfunction()
 cmake_language(DEFER CALL enhanced_metal_timing)
+
+# The dispatcher, register moves and module lookups run at each CPU backend
+# transition. Keep the normal release flags elsewhere, including guest code.
+function(release_dispatch)
+    set(ppc "${CMAKE_SOURCE_DIR}/vendor/dolphin/Source/Core/Core/PowerPC")
+    set_property(SOURCE
+        "${CMAKE_BINARY_DIR}/classic_run.cpp"
+        "${CMAKE_BINARY_DIR}/enhanced_StaticRecompCore.cpp"
+        "${CMAKE_BINARY_DIR}/enhanced_StaticRecompCore_SMC.cpp"
+        "${ppc}/StaticRecomp/StaticRecompCore_Sync.cpp"
+        "${ppc}/ConditionRegister.cpp"
+        TARGET_DIRECTORY core APPEND PROPERTY COMPILE_OPTIONS "$<$<CONFIG:Release>:-O3>")
+endfunction()
+cmake_language(DEFER CALL release_dispatch)
