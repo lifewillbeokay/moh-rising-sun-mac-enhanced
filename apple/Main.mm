@@ -22,6 +22,11 @@
 }
 @end
 
+static bool isEnhanced() {
+    return [[NSBundle mainBundle].bundleIdentifier hasSuffix:@".enhanced"];
+}
+static NSString *appName() { return isEnhanced() ? @"Rising Sun Enhanced" : @"Rising Sun Classic"; }
+
 namespace fs = std::filesystem;
 using Paths = std::vector<fs::path>;
 
@@ -45,10 +50,10 @@ void classic::wake_for_probe() {
 void classic::install_menu(const Paths &discs) {
     // Keep saves and pause in the original game. The Mac supplies the drive.
     NSMenu *bar = [NSMenu new];
-    NSMenu *app = [[NSMenu alloc] initWithTitle:@"Rising Sun Classic"];
+    NSMenu *app = [[NSMenu alloc] initWithTitle:appName()];
     [bar addItem:[NSMenuItem new]];
     [bar itemAtIndex:0].submenu = app;
-    NSMenuItem *quit = [app addItemWithTitle:@"Quit Rising Sun Classic"
+    NSMenuItem *quit = [app addItemWithTitle:[@"Quit " stringByAppendingString:appName()]
                                       action:@selector(shutdown)
                                keyEquivalent:@"q"];
     quit.target = NSApp;
@@ -70,7 +75,7 @@ void classic::install_menu(const Paths &discs) {
 
 static void alert(const char *message) {
     NSAlert *dialog = [[NSAlert alloc] init];
-    dialog.messageText = @"Rising Sun Classic";
+    dialog.messageText = appName();
     dialog.informativeText = [NSString stringWithUTF8String:message];
     [dialog runModal];
 }
@@ -108,7 +113,8 @@ static int launch(int argc, char **argv) {
     classic::Options options;
     options.temporary = temp.fileSystemRepresentation;
     options.resources = [NSBundle mainBundle].resourceURL.fileSystemRepresentation;
-    options.support = fs::path(support.fileSystemRepresentation) / "Rising Sun Classic";
+    options.enhanced = isEnhanced();
+    options.support = fs::path(support.fileSystemRepresentation) / appName().UTF8String;
     Paths discs;
     for (int i = 1; i < argc; ++i) {
         std::string_view arg(argv[i]);
@@ -139,7 +145,10 @@ static int launch(int argc, char **argv) {
     NSUserDefaults *settings = [NSUserDefaults standardUserDefaults];
     bool selecting = discs.empty();
     if (selecting && !([NSEvent modifierFlags] & NSEventModifierFlagOption)) {
-        for (NSString *item in [settings stringArrayForKey:@"DiscPaths"])
+        NSArray *saved = [settings stringArrayForKey:@"DiscPaths"];
+        if (!saved && options.enhanced)
+            saved = [settings persistentDomainForName:@"com.lifewillbeokay.risingsun.classic"][@"DiscPaths"];
+        for (NSString *item in saved)
             discs.emplace_back(item.fileSystemRepresentation);
     }
     for (;;) {
@@ -185,7 +194,7 @@ int main(int argc, char **argv) {
         try {
             return launch(argc, argv);
         } catch (const std::exception &error) {
-            std::fprintf(stderr, "Rising Sun Classic: %s\n", error.what());
+            std::fprintf(stderr, "%s: %s\n", appName().UTF8String, error.what());
             if (argc == 1)
                 alert(error.what());
             return 1;

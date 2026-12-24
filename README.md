@@ -1,27 +1,26 @@
-# Rising Sun Classic for Mac
+# Rising Sun Enhanced for Mac
 
-A bootable Apple silicon build of **Medal of Honor: Rising Sun** for GameCube.
-The first milestone is the original US game at 1× internal resolution, 4:3,
-with its original controls, missions and rules. The repository name leaves room
-for future work. Classic ships no gameplay patches.
+**Rising Sun Enhanced** is the Apple silicon port of **Medal of Honor: Rising
+Sun** for GameCube. The Mac frontend adds live Metal resolution scaling, a
+toggleable FPS counter, mouse look and remappable keyboard and gamepad
+controls. It keeps the original 4:3 picture and game timing. The performance
+target is a stable 30 FPS in gameplay.
 
 **Bring your own discs.** This repository contains build tools, the Mac frontend,
 tests and documentation. You generate a private ARM64 game module on your Mac.
 The app also reads your images at run time. Keep them in place.
 
-## What works
+## Quick start
 
-On an M1 MacBook Air, the packaged app played the startup movies, created a
-profile on a fresh virtual memory card and entered **Day of Infamy**. The crew
-moved in the opening scene and the pause menu showed **Get Topside**.
-The automated run used simulated GameCube pad input.
+- Run `./scripts/run.sh` or open `.build/Rising Sun Enhanced.app` after building.
+- Use **E** to confirm, **C** to go back, and **Return** for Start or pause.
+- Click the game to capture the mouse. **Esc** releases it. **⌘L** toggles capture.
+- **⌘,** opens Input Bindings. **⌘F** toggles FPS. **⌃⌘F** toggles full screen.
+- Change resolution in **Display → Render Resolution**. The app keeps the
+  selected scale until you change it. It never lowers the resolution in play.
 
-The [M1 benchmark](docs/Validation.md#measure-game-speed) reached real-time
-GameCube speed at about 30 FPS in the opening mission, including walking and
-turning the camera. The game still controls its own frame rate. Both discs
-passed validation. This is an early build and brief stutters are possible.
-Later missions, the in-game disc change, physical controllers and multiplayer
-remain untested.
+The [validation notes](docs/Validation.md) describe the tested part of *Day of
+Infamy*, how to measure speed, and what still needs hardware and campaign tests.
 
 ## Build and play
 
@@ -47,40 +46,81 @@ cd moh-rising-sun-mac-enhanced
 ```
 
 The build fetches pinned dependencies, checks the disc executables, generates
-and compiles the game module and signs `.build/Rising Sun Classic.app` locally.
+and compiles the game module and signs the app bundles locally.
 Set `JOBS=3` before the build command to reduce compiler memory use. Rerun
 the same command to rebuild incrementally.
 
 `run.sh` uses the paths from the last successful disc preparation. You can
-also run `open ".build/Rising Sun Classic.app"`. On first launch from Finder,
+also run `open ".build/Rising Sun Enhanced.app"`. On first launch from Finder,
 select your disc images together. The app remembers their paths. Hold Option
 at startup to choose again. If a disc moves, repeat the build command with
 the new paths to update the script too.
 
-## Playing
+## Display
 
-Focus the game window. The runtime maps keyboard input to GameCube port 1.
-Press **Return** for Start and **X** to confirm. The game displays GameCube
-button names throughout.
+Enhanced starts at **3×** (1,920 pixels wide). Select **1×**, **2×**, **3×**
+or **4×** in the Display menu. These settings multiply each dimension of the
+internal GameCube framebuffer. The visible image depends on the game’s
+viewport and the size of your Mac window. The highest setting renders
+16 times as many pixels as native. The menus, movies
+and textures still use the original assets.
 
-| GameCube input | Mac keys |
-| --- | --- |
-| Start / pause | Return |
-| A, B | X, Z |
-| X, Y, Z | C, S, D |
-| L, R | Q, W |
-| Control stick | Arrow keys |
-| C stick, up / down / left / right | I / K / J / L |
-| D-pad, up / down / left / right | T / G / F / H |
+The FPS counter appears in the top right, including in full screen. It measures
+the frame rate of the game. Loading screens and movies can run at other rates.
+The [benchmark](docs/Validation.md#benchmark-enhanced) checks the clock,
+rendered frames and logical updates independently. See the
+[M1 results and test limits](docs/Validation.md#enhanced-m1-results-in-day-of-infamy)
+for measurements from the opening mission.
 
-Create a profile using the original menus. The normal virtual memory card is
-under `~/Library/Application Support/Rising Sun Classic/GC/USA/Card A/`.
-Back up that folder before experimenting with saves. Wait for the save
-indicator to clear before quitting with Command-Q.
+## Controls
 
-With two images selected, use **Disc → Insert Disc 2** when the game requests
-it. Select Disc 1 again the same way. If the menu is missing, relaunch with
-both images selected.
+The keyboard, mouse and first connected macOS extended gamepad share GameCube
+port 1. The **Controls** menu shows the current controller. Connect it before
+launch or during play. Face buttons are listed by position, so the mapping
+works across button-label conventions. The game still shows GameCube prompts.
+
+| GameCube input | Keyboard and mouse | Controller |
+| --- | --- | --- |
+| Control stick | W A S D | Left stick |
+| C-stick | Captured mouse or I J K L | Right stick |
+| R / fire | Left click or T | Right trigger |
+| L / aim | Right click or Q | Left trigger |
+| A / confirm or use | E | South |
+| B / back or crouch | C | East |
+| X | R | West |
+| Y / jump | Space | North |
+| Z | Middle click or F | Right bumper |
+| D-pad | Arrow keys | D-pad |
+| Start | Return | Menu |
+
+The actions assume the default in-game preset. **Controls → Input Bindings**
+reassigns keys and controller buttons. Selecting an occupied input swaps the
+two assignments. **Restore Defaults** resets the input settings. The keyboard
+map uses physical US key positions. Use the Controls menu to adjust mouse
+sensitivity, invert vertical mouse movement, or change the stick dead zone.
+Mouse aim goes through the game's C-stick response curve and turn-speed limit.
+The capture click never fires. Leaving the game window releases the mouse and
+clears held inputs.
+
+## Discs, settings and saves
+
+The app can reuse disc locations saved by Classic. Hold Option at launch to
+choose new images. With two images selected, use **Disc → Insert Disc 2** when
+the game requests it. Select Disc 1 again the same way.
+
+Enhanced has its own settings and virtual memory card under
+`~/Library/Application Support/Rising Sun Enhanced/GC/USA/Card A/`.
+Create a profile in the original menus. Wait for the save indicator to clear
+before quitting with Command-Q. The Mac menu preferences are saved separately
+in the app's user defaults.
+
+### Classic proof of concept
+
+`./scripts/run.sh --classic` launches the 1× boot reference with its original
+keyboard layout and separate card. Classic uses X / Z to confirm / go back,
+Return for Start, arrows to move, I J K L to look, C S D for X Y Z, Q W for
+L R and T G F H for the D-pad. Its saves remain under
+`~/Library/Application Support/Rising Sun Classic/`.
 
 ## Development
 
@@ -98,7 +138,10 @@ to check the index before publishing. Review the actual diff as well.
 ## Credits and license
 
 The structure follows Chris Sotraidis's [BlueWake](https://github.com/chrissotraidis/bluewake)
-and [MeleePad](https://github.com/chrissotraidis/meleepad). The build uses
+and [MeleePad](https://github.com/chrissotraidis/meleepad). The Display and
+Controls menus draw on BlueWake's desktop controls and
+[SunPad](https://github.com/chrissotraidis/sunpad)'s live render scale and FPS
+toggle. The build uses
 [ModernGekko](https://github.com/chrissotraidis/ModernGekko),
 [RecompCore](https://github.com/chrissotraidis/RecompCore),
 [DolRecomp](https://github.com/chrissotraidis/DolRecomp) and work by the

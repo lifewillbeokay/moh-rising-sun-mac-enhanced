@@ -1,0 +1,81 @@
+"""Enhanced input and benchmark checks without game data."""
+
+from pathlib import Path
+import subprocess
+import tempfile
+import unittest
+
+from scripts.smoke import measure_speed, require_enhanced
+
+
+class EnhancedTests(unittest.TestCase):
+    def test_input(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            exe = Path(tmp) / "controls"
+            src = Path(__file__).with_name("enhanced.cpp")
+            subprocess.run(
+                ["c++", "-std=c++17", "-Wall", "-Wextra", "-Werror", src, "-o", exe], check=True
+            )
+            subprocess.run([exe], check=True)
+
+    def test_fixed_scale_counter_and_input(self):
+        log = """[enhanced] window=1 gamepad=1 snapshot=1
+[enhanced] t=15 width=640 counter=0 fps10=0 input=1
+[enhanced] t=90 width=1920 counter=1 fps10=300 input=255 pad=63
+[probe] t=90 pc=1234 mission=1 logical=860"""
+        good = dict(
+            fps=29.97, updates=29.98, rate_min=29.1, rate_max=30.8,
+            gaps50=0, gaps100=0, frames=900,
+        )
+        require_enhanced(log, good, 3)
+        for before, after in [
+            ("window=1", "window=0"), ("gamepad=1", "gamepad=0"), ("width=640", "width=1920"),
+            ("width=1920", "width=1280"), ("counter=1", "counter=0"), ("counter=0", "counter=1"),
+            ("input=255", "input=219"), ("pad=63", "pad=47"),
+            ("fps10=300", "fps10=0"), ("fps10=300", ""), ("mission=1", "mission=0"),
+        ]:
+            with self.subTest(before=before), self.assertRaises(ValueError):
+                require_enhanced(log.replace(before, after), good, 3)
+        for field in ("fps", "updates", "rate_min", "rate_max", "gaps50", "gaps100"):
+            with self.subTest(field=field), self.assertRaises(ValueError):
+                require_enhanced(log, {**good, field: 33 if field == "rate_max" else 27}, 3)
+
+    def test_one_hitch_or_temporary_resolution_drop_fails_at_full_speed(self):
+        log = [
+            "[enhanced] window=1 gamepad=1 snapshot=1",
+            "[enhanced] t=15 width=640 counter=0 fps10=0 input=1",
+        ]
+        for t in range(90, 121):
+            log.append(f"[enhanced] t={t} width=2560 counter=1 fps10=300 input=255 pad=63")
+            log.append(
+                f"[probe] t={t} active=1 mission=1 shell=0 hz=486000000 "
+                f"us={t * 1000000} ticks={t * 486000000} frames={30 * t} "
+                f"logical={30 * t} audio={t * 48000} underruns=0 "
+                f"gaps50={10 + (t > 100)} gaps100=5"
+            )
+        text = "\n".join(log)
+        # Cumulative gap counters already include the loading screens.
+        metrics = measure_speed(text)
+        self.assertEqual((metrics["gaps50"], metrics["gaps100"]), (1, 0))
+        require_enhanced(text, metrics, 4)
+        with self.assertRaisesRegex(ValueError, "fixed render scale"):
+            require_enhanced(text.replace("t=105 width=2560", "t=105 width=1920"), metrics, 4)
+        hitch = text.replace("gaps50=11 gaps100=5", "gaps50=11 gaps100=6")
+        with self.assertRaisesRegex(ValueError, "frame pacing"):
+            require_enhanced(hitch, measure_speed(hitch), 4)
+
+    def test_full_clock_cannot_hide_frame_loss(self):
+        rows = []
+        for t in range(61):
+            lag = min(t - 20, 32 - t) * 3 if 20 < t < 32 else 0
+            rows.append(
+                f"[probe] t={t} active=1 mission=1 shell=0 hz=486000000 "
+                f"us={t * 1000000} ticks={t * 486000000} frames={30 * t - lag} "
+                f"logical={30 * t} audio={t * 48000} underruns=0"
+            )
+        metrics = measure_speed("\n".join(rows))
+        self.assertEqual(metrics["speed"], 1)
+        self.assertEqual(metrics["fps"], 30)
+        self.assertLess(metrics["rate_min"], 28.5)
+        with self.assertRaisesRegex(ValueError, "30 FPS"):
+            require_enhanced("", metrics, 2)

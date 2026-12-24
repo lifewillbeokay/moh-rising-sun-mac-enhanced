@@ -1,11 +1,13 @@
-# Validating Classic
+# Validating Rising Sun Enhanced
 
 ## Reproduce a boot
 
 Run the source tests from the repository root with `python3 -m unittest discover -s tests -v`.
 The image readers, invalid inputs, code map, boot evidence and Git checks use
 synthetic fixtures. The worker test compiles the production idle check with
-a small C++ fixture and verifies when the CPU must keep running. The
+a small C++ fixture and verifies when the CPU must keep running. A second
+fixture exercises the production input mixer, remaps, stick dead zones,
+mouse decay, pressure thresholds and focus reset. The
 personal-image test skips unless you supply a path.
 
 ```sh
@@ -16,10 +18,10 @@ export RISING_SUN_REBUILT="/path/to/build/reconstruction/rebuilt.dol"
 python3 -m unittest discover -s tests -v
 
 ./scripts/build.sh "$RISING_SUN_DISC1" "$RISING_SUN_DISC2"
-app=".build/Rising Sun Classic.app"
+app=".build/Rising Sun Enhanced.app"
 codesign --verify --deep --strict "$app"
 "$app/Contents/MacOS/RisingSun" --verify "$RISING_SUN_DISC1" "$RISING_SUN_DISC2"
-python3 scripts/smoke.py --seconds 210 --press
+python3 scripts/smoke.py --benchmark --seconds 145
 ```
 
 Omit the `RISING_SUN_REBUILT` export for a disc-only test. The app's
@@ -28,9 +30,9 @@ preferences. Reversing the two command-line paths must fail.
 
 The smoke test opens a real window, plays the original audio and stores
 its own settings, virtual memory card, log and screenshots under a fresh
-`.build/boot-*/` directory. It never uses your regular card. The optional
-`--press` flag alternates Start and A on port 1. It can create a profile,
-choose the first mission and repeatedly pause or resume. **Use normal launch
+`.build/boot-*/` directory. It never uses your regular card. Enhanced is
+the default. A bare smoke run takes no automated input. The legacy `--press`
+flag selects Classic and alternates Start and A on port 1. **Use normal launch
 to play.** Increase the duration on a slower Mac.
 
 The checker requires a clean exit and all of the following evidence.
@@ -39,23 +41,139 @@ The checker requires a clean exit and all of the following evidence.
 - The frame count progressed with the module active, reaching at least 30.
 - A scene reached 100 or more draw calls, audio frames included nonzero
   samples and a local screenshot was written.
-- With `--press`, a fresh game save appeared in the disposable Card A folder.
+- With `--press`, `--baseline` or `--benchmark`, a fresh game save appeared in the disposable Card A folder.
 
 These checks cannot identify a mission or assess image and sound quality.
-Inspect the local `ScreenShots/GR8E69/` captures. Verify the profile menu,
-mission map and opening ship scene, then look for changes between frames.
-Keep the whole test directory private.
+Inspect the local `ScreenShots/GR8E69/` captures for the menus and ship
+scene. Keep the whole test directory private.
+
+## Benchmark Enhanced
+
+Run one test at a time with the Mac otherwise idle. Pick a scale from 1 to 4.
+Each run starts with a new card and shader cache. An explicit scale overrides
+the preference only for the test. Omitting `--scale` checks the built-in 3×
+default independently of any saved preferences.
+
+```sh
+python3 scripts/smoke.py --benchmark --seconds 130
+python3 scripts/smoke.py --benchmark --scale 1 --seconds 130
+python3 scripts/smoke.py --benchmark --scale 2 --seconds 130
+python3 scripts/smoke.py --benchmark --scale 4 --seconds 130
+```
+
+The benchmark takes screenshots in the front end and one last screenshot
+after the timing hook disconnects. The runtime can wait for the PNG encoder
+before shutting down the frame dumper. Taking these screenshots inside
+a measured play interval can add stalls. The final capture can add about
+1.5 seconds to the requested duration. A regular launch never takes these
+screenshots.
+
+The Enhanced test uses AppKit key events, relative mouse events handled by
+the local monitor's input function, and Apple's writable extended gamepad
+snapshot. The benchmark keeps its synthetic mouse events inside the app and
+leaves the system cursor alone. It alternates E and the south face button to
+create a profile, walks forward with W, strafes with the left stick and sweeps
+the camera in opposite directions with the mouse and right stick. It exercises
+both triggers. The player is unarmed here, so this checks trigger input only.
+
+Two observations must agree. The Mac pad override must see each input source.
+The CPU-side probe must also observe forward motion, strafing, both signs of
+camera movement and both trigger pressures in the game's own clamped
+`gPadStatus[0]` at `0x8040F398`. These checks run in disposable tests only.
+The snapshot exercises the gamepad path without requiring a paired device.
+Physical connection, hotplug, latency and controller-specific layouts still
+need hardware tests.
+
+The test changes resolution and turns off the counter through the Display menu
+during startup. It then restores the requested scale and FPS overlay. It checks
+the active framebuffer width on the graphics thread, the overlay flag and the
+frame rate used by the renderer for the display. Every sampled gameplay frame
+must use the requested scale. At least 85% of counter samples must be within
+28–32 FPS. Inspect the live window for the counter. The runtime's captured
+game frames omit the overlay.
+
+In addition to the [clock checks](#measure-game-speed), both the frame rate
+and the game's update rate must average 29.5–30.5 per second. Each rolling
+window must stay between 28.5 and 31.5. At most 1% of frame intervals may
+reach 50 ms and none may reach 100 ms. These are regression thresholds for
+the opening route. They do not change the resolution or clock at runtime.
+
+[RecompCore PR 77](https://github.com/chrissotraidis/RecompCore/pull/77) measures
+how long frames stay on a display even when the game is running at full
+speed. This Mac test measures the renderer's frame intervals. A compositor
+can still display those frames unevenly. Measuring the time each frame is
+visible on the panel would require separate display timing data.
+
+### Enhanced M1 results in Day of Infamy
+
+These runs used the same native game module on a 16 GB M1 MacBook Air.
+The 125-second tests entered the mission from a fresh card.
+Only continuous, unpaused play below deck counts toward the results. At
+each scale, the test switched to 1× in the front end and restored the
+selected scale before gameplay. The table counts intervals of at least
+50 ms and at least 100 ms separately. A 100 ms gap counts in both columns.
+
+The current build requests interactive scheduling for the drawing thread
+while the game window is visible. The benchmark started at 3× when run
+without `--scale`. The on-screen counter was visually checked during an
+earlier 2× run. A separate 55-second boot at the 3× default reached the
+main menu with no simulated input or connected controller. The final
+capture showed Single Player Campaign selected.
+
+| Scale | Active play | Clock | FPS | Updates/s | ≥50 ms | ≥100 ms | Audio DMA underruns | Result |
+| --- | ---: | ---: | ---: | ---: | ---: | ---: | ---: | --- |
+| 2× | 54.0 s | 100.00% | 29.96 | 29.98 | 0 | 0 | 0 | Pass |
+| 3× default | 55.0 s | 100.00% | 29.97 | 29.97 | 0 | 0 | 0 | Pass |
+| 4× | 55.0 s | 100.00% | 29.98 | 29.96 | 0 | 0 | 0 | Pass |
+
+During the 2× test, **⌘,** opened Input Bindings. Assigning North to
+GameCube X moved the previous West assignment to Y. Assigning Space to X
+similarly moved R to Y. Restore Defaults returned both pairs to their
+original assignments. The panel kept keyboard focus while the game remained
+visible behind it. Only the disposable benchmark sends input in this state.
+At 3× and 4× the game had focus throughout gameplay. Across all three runs,
+rolling frame and update rates ranged from 29.84 to 30.05 per second. The
+3× capture showed the passageway outside the bunks. The 3× default provides
+a 1,920-pixel render width while leaving room for more demanding scenes.
+The 4× option also passed this route. Neither result predicts performance
+in combat.
+
+#### Earlier focus-related stalls
+
+The previous build tied interactive scheduling to keyboard focus.
+
+| Scale | Active play | Clock | FPS | Updates/s | ≥50 ms | ≥100 ms | Audio DMA underruns | Result |
+| --- | ---: | ---: | ---: | ---: | ---: | ---: | ---: | --- |
+| 2× | 55.0 s | 99.99% | 29.97 | 29.97 | 1 | 1 | 3 | Fail |
+| 2× repeat | 55.0 s | 99.99% | 29.97 | 29.97 | 3 | 1 | 6 | Fail |
+| 3× | 55.0 s | 100.00% | 29.97 | 29.97 | 0 | 0 | 0 | Pass |
+| 4× | 55.0 s | 100.00% | 29.96 | 29.98 | 0 | 0 | 0 | Pass |
+
+Both 2× runs lost focus before gameplay. At update 464 of the first run,
+the frame callback recorded a 139 ms interval with about 37 ms of CPU time
+on that thread. The repeat had a 121 ms interval at update 293. In both
+runs the five-second rate checks passed and the pacing check failed.
+The 3× and 4× runs stayed in front. The 2× and 4× captures showed the
+passageway outside the bunks. System load and focus varied between
+runs, so these measurements cannot isolate the cause of the hitches or rank
+the scales by performance. A lower resolution alone did not prevent it.
+
+Earlier diagnostics also caught gaps over 100 ms at 4× while taking
+periodic screenshots. Keep the benchmark's final capture outside the
+measurement interval. Check combat on deck, later missions and physical
+controllers separately before extrapolating to a full playthrough.
 
 ## Measure game speed
 
-Run these commands separately on an otherwise idle Mac. Each run starts
-with a blank card and shader cache. The first one disables the additional
-worker idle check for a control sample. Both use the production CPU clock,
+Use Classic for the worker comparison. Run these commands separately on an
+otherwise idle Mac. Each run starts with a blank card and shader cache.
+The first one disables the additional worker idle check for a control sample.
+Both use the production CPU clock,
 renderer, module, disc checks and input path.
 
 ```sh
-python3 scripts/smoke.py --baseline --seconds 145
-python3 scripts/smoke.py --benchmark --seconds 145
+python3 scripts/smoke.py --classic --baseline --seconds 145
+python3 scripts/smoke.py --classic --benchmark --seconds 145
 ```
 
 A presses take the default menu choices. Once the mission is active, the
@@ -65,10 +183,12 @@ Inspect the private screenshots to confirm what the player saw. Timing
 differences can put the player in different positions, so the inputs alone
 do not establish identical camera paths.
 
-The probe wakes the AppKit event loop after each sample request and reads
-the frame counters, clock and the following US revision 0 fields together
-under the runtime's CPU thread guard. It reads whole big-endian words, including the
-original compiler's four-byte shell flag.
+The Enhanced benchmark samples the clock and frame counters on the CPU
+thread at the first video field in each wall-clock second. This keeps AppKit
+mouse tracking and menu waits out of the sample queue. The Classic probe
+wakes the AppKit event loop and uses the runtime's CPU thread guard. Both
+read the following US revision 0 fields as whole big-endian words, including
+the original compiler's four-byte shell flag.
 
 | Address | Signal |
 | --- | --- |
@@ -91,7 +211,7 @@ each rolling window of at least five seconds. The control prints the same
 measurements without requiring real time. Brief stutters can still occur
 within a passing window. The speed test does not certify every frame.
 
-### M1 results in Day of Infamy
+### Classic M1 results in Day of Infamy
 
 On an M1 MacBook Air, macOS `sample` showed heavy CPU activity in native
 dispatch and the alarm and scheduler paths. An initial 135-second diagnostic
@@ -116,7 +236,7 @@ showed movement from the bunk area into the passageway and changes in
 camera direction. The result covers the opening below deck. Combat on deck,
 later levels and multiplayer still need separate measurements.
 
-## First build results
+## Classic proof of concept
 
 | Check | Observation |
 | --- | --- |
@@ -153,9 +273,9 @@ later missions still need independent checks.
   static input. The runtime can fall back for changed code and revalidate it.
   The final failed-chunk count was zero. Leave the guards enabled. The cause
   of those transient differences has not been isolated.
-- **Keys do nothing.** Give the window focus, use Return for Start and X for
-  GameCube A. Check the Mac's input permissions if the system requests them.
-  Smoke-test input and physical keystrokes use different paths.
+- **Keys do nothing.** Give the window focus. Use Return for Start and E for
+  GameCube A in Enhanced. Classic uses X for A. Close Input Bindings and
+  return focus to the game. Check that the selected key is still assigned.
 - **Clean build.** With the app closed, move `.build` out of the checkout
   and rebuild. This also retires local test cards and captures. Ordinary saves
   live in Application Support and are independent of the build directory.

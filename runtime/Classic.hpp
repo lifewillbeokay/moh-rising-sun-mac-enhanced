@@ -11,6 +11,7 @@ struct Options {
     std::filesystem::path temporary;
     unsigned smoke_seconds = 0;
     bool verify_only = false;
+    bool enhanced = false;
 };
 
 void wake_for_probe();

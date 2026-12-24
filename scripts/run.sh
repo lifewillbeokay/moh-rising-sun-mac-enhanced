@@ -2,12 +2,16 @@
 # Reuse the paths verified during the local build.
 set -euo pipefail
 cd "$(dirname "$0")/.."
-exec python3 - <<'PY'
+exec python3 - "$@" <<'PY'
 import json
 import os
+import sys
 from pathlib import Path
 
-binary = Path(".build/Rising Sun Classic.app/Contents/MacOS/RisingSun").resolve()
+if sys.argv[1:] not in ([], ["--classic"]):
+    raise SystemExit("Usage: ./scripts/run.sh [--classic]")
+edition = "Classic" if sys.argv[1:] else "Enhanced"
+binary = Path(f".build/Rising Sun {edition}.app/Contents/MacOS/RisingSun").resolve()
 paths = Path(".build/discs.json")
 if not binary.is_file() or not paths.is_file():
     raise SystemExit("First run ./scripts/build.sh with your disc images.")

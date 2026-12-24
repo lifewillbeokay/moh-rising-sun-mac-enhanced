@@ -10,8 +10,7 @@ import subprocess
 import tempfile
 
 ROOT = Path(__file__).resolve().parents[1]
-APP = ROOT / ".build/Rising Sun Classic.app"
-BINARY = APP / "Contents/MacOS/RisingSun"
+DEFAULT_SCALE = 3
 
 
 def check(log, captures):
@@ -76,12 +75,15 @@ def measure_speed(log):
     first, last = rows[0], rows[-1]
     seconds = duration(rows)
     windows = []
+    window_rates = []
     for i, a in enumerate(rows):
         for b in rows[i + 1 :]:
             if b["us"] - a["us"] >= 5_000_000:
                 if b["logical"] <= a["logical"] or b["frames"] <= a["frames"]:
                     raise ValueError("Mission updates or rendering stalled")
                 windows.append(rate(a, b))
+                dt = (b["us"] - a["us"]) / 1_000_000
+                window_rates.extend((b[k] - a[k]) / dt for k in ("frames", "logical"))
                 break
     if last["audio"] <= first["audio"]:
         raise ValueError("No active gameplay audio")
@@ -90,9 +92,13 @@ def measure_speed(log):
         "speed": rate(first, last),
         "lowest": min(windows),
         "highest": max(windows),
+        "rate_min": min(window_rates),
+        "rate_max": max(window_rates),
         "fps": (last["frames"] - first["frames"]) / seconds,
         "updates": (last["logical"] - first["logical"]) / seconds,
         "underruns": last["underruns"] - first["underruns"],
+        "frames": last["frames"] - first["frames"],
+        **{k: last[k] - first[k] for k in ("gaps50", "gaps100") if k in first and k in last},
     }
 
 
@@ -105,9 +111,53 @@ def require_full_speed(metrics):
         raise ValueError("GameCube clock outside real-time tolerance")
 
 
+def require_enhanced(log, metrics, scale):
+    """Prove actual device, graphics and input state in addition to the clock."""
+    if not (
+        29.5 <= metrics["fps"] <= 30.5
+        and 29.5 <= metrics["updates"] <= 30.5
+        and 28.5 <= metrics["rate_min"]
+        and metrics["rate_max"] <= 31.5
+    ):
+        raise ValueError("Gameplay outside the 30 FPS guardrail")
+    if (
+        metrics.get("gaps100") != 0
+        or "gaps50" not in metrics
+        or not 0 <= metrics["gaps50"] <= 0.01 * metrics["frames"]
+    ):
+        raise ValueError("Enhanced frame pacing guardrail failed")
+    if "[enhanced] window=1 gamepad=1 snapshot=1" not in log:
+        raise ValueError("Missing Enhanced window or virtual Game Controller")
+    samples = {}
+    for line in log.splitlines():
+        if line.startswith("[enhanced] t="):
+            row = {k: int(v) for k, v in re.findall(r"(\w+)=(\d+)\b", line)}
+            if not {"t", "counter", "width", "fps10", "input"} <= row.keys():
+                raise ValueError("Incomplete Enhanced sample")
+            samples[row["t"]] = row
+    alternate = 2 if scale == 1 else 1
+    if not any(r["counter"] == 0 and r["width"] == alternate * 640 for r in samples.values()):
+        raise ValueError("No live render scale / FPS menu change")
+    times = re.findall(r"^\[probe\] t=(\d+) .*?mission=1 ", log, re.MULTILINE)
+    play = [samples.get(int(t)) for t in times]
+    if not play or any(not r or r["width"] != scale * 640 or r["counter"] != 1 for r in play):
+        raise ValueError("Expected fixed render scale and FPS counter during gameplay")
+    readings = [r["fps10"] for r in play]
+    if sum(280 <= n <= 320 for n in readings) < len(readings) * 0.85:
+        raise ValueError("FPS counter did not track gameplay")
+    if play[-1].get("pad") != 63:
+        raise ValueError(f"Missing in-game PADStatus evidence ({play[-1].get('pad')})")
+    if play[-1]["input"] != 255:
+        raise ValueError(f"Missing keyboard, mouse or gamepad input (mask {play[-1]['input']})")
+
+
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--seconds", type=int, default=180)
+    edition = parser.add_mutually_exclusive_group()
+    edition.add_argument("--enhanced", action="store_true", help="Test Enhanced (default)")
+    edition.add_argument("--classic", action="store_true", help="Test the Classic proof of concept")
+    parser.add_argument("--scale", type=int, choices=range(1, 5), help="Enhanced internal resolution")
     mode = parser.add_mutually_exclusive_group()
     mode.add_argument(
         "--benchmark", action="store_true", help="Enter Day of Infamy and test real-time speed"
@@ -119,6 +169,14 @@ def main():
     args = parser.parse_args()
     if args.seconds < 6:
         parser.error("Allow at least six seconds for a capture")
+    if not args.classic and not args.enhanced:
+        args.enhanced = not (args.press or args.baseline)
+    if args.scale and not args.enhanced:
+        parser.error("--scale requires --enhanced")
+    if args.enhanced and (args.press or args.baseline):
+        parser.error("Use --benchmark for Enhanced input and display validation")
+    name = "Enhanced" if args.enhanced else "Classic"
+    binary = ROOT / f".build/Rising Sun {name}.app/Contents/MacOS/RisingSun"
     paths = json.loads((ROOT / ".build/discs.json").read_text())
     session = Path(tempfile.mkdtemp(prefix="boot-", dir=ROOT / ".build"))
     print("Test directory", session, flush=True)
@@ -131,6 +189,9 @@ def main():
         "RISING_SUN_BASELINE",
     ):
         env.pop(variable, None)
+    env.pop("RISING_SUN_SCALE", None)
+    if args.scale:
+        env["RISING_SUN_SCALE"] = str(args.scale)
     if args.press or bench:
         env["RISING_SUN_PRESS"] = "1"
     if bench:
@@ -140,7 +201,7 @@ def main():
     log = session / "boot.log"
     with log.open("w") as stream:
         result = subprocess.run(
-            [BINARY, "--smoke", str(args.seconds), *paths],
+            [binary, "--smoke", str(args.seconds), *paths],
             env=env,
             stdout=stream,
             stderr=subprocess.STDOUT,
@@ -149,7 +210,7 @@ def main():
     text = log.read_text(errors="replace")
     if result.returncode:
         raise SystemExit(f"Game exited with {result.returncode}. Inspect {log}")
-    captures = list(session.rglob("classic-*.png"))
+    captures = list(session.rglob("enhanced-*.png" if args.enhanced and bench else "classic-*.png"))
     try:
         dispatches, frames = check(text, captures)
         if args.press or bench:
@@ -157,7 +218,7 @@ def main():
             print("The game saved a profile on the disposable card.")
         if bench:
             metrics = measure_speed(text)
-            print(("Baseline" if args.baseline else "Classic") + " gameplay")
+            print(("Baseline" if args.baseline else name) + " gameplay")
             print(
                 (
                     "{seconds:.1f} s, {speed:.2%} clock, five-second range {lowest:.2%} to "
@@ -166,7 +227,27 @@ def main():
                 ).format(**metrics)
             )
             if args.benchmark:
+                if args.enhanced:
+                    if not any(
+                        p.name == "enhanced-gameplay.png" and p.stat().st_size for p in captures
+                    ):
+                        raise ValueError("Missing final Enhanced gameplay capture")
+                    if not {"gaps50", "gaps100"} <= metrics.keys():
+                        raise ValueError("Missing frame pacing data")
+                    print(
+                        (
+                            "Rolling frame and update rates {rate_min:.2f}–{rate_max:.2f}/s, "
+                            "intervals ≥50 ms = {gaps50}, ≥100 ms = {gaps100} in {frames} frames."
+                        ).format(**metrics)
+                    )
                 require_full_speed(metrics)
+                if args.enhanced:
+                    scale = args.scale or DEFAULT_SCALE
+                    require_enhanced(text, metrics, scale)
+                    print(
+                        f"Verified {scale}× throughout gameplay, live display toggles, "
+                        "FPS counter, keyboard, mouse and virtual gamepad."
+                    )
     except ValueError as error:
         raise SystemExit(f"{error}. Inspect {log}") from error
     print(f"Observed {dispatches} native dispatches, {frames} frames and {len(captures)} captures.")
