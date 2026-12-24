@@ -17,8 +17,8 @@ inline float halfAngle(float angle, float factor) {
     return factor == 1 ? angle : std::atan(std::tan(angle) * factor);
 }
 
-// Read only known MEM1 fields in the supported US revision. Only facing()
-// writes data, at the two angles about to be integrated by the player.
+// Big-endian MEM1 fields in the supported US revision. Validate the whole
+// record before accessing its fields.
 struct Memory {
     unsigned char *ram;
     static bool contains(uint32_t address, unsigned size) {
@@ -38,6 +38,9 @@ struct Memory {
     void put(uint32_t address, float value) const {
         uint32_t v;
         std::memcpy(&v, &value, 4);
+        putWord(address, v);
+    }
+    void putWord(uint32_t address, uint32_t v) const {
         v = __builtin_bswap32(v);
         std::memcpy(ram + (address - 0x80000000u), &v, 4);
     }

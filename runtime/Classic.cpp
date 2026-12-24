@@ -2,7 +2,7 @@
 #include "Classic.hpp"
 #include "Dispatch.hpp"
 #include "Worker.hpp"
-#include "Play.hpp"
+#include "Navigation.hpp"
 #include "Performance.hpp"
 #include "Saves.hpp"
 #include "VideoCommon/PerformanceMetrics.h"
@@ -492,6 +492,10 @@ int run(const std::vector<fs::path> &discs, const Options &options) {
             if (auto restored = enhanced::saves::recover(options.support / "GC/USA" / name))
                 std::fprintf(stderr, "[enhanced] recovered %d card files\n", restored);
         enhanced::configure(desktop);
+        enhanced::navigation::counters = {};
+        enhanced::navigation::retreatEnabled = !std::getenv("RISING_SUN_ORIGINAL_RETREAT");
+        enhanced::navigation::recoveryEnabled = !std::getenv("RISING_SUN_ORIGINAL_RECOVERY");
+        enhanced::navigation::routesEnabled = !std::getenv("RISING_SUN_ORIGINAL_ROUTES");
         enhanced::play::session = &desktop;
     }
     moderngekko::RuntimeConfig config;
@@ -694,6 +698,11 @@ int run(const std::vector<fs::path> &discs, const Options &options) {
         frame.reset();
         Pad::GetConfig()->GetController(0)->ClearInputOverrideFunction();
         enhanced::shutdown();
+        if (desktop.profiling) {
+            const auto &ai = enhanced::navigation::counters;
+            std::fprintf(stderr, "[navigation] walks=%u retreats=%u retries=%u crossings=%u\n",
+                         ai.walks, ai.retreats, ai.retries, ai.crossings);
+        }
         enhanced::play::session = nullptr;
         enhanced::saves::enabled = false;
     }
