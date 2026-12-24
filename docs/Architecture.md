@@ -54,11 +54,44 @@ Their exceptional paths have not been exercised here.
 The game clock runs at its normal setting. At `0x8025A250`, the DVD ELF's
 `SelectThread` polls an empty run queue with interrupts enabled. The runtime's
 idle setting lets CoreTiming advance to the next event while the CPU waits.
-The address belongs to this hash-checked release. Recheck it before adding
-another region or revision.
+The game has another form of waiting. The background worker can remain
+runnable when its queue is empty. The original scheduler therefore rarely
+reaches its idle loop during gameplay.
 
-Metal compiles shaders on demand, synchronously. A new shader can stall the
-frame that first needs it. The renderer uses standard aspect and 1× scale.
+The [matching worker](https://github.com/lifewillbeokay/moh-rising-sun/blob/c19de51ca7673123585cc0ffeb1630dd6589e0c1/src/game/thread.cpp#L108-L132)
+calls [the EA timer wrapper](https://github.com/lifewillbeokay/moh-rising-sun/blob/c19de51ca7673123585cc0ffeb1630dd6589e0c1/src/ea/threads.cpp#L123-L151)
+even with no jobs. The wrapper creates a signal, starts an alarm, waits for
+the signal and cancels the alarm. At the 40.5 MHz time base, ten ticks
+represent about 0.25 microseconds before scheduler overhead. The retail
+ELF and matching reconstruction agree on this behavior.
+
+The [worker rule](../runtime/Worker.hpp) recognizes the return from the
+worker's ten-tick yield at `0x801A81CC`. It calls the same CoreTiming idle
+operation only when all of these conditions hold.
+
+- StaticRecomp has verified the destination code, and instruction lockstep
+  checking is off.
+- The PC, link register, object pointer, current thread and effective
+  priority identify the background worker at its lowest priority.
+- Interrupts are enabled. No exception is pending, the scheduler is enabled,
+  no other thread is ready and the current slice has time left.
+- The worker is initialized, is staying alive and has no active or queued job.
+
+The runtime consumes only the rest of the current timing slice. CoreTiming
+services the next event, then the game resumes at the original instruction.
+The worker still observes its exit flag, queues and timers. No game instruction,
+thread priority, timer value or memory location is patched. This changes how
+often an otherwise idle worker can poll between events. Timing-sensitive bugs
+should be compared with the [control run](Validation.md#measure-game-speed).
+
+[Classic.cmake](../apple/Classic.cmake) extends a build-local copy of the
+pinned runtime's dispatcher. The build rejects an unexpected source hash.
+Recheck the hook when updating RecompCore and re-derive all addresses and
+field offsets before supporting another release.
+
+Metal uses a general shader while three compiler threads prepare specialized
+pipelines. The renderer keeps drawing at standard aspect and 1× scale.
+Startup does not wait for compilation of the entire shader set.
 The app requests no code mods or game patches and disables overclocking.
 Automatic disc switching is off. Selecting a disc in the menu calls the
 runtime's DVD interface under its CPU thread guard.

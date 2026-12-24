@@ -16,10 +16,12 @@ profile on a fresh virtual memory card and entered **Day of Infamy**. The crew
 moved in the opening scene and the pause menu showed **Get Topside**.
 The automated run used simulated GameCube pad input.
 
-This is an early build. Speed varies and can drop below real time, including
-during the first mission. Audio may stutter. Both discs passed validation.
-The full campaign, the in-game disc change, physical controllers and multiplayer
-remain untested. See [validation](docs/Validation.md) for the exact scope.
+The [M1 benchmark](docs/Validation.md#measure-game-speed) reached real-time
+GameCube speed at about 30 FPS in the opening mission, including walking and
+turning the camera. The game still controls its own frame rate. Both discs
+passed validation. This is an early build and brief stutters are possible.
+Later missions, the in-game disc change, physical controllers and multiplayer
+remain untested.
 
 ## Build and play
 
