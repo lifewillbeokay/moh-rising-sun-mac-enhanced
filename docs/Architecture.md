@@ -65,6 +65,8 @@ the signal and cancels the alarm. At the 40.5 MHz time base, ten ticks
 represent about 0.25 microseconds before scheduler overhead. The retail
 ELF and matching reconstruction agree on this behavior.
 
+Chris Sotraidis's [RecompCore load-wait work](https://github.com/chrissotraidis/RecompCore/pull/71)
+illustrates why a yield needs to be checked in its game-specific context.
 The [worker rule](../runtime/Worker.hpp) recognizes the return from the
 worker's ten-tick yield at `0x801A81CC`. It calls the same CoreTiming idle
 operation only when all of these conditions hold.
@@ -90,11 +92,49 @@ Recheck the hook when updating RecompCore and re-derive all addresses and
 field offsets before supporting another release.
 
 Metal uses a general shader while three compiler threads prepare specialized
-pipelines. The renderer keeps drawing at standard aspect and 1× scale.
-Startup does not wait for compilation of the entire shader set.
+pipelines. Both editions keep the original aspect ratio.
+Classic begins immediately. Enhanced prepares the runtime’s known pipelines
+at launch and still builds new ones in the background. The approach follows
+Chris Sotraidis’s [BlueWake shader cache work](https://github.com/chrissotraidis/bluewake/pull/8)
+and [KartPad launch experiment](https://github.com/chrissotraidis/kartpad/pull/621).
+Enhanced uses the bundled Metal backend and the user’s local cache. The repo
+ships no game-derived shader data.
 The app requests no code mods or game patches and disables overclocking.
 Automatic disc switching is off. Selecting a disc in the menu calls the
 runtime's DVD interface under its CPU thread guard.
+
+The Mac runtime draws on the same thread that runs the translated game.
+Enhanced requests interactive scheduling for this thread while macOS reports
+the game window as visible. A settings panel can take keyboard focus while
+the game remains visible. When macOS reports the game window as occluded,
+the thread restores its previous scheduling class. Keyboard and controller
+input still require focus. This does not change the emulated CPU settings.
+
+## Enhanced frontend
+
+[Enhanced.mm](../apple/Enhanced.mm) owns the AppKit menus, event monitor and
+Game Controller connection notifications. Enhanced is the main bundle.
+[package.sh](../scripts/package.sh) also packages the Classic reference with
+a distinct bundle ID. Both use the same native module. Their preference
+domains and memory cards are separate. Enhanced checks Classic's remembered
+disc locations only when its own list is empty.
+
+The resolution menu changes the Metal render target through the runtime's
+EFB scale. At 1× the EFB is 640 × 528. A 4× target is 2560 × 2112 before
+viewport cropping. The FPS toggle uses the runtime's on-screen performance
+metrics. The selected resolution stays fixed. The 30 FPS requirement is
+checked by [the benchmark](Validation.md#benchmark-enhanced).
+
+[Enhanced.hpp](../runtime/Enhanced.hpp) combines the first extended gamepad,
+keyboard and relative mouse input into a single GameCube pad. The controller
+override reads a complete sample on the first channel of each pad poll and
+keeps it through both triggers. It supplies neutral values for unassigned
+channels to avoid firing Classic's keyboard shortcuts at the same time.
+Movement and look use independent radial stick dead zones. Mouse movement
+accumulates between pad polls and decays across a short interval so the game
+can see a flick between updates. The game still applies its own stick clamps,
+options and camera limits. Bindings in the Mac UI refer to GameCube controls,
+so an in-game preset change can change their meaning.
 
 ## Matching project
 
