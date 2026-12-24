@@ -39,16 +39,33 @@ enum Action {
     LookRight,
     Count
 };
-using Keys = std::array<int, Count>;
+using DesktopBindings = std::array<int, Count>;
 using GamepadMap = std::array<int, Buttons>;
 constexpr int Unbound = -1;
+constexpr int KeyCodes = 128;
 constexpr int MouseButtons = 5;
 constexpr int PadButtons = Buttons + 3; // Left bumper and both stick clicks.
-// Physical macOS key codes. E C R Space F Return Q T, arrows, WASD, IJKL.
-constexpr Keys DefaultKeys{14,  8,   15, 49, 3, 36, 12, 17, 126, 125,
-                           123, 124, 13, 1,  0, 2,  34, 40, 38,  37};
+// Keep physical macOS keys and mouse buttons distinct in the same map.
+constexpr int mouseCode(int button) { return KeyCodes + button; }
+constexpr bool isMouseCode(int code) {
+    return code >= KeyCodes && code < KeyCodes + MouseButtons;
+}
 constexpr GamepadMap DefaultPad{0, 1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11};
-constexpr GamepadMap DefaultMouse{-1, -1, -1, -1, 2, -1, 1, 0, -1, -1, -1, -1};
+// Before the shared tab, Z, aim and fire had both keyboard and mouse defaults.
+constexpr DesktopBindings LegacyKeys{14, 8, 15, 49, 3, 36, 12, 17, 126, 125,
+                                     123, 124, 13, 1, 0, 2, 34, 40, 38, 37};
+constexpr GamepadMap LegacyMouse{-1, -1, -1, -1, 2, -1, 1, 0, -1, -1, -1, -1};
+constexpr DesktopBindings migrateBindings(DesktopBindings keys, const GamepadMap &mouse) {
+    for (int i = 0; i < Buttons; ++i) {
+        // Keep a custom key over a stock mouse button. A custom mouse
+        // button wins if both inputs were changed for one action.
+        if (mouse[i] != Unbound &&
+            (keys[i] == Unbound || keys[i] == LegacyKeys[i] || mouse[i] != LegacyMouse[i]))
+            keys[i] = mouseCode(mouse[i]);
+    }
+    return keys;
+}
+constexpr auto DefaultBindings = migrateBindings(LegacyKeys, LegacyMouse);
 
 template <class T> int conflict(const T &map, size_t action, int value) {
     if (value == Unbound || map[action] == value)
@@ -139,11 +156,10 @@ struct PadRelease {
 // All input sources meet here. Read once per emulated pad poll so X and Y,
 // both analog pressures and the digital buttons come from a single sample.
 struct Input {
-    Keys keys = DefaultKeys;
+    DesktopBindings bindings = DefaultBindings;
     GamepadMap mapping = DefaultPad;
-    GamepadMap mouse = DefaultMouse;
     std::array<bool, MouseButtons> clicks{};
-    std::array<bool, 128> held{};
+    std::array<bool, KeyCodes> held{};
     Pad physical{};
     bool invert = false, native = false;
     double zoom = 0.5;
@@ -169,15 +185,19 @@ struct Input {
         physical = {};
     }
 
-    bool pressed(int action) const { return keys[action] != Unbound && held[keys[action]]; }
+    bool pressed(int action) const {
+        const int code = bindings[action];
+        if (isMouseCode(code))
+            return clicks[code - KeyCodes];
+        return code >= 0 && code < KeyCodes && held[code];
+    }
 
     Pad poll(double now, bool onFoot = false) {
         Pad out;
         auto key = [&](int i) { return double(pressed(i)); };
         for (int i = 0; i < Buttons; ++i) {
-            const bool clicked = mouse[i] != Unbound && clicks[mouse[i]];
             const double pad = mapping[i] == Unbound ? 0 : physical.buttons[mapping[i]];
-            out.buttons[i] = clicked || pressed(i) ? 1 : pad;
+            out.buttons[i] = pressed(i) ? 1 : pad;
         }
 
         // Integrate relative motion between polls. A short decay carries a

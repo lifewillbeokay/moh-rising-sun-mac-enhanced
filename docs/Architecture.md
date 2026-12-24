@@ -251,8 +251,13 @@ domains and memory cards are separate. Enhanced checks Classic's remembered
 disc locations only when its own list is empty.
 
 Settings follow the [BlueWake desktop menu](https://github.com/chrissotraidis/bluewake/blob/3ad2c9337626111aaf7c3dc064bef5567a0526b1/runtime/host/src/desktop_menu.cpp)
-interaction model. An AppKit view sits inside the Metal game window, with
-keyboard, mouse, controller, display and save tabs. [Options.hpp](../runtime/Options.hpp)
+interaction model. An AppKit view sits inside the Metal game window with
+Keyboard & Mouse, Controller, Display and Saves tabs. Keyboard & Mouse
+stores one binding per action. Codes 0–127 identify physical keys and
+128–132 identify the five mouse buttons. This lets a key and a mouse
+button trade actions in the same conflict dialog. The input mixer and
+on-screen hints use the same map. The controller has an independent map.
+[Options.hpp](../runtime/Options.hpp)
 keeps pending assignments separate from the live input map. Opening the
 overlay releases mouse capture, clears held inputs and pauses a running
 core. Focus loss can share that pause. Only the owner resumes it.
@@ -262,8 +267,11 @@ the first controller sample identifies held buttons and deflected sticks.
 Each becomes available again independently on release or return to its
 dead zone. Back is included so a held button cannot reopen Settings.
 The keyboard uses side-specific flags for Shift, Option and Control when
-available, including during binding capture. Existing key and controller preferences
-remain readable. Repeated unbound slots are valid, duplicate bindings are
+available, including during binding capture. The app reads legacy key
+and mouse arrays when the unified map is absent. A custom key wins over
+a stock mouse button. A custom mouse button wins when both bindings
+were customized. A sole assignment survives regardless of device.
+Repeated unbound slots are valid, duplicate bindings are
 rejected, and obsolete or invalid maps fall back to their defaults.
 
 The resolution menu changes the Metal render target through the runtime's

@@ -159,6 +159,27 @@ template <class T, class Valid> void decode(T &dest, NSArray *values, Valid vali
     dest = map;
 }
 
+DesktopBindings readBindings(NSDictionary *prefs) {
+    auto key = [](int v) { return keyOptions()[@(v)] != nil; };
+    if (prefs[@"bindings"]) {
+        auto result = DefaultBindings;
+        decode(result, prefs[@"bindings"], [&](int v) { return isMouseCode(v) || key(v); });
+        return result;
+    }
+    auto keys = LegacyKeys;
+    auto mouse = LegacyMouse;
+    decode(keys, prefs[@"keys"], key);
+    decode(mouse, prefs[@"mouse"], [](int v) { return v >= 0 && v < MouseButtons; });
+    return migrateBindings(keys, mouse);
+}
+
+NSString *inputName(int value) {
+    if (isMouseCode(value))
+        return @[ @"Left click", @"Right click", @"Middle click", @"Mouse 4", @"Mouse 5" ]
+            [value - KeyCodes];
+    return keyOptions()[@(value)] ?: @"Unbound";
+}
+
 NSMenuItem *item(NSMenu *menu, NSString *name, id target, SEL selector, NSString *shortcut = @"",
                  int tag = 0) {
     auto *entry = [menu addItemWithTitle:name action:selector keyEquivalent:shortcut];
@@ -287,8 +308,7 @@ Pad readPad(GCExtendedGamepad *p) {
         @"invert" : @(in.invert),
         @"sensitivity" : @(in.sensitivity),
         @"deadzone" : @(in.deadzone),
-        @"keys" : encode(in.keys),
-        @"mouse" : encode(in.mouse),
+        @"bindings" : encode(in.bindings),
         @"pad" : encode(in.mapping)
     }
                                             forKey:@"EnhancedSettings"];
@@ -347,7 +367,7 @@ Pad readPad(GCExtendedGamepad *p) {
         overlay = nil;
         releaseGate.arm();
     } else {
-        options.select(Keyboard);
+        options.select(KeyboardMouse);
         overlay = [[RisingOverlay alloc] initWithFrame:window.contentView.bounds];
         overlay.owner = self;
         overlay.autoresizingMask = NSViewWidthSizable | NSViewHeightSizable;
@@ -383,14 +403,7 @@ Pad readPad(GCExtendedGamepad *p) {
 - (NSString *)bindingName:(int)value {
     if (value == Unbound)
         return @"Unbound";
-    switch (options.page) {
-    case Keyboard:
-        return keyOptions()[@(value)];
-    case Controller:
-        return padNames()[value];
-    default:
-        return @[ @"Left click", @"Right click", @"Middle click", @"Mouse 4", @"Mouse 5" ][value];
-    }
+    return options.page == Controller ? padNames()[value] : inputName(value);
 }
 
 - (NSArray *)row:(int)row {
@@ -420,7 +433,7 @@ Pad readPad(GCExtendedGamepad *p) {
                                       : [NSString stringWithFormat:@"%d× MSAA", session->samples]
             ],
             @[ @"Ammo and compass", session->dynamicHUD ? @"Hide when idle" : @"Original" ],
-            @[ @"Keyboard hints", session->prompts ? @"On" : @"Off" ],
+            @[ @"Input hints", session->prompts ? @"On" : @"Off" ],
             @[ @"Performance   ·   F9", session->panel ? @"On" : @"Off" ],
             @[ @"Pause on focus loss", session->autoPause ? @"On" : @"Off" ],
             @[ @"GameCube CPU budget", session->boost ? @"Enhanced (150%)" : @"Original (100%)" ]
@@ -429,27 +442,27 @@ Pad readPad(GCExtendedGamepad *p) {
         return @[ @"Restore defaults", @"This tab only" ];
     if (row == Buttons && options.page == Controller)
         return @[ @"Stick dead zone", [NSString stringWithFormat:@"%.0f%%", in.deadzone * 100] ];
-    if (options.page == Mouse) {
-        if (row == Buttons)
+    if (options.page == KeyboardMouse) {
+        if (row == Options::Sensitivity)
             return @[
                 @"Mouse sensitivity", [NSString stringWithFormat:@"%.0f%%", in.sensitivity * 100]
             ];
-        if (row == Buttons + 2)
+        if (row == Options::Aiming)
             return @[ @"Mouse aiming", in.native ? @"Direct" : @"C-stick" ];
-        if (row == Buttons + 3)
+        if (row == Options::Zoom)
             return @[
                 @"Direct zoom sensitivity", [NSString stringWithFormat:@"%.0f%%", in.zoom * 100]
             ];
-        if (row == Buttons + 1)
+        if (row == Options::InvertY)
             return @[ @"Invert mouse Y", in.invert ? @"On" : @"Off" ];
     }
-    auto selection = options;
-    selection.row = row;
     NSArray *actions = @[
         @"A   ·   Use / confirm", @"B   ·   Crouch / back", @"X", @"Y   ·   Jump", @"Z", @"Start",
         @"L   ·   Aim", @"R   ·   Fire"
     ];
-    return @[ row < Up ? actions[row] : keyNames()[row], [self bindingName:selection.binding(in)] ];
+    NSString *action = row < Up ? actions[row] : keyNames()[row];
+    const int value = options.page == Controller ? in.mapping[row] : in.bindings[row];
+    return @[ action, [self bindingName:value] ];
 }
 
 - (void)drawOptions {
@@ -510,10 +523,15 @@ Pad readPad(GCExtendedGamepad *p) {
     };
     label(@"Settings", 22, 14, w - 132, 23, white, NSTextAlignmentLeft);
     button(@"Done", -1, NSMakeRect(w - 96, 13, 78, 31), false);
-    NSArray *tabs = @[ @"Keyboard", @"Mouse", @"Controller", @"Display", @"Saves" ];
-    const CGFloat width = (w - 36) / int(Pages);
-    for (int i = 0; i < Pages; ++i)
-        button(tabs[i], -2 - i, NSMakeRect(18 + width * i, 58, width - 3, 32), options.page == i);
+    NSArray *tabs = @[ w < 440 ? @"Keys & Mouse" : @"Keyboard & Mouse", @"Controller",
+                       @"Display", @"Saves" ];
+    const CGFloat tabSpace = w - 36;
+    CGFloat tabX = 18;
+    for (int i = 0; i < Pages; ++i) {
+        const CGFloat width = tabSpace * (i == KeyboardMouse ? 0.36 : i == Controller ? 0.25 : 0.195);
+        button(tabs[i], -2 - i, NSMakeRect(tabX, 58, width - 3, 32), options.page == i);
+        tabX += width;
+    }
 
     const auto mode = options.mode;
     if (mode != Browse) {
@@ -523,8 +541,8 @@ Pad readPad(GCExtendedGamepad *p) {
         NSString *heading = reset ? @"Restore this tab’s defaults?" : [self row:options.row][0];
         NSString *prompt;
         if (listen)
-            prompt = @[ @"Press a key", @"Click a mouse button",
-                        @"Press a controller button" ][options.page];
+            prompt = options.page == Controller ? @"Press a controller button"
+                                                : @"Press a key or click a mouse button";
         else if (overwrite)
             prompt = @"Replace the state saved in this slot?";
         else if (reset)
@@ -550,10 +568,10 @@ Pad readPad(GCExtendedGamepad *p) {
         return;
     }
     options.scroll(visible);
+    const bool combined = options.page == KeyboardMouse;
     NSString *hint = @[
-        @"GAMECUBE   /   KEY", @"GAMECUBE   /   BUTTON",
-        device.title ?: @"GAMECUBE   /   CONTROLLER", @"VIDEO   /   METAL",
-        @"LOCAL STATES   /   SAVE DURING PLAY"
+        @"GAMECUBE   /   INPUT", device.title ?: @"GAMECUBE   /   CONTROLLER",
+        @"VIDEO   /   METAL", @"LOCAL STATES   /   SAVE DURING PLAY"
     ][options.page];
     label(hint, 24, 106, w - 135, 12, muted, NSTextAlignmentLeft);
     label([NSString stringWithFormat:@"%d / %d", options.row + 1, options.rows()], w - 106, 106, 82,
@@ -565,9 +583,10 @@ Pad readPad(GCExtendedGamepad *p) {
         NSArray *pair = [self row:row];
         NSButton *b = button(@"", row, NSMakeRect(18, y, w - 36, 32), selected);
         b.accessibilityLabel = [pair componentsJoinedByString:@", "];
-        const CGFloat mid = w * 0.54;
-        label(pair[0], 31, y + 7, mid - 32, 14, white, NSTextAlignmentLeft);
-        label(pair[1], mid, y + 7, w - mid - 31, 14, selected ? gold : muted, NSTextAlignmentRight);
+        const CGFloat mid = w * (combined ? 0.60 : 0.54);
+        const CGFloat pt = combined && w < 440 ? 12 : 14;
+        label(pair[0], 31, y + 7, mid - 32, pt, white, NSTextAlignmentLeft);
+        label(pair[1], mid, y + 7, w - mid - 31, pt, selected ? gold : muted, NSTextAlignmentRight);
     }
     label(w > 465 ? @"↑ ↓  Select     ← →  Tabs     Return  Change     Delete  Clear"
                   : @"↑ ↓  Select    ← →  Tabs    Return  Change",
@@ -666,18 +685,18 @@ Pad readPad(GCExtendedGamepad *p) {
     } else if (options.row == options.rows() - 1) {
         options.mode = ConfirmReset;
         options.choice = 1;
-    } else if (options.page == Mouse && options.row >= Buttons + 2) {
+    } else if (options.page == KeyboardMouse && options.row >= Options::Aiming) {
         {
             std::lock_guard lock(session->mutex);
             auto &in = session->input;
-            if (options.row == Buttons + 2)
+            if (options.row == Options::Aiming)
                 in.native = !in.native;
             else
                 in.zoom = in.zoom >= 1 ? 0.25 : in.zoom + 0.25;
             in.releaseMouse();
         }
         [self save];
-    } else if (options.row == Buttons + 1) {
+    } else if (options.page == KeyboardMouse && options.row == Options::InvertY) {
         [self tune:invert];
     } else {
         NSMenu *menu = options.page == Controller ? deadzones : speeds;
@@ -730,7 +749,7 @@ Pad readPad(GCExtendedGamepad *p) {
         }
         options.cancel();
     } else if (options.mode == Listening) {
-        if (options.page == Keyboard && keyOptions()[@(code)])
+        if (options.page == KeyboardMouse && keyOptions()[@(code)])
             [self assign:code];
         return;
     } else if (code == 36 || code == 49) {
@@ -922,7 +941,7 @@ Pad readPad(GCExtendedGamepad *p) {
             return nil;
         }
         if (overlay) {
-            if (modifier && options.mode == Listening && options.page == Keyboard &&
+            if (modifier && options.mode == Listening && options.page == KeyboardMouse &&
                 modifierDown(code, event.modifierFlags))
                 [self assign:code];
             if (down &&
@@ -932,7 +951,8 @@ Pad readPad(GCExtendedGamepad *p) {
         }
         std::lock_guard lock(session->mutex);
         auto &in = session->input;
-        if (std::find(in.keys.begin(), in.keys.end(), code) == in.keys.end())
+        if (code >= KeyCodes ||
+            std::find(in.bindings.begin(), in.bindings.end(), code) == in.bindings.end())
             return event;
         if (modifier) {
             in.held[code] = modifierDown(code, event.modifierFlags);
@@ -941,15 +961,15 @@ Pad readPad(GCExtendedGamepad *p) {
         return nil;
     }
     if (overlay) {
-        if (options.mode == Listening && options.page == Mouse &&
+        if (options.mode == Listening && options.page == KeyboardMouse &&
             (kind == NSEventTypeLeftMouseDown || kind == NSEventTypeRightMouseDown ||
              kind == NSEventTypeOtherMouseDown) &&
-            event.buttonNumber < MouseButtons) {
+            event.buttonNumber >= 0 && event.buttonNumber < MouseButtons) {
             NSView *view = [overlay hitTest:[window.contentView convertPoint:event.locationInWindow
                                                                     fromView:nil]];
             if ([view isKindOfClass:NSButton.class] || !view)
                 return event;
-            [self assign:(int)event.buttonNumber];
+            [self assign:mouseCode((int)event.buttonNumber)];
             return nil;
         }
         return event;
@@ -970,7 +990,7 @@ Pad readPad(GCExtendedGamepad *p) {
     case NSEventTypeRightMouseUp:
     case NSEventTypeOtherMouseDown:
     case NSEventTypeOtherMouseUp:
-        if (event.buttonNumber >= MouseButtons)
+        if (event.buttonNumber < 0 || event.buttonNumber >= MouseButtons)
             return event;
         in.clicks[event.buttonNumber] = kind == NSEventTypeLeftMouseDown ||
                                         kind == NSEventTypeRightMouseDown ||
@@ -1014,9 +1034,14 @@ Pad readPad(GCExtendedGamepad *p) {
                                      eventNumber:1
                                       clickCount:1
                                         pressure:1];
-    if (kind == NSEventTypeMouseMoved) {
+    if (kind == NSEventTypeMouseMoved || kind == NSEventTypeRightMouseDown ||
+        kind == NSEventTypeRightMouseUp) {
         CGEventRef data = event.CGEvent;
-        CGEventSetIntegerValueField(data, kCGMouseEventDeltaX, 7);
+        if (kind == NSEventTypeMouseMoved)
+            CGEventSetIntegerValueField(data, kCGMouseEventDeltaX, 7);
+        else
+            // AppKit's synthetic right-click events also default to button 0.
+            CGEventSetIntegerValueField(data, kCGMouseEventButtonNumber, 1);
         event = [NSEvent eventWithCGEvent:data];
     }
     // A synthetic mouse-down sent to NSApplication can start a nested
@@ -1037,22 +1062,41 @@ Pad readPad(GCExtendedGamepad *p) {
             [[image representationUsingType:NSBitmapImageFileTypePNG
                                  properties:@{}] writeToFile:path atomically:YES];
         }
+        ok &= options.page == KeyboardMouse;
+        ok &= readBindings(@{@"keys" : encode(LegacyKeys), @"mouse" : encode(LegacyMouse)}) ==
+              DefaultBindings;
         [self key:36 down:true];
-        [self key:DefaultKeys[B] down:true];
+        [self key:DefaultBindings[B] down:true];
         ok &= options.mode == Conflict && options.occupied == B;
         [self key:53 down:true];
-        Pad state;
-        state.buttons[Right] = 1;
-        [self pad:state back:false];
-        ok &= options.page == Mouse && session->input.physical.buttons[Right] == 0;
         [self key:36 down:true];
         [self mouse:NSEventTypeLeftMouseDown];
         ok &= options.mode == Conflict && options.occupied == RightTrigger;
         [self key:53 down:true];
+
+        // The same Fire row must accept either device, including after a clear.
+        for (int i = 0; i < RightTrigger; ++i)
+            [self key:125 down:true];
+        NSButton *fire = (NSButton *)[overlay viewWithTag:RightTrigger];
+        ok &= [fire isKindOfClass:NSButton.class];
+        [fire performClick:nil];
+        [self key:17 down:true]; // T
+        ok &= options.mode == Browse && options.binding(session->input) == 17;
+        ok &= readBindings(@{@"bindings" : encode(session->input.bindings)}) ==
+              session->input.bindings;
+        [self key:51 down:true];
+        ok &= options.binding(session->input) == Unbound;
+        [self key:36 down:true];
+        [self mouse:NSEventTypeLeftMouseDown];
+        ok &= options.mode == Browse && session->input.bindings == DefaultBindings;
+
+        Pad state;
+        state.buttons[Right] = 1;
+        [self pad:state back:false];
+        ok &= options.page == Controller && session->input.physical.buttons[Right] == 0;
         [self pad:state back:true];
         [self pad:Pad {} back:false];
-        ok &= !overlay && !captured && session->input.keys == DefaultKeys &&
-              session->input.mouse == DefaultMouse;
+        ok &= !overlay && !captured && session->input.bindings == DefaultBindings;
     }
     std::fprintf(stderr, "[enhanced] overlay=%d\n", ok);
 }
@@ -1121,7 +1165,7 @@ Pad readPad(GCExtendedGamepad *p) {
     return label;
 }
 - (NSString *)prompt {
-    auto key = [&](int action) { return keyOptions()[@(session->input.keys[action])] ?: @"—"; };
+    auto key = [&](int action) { return inputName(session->input.bindings[action]); };
     if (session->single)
         return [NSString
             stringWithFormat:@"  %@  Use     %@  Crouch     %@  Jump     %@  Aim     %@  Fire  ",
@@ -1207,7 +1251,7 @@ Pad readPad(GCExtendedGamepad *p) {
         std::fprintf(stderr, "[options] panel=%d prompts=%d\n",
                      !stats.hidden && stats.stringValue.length > 0,
                      !hintBar.hidden && [hintBar.stringValue containsString:@"E  Use"]);
-        [self key:DefaultKeys[LeftTrigger] down:true];
+        [self mouse:NSEventTypeRightMouseDown];
         ++testStep;
         break;
     case 2:
@@ -1219,7 +1263,7 @@ Pad readPad(GCExtendedGamepad *p) {
     case 3:
         if (t < 17)
             return;
-        [self key:DefaultKeys[LeftTrigger] down:false];
+        [self mouse:NSEventTypeRightMouseUp];
         [self key:96 down:true];
         savedTick = n;
         ++testStep;
@@ -1302,13 +1346,13 @@ Pad readPad(GCExtendedGamepad *p) {
     case 14:
         if (t < 35.5)
             return;
-        [self key:DefaultKeys[Start] down:true];
+        [self key:DefaultBindings[Start] down:true];
         ++testStep;
         break;
     case 15:
         if (t < 36)
             return;
-        [self key:DefaultKeys[Start] down:false];
+        [self key:DefaultBindings[Start] down:false];
         ++testStep;
         break;
     }
@@ -1517,8 +1561,7 @@ void configure(Session &session) {
         in.sensitivity = std::clamp([prefs[@"sensitivity"] doubleValue], 0.5, 2.0);
     if (prefs[@"deadzone"])
         in.deadzone = std::clamp([prefs[@"deadzone"] doubleValue], 0.05, 0.25);
-    decode(in.keys, prefs[@"keys"], [](int v) { return keyOptions()[@(v)] != nil; });
-    decode(in.mouse, prefs[@"mouse"], [](int v) { return v >= 0 && v < MouseButtons; });
+    in.bindings = readBindings(prefs);
     decode(in.mapping, prefs[@"pad"], [](int v) { return v >= 0 && v < PadButtons; });
 }
 void install(Session &session) {
