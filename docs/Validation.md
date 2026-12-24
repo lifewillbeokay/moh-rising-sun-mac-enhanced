@@ -75,10 +75,12 @@ screenshots.
 
 Before the first confirmation the test opens settings with F1, checks the
 view belongs to the game window, and saves a local view capture in
-`settings.png`. It checks keyboard and mouse conflicts, cancellation,
-controller navigation, neutral pad state and closing with Back. Inspect
-the capture for clipped labels. This view capture alone cannot show a
-compositor issue over Metal. On a Mac, check F1 in full screen too.
+`settings.png`. It checks legacy defaults, key and mouse conflicts,
+cancellation, rebinding Fire to T, a preferences round trip, clearing
+the same row and restoring left click. It also checks controller navigation,
+neutral pad state and closing with Back. Inspect the capture for clipped
+labels. This view capture alone cannot show a compositor issue over Metal.
+On a Mac, check F1 in full screen too.
 
 The Enhanced test uses AppKit key events, relative mouse events handled by
 the local monitor's input function, and Apple's writable extended gamepad
@@ -148,7 +150,7 @@ Physical controller disconnect and focus transitions still need a manual
 check on each controller model.
 
 The feature run exercises the controller callback before the timer can
-poll, F9, the mapped key guide, captured mouse motion, Q to aim, F5, F8
+poll, F9, the mapped input guide, captured mouse motion, right click to aim, F5, F8
 and slot 1 through Settings. The test checks logical time before and after
 both loads, a stable update while Settings owns the pause and resumption
 afterward. Both new files must identify Disc 1. In a separate disposable

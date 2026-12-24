@@ -80,7 +80,7 @@ Open **F1 → Display** to cycle these settings.
 | World field of view | Adjust the width and height of the view from 90% to 130% in 5% steps. 100% uses the original lens. The weapon has its own lens. |
 | Anti-aliasing | Off, 2× or 4× Metal MSAA. Switching can briefly stall the game as Metal builds pipelines. Higher settings cost GPU time and memory. |
 | Ammo and compass | Hide after four seconds of inactivity. Button presses, changes in ammunition, low ammo or damage bring them back. |
-| Keyboard hints | Briefly show your current key bindings in menus and on foot. Using the controller hides them. |
+| Input hints | Briefly show your current key or mouse bindings in menus and on foot. Using the controller hides them. |
 | Performance | Show FPS, game speed, internal width, active samples, frame interval, CPU time on the game thread and the count of gameplay intervals of at least 50 ms. Pauses and state loads can add to that count. |
 | Pause on focus loss | Pause while another app has focus. Settings always pause play. |
 | GameCube CPU budget | Enhanced (150%) lets the game do more CPU work per frame in single player. Choose Original (100%) to compare timing or troubleshoot a mission. |
@@ -99,19 +99,19 @@ The keyboard, mouse and first connected macOS extended gamepad share GameCube
 port 1. The **Controls** menu shows the current controller. Connect it before
 launch or during play. Face buttons are listed by position, so the mapping
 works across button-label conventions. The game still draws its original
-GameCube prompts. The Mac adds a temporary key guide for the default preset.
+GameCube prompts. The Mac adds a temporary input guide for the default preset.
 
 | GameCube input | Keyboard and mouse | Controller |
 | --- | --- | --- |
 | Control stick | W A S D | Left stick |
 | C-stick | Captured mouse or I J K L | Right stick |
-| R / fire | Left click or T | Right trigger |
-| L / aim | Right click or Q | Left trigger |
+| R / fire | Left click | Right trigger |
+| L / aim | Right click | Left trigger |
 | A / confirm or use | E | South |
 | B / back or crouch | C | East |
 | X | R | West |
 | Y / jump | Space | North |
-| Z | Middle click or F | Right bumper |
+| Z | Middle click | Right bumper |
 | D-pad | Arrow keys | D-pad |
 | Start | Return | Menu |
 
@@ -129,18 +129,27 @@ Closing settings resumes a game paused by the overlay. Click to recapture.
 | Cancel or back out | Esc | East outside controller capture |
 | Close settings | F1 or ⌘, | Back / Options |
 
-Click a row or select it and press Return, then press the desired key,
-mouse button or controller button. The keyboard uses physical US key
-positions. The mouse tab accepts five buttons. While assigning a controller
-button, East is a valid binding. Press Esc to cancel or Back to close.
+**Keyboard & Mouse** has one binding per action. Click a row or select it
+and press Return, then press a key or click one of five mouse buttons.
+For example, binding Fire to T releases left click for another action.
+Keys use physical US positions. Mouse motion still controls the camera.
+
+When importing older settings, a custom key takes priority over a default
+mouse button. If both bindings were customized, the mouse button wins.
+The previous T, Q and F alternatives are available to assign.
+
+While assigning a controller button, East is a valid binding.
+Press Esc to cancel or Back to close.
 For an occupied input, **Swap** trades bindings and **Replace** clears
 the previous owner. An empty row can **Move** the input from another row.
-**Restore defaults** applies only to the current input tab. Changes save
-automatically. The Mouse and Controller tabs also adjust sensitivity,
-vertical mouse inversion and stick dead zone.
+**Restore defaults** on Keyboard & Mouse resets both sets of bindings and
+mouse settings together. Controller bindings and stick dead zone have
+their own reset on **Controller**. Changes save automatically.
 
-Choose **F1 → Mouse → Mouse aiming → Direct** for displacement-based mouse
-look on foot. Set **Direct zoom sensitivity** to 25%, 50%, 75% or 100%.
+Scroll below the bindings on **F1 → Keyboard & Mouse** for sensitivity,
+Y inversion and aiming options. Choose **Mouse aiming → Direct** for
+displacement-based mouse look on foot. Set **Direct zoom sensitivity** to
+25%, 50%, 75% or 100%.
 The default is 50%. Direct look uses the existing sensitivity and Y inversion.
 Mounted weapons, scripted sequences and split screen use the C-stick path.
 C-stick remains the default for existing players and new installations.

@@ -4,26 +4,29 @@
 #include "Enhanced.hpp"
 
 namespace enhanced {
-enum Page { Keyboard, Mouse, Controller, Display, Saves, Pages };
+enum Page { KeyboardMouse, Controller, Display, Saves, Pages };
 enum Mode { Browse, Listening, Conflict, ConfirmReset, ConfirmSave };
 
 // UI state runs entirely on the AppKit thread. The game sees a new map
 // only after a complete assignment under Session::mutex.
 struct Options {
-    Page page = Keyboard;
+    enum { Sensitivity = Count, InvertY, Aiming, Zoom, Restore };
+    Page page = KeyboardMouse;
     Mode mode = Browse;
     int row = 0, first = 0, choice = 0;
     int pending = Unbound, occupied = Unbound;
 
     int bindings() const {
-        return page == Keyboard ? int(Count) : page >= Display ? 0 : int(Buttons);
+        return page == KeyboardMouse ? int(Count) : page == Controller ? int(Buttons) : 0;
     }
     int rows() const {
+        if (page == KeyboardMouse)
+            return Restore + 1;
         if (page == Display)
             return 11;
         if (page == Saves)
             return 12;
-        return bindings() + (page == Mouse ? 4 : page == Controller ? 1 : 0) + 1;
+        return Buttons + 2; // Stick dead zone and restore
     }
     void select(Page next) {
         *this = Options{};
@@ -47,7 +50,7 @@ struct Options {
     int binding(const Input &in) const {
         if (row >= bindings())
             return Unbound;
-        return page == Keyboard ? in.keys[row] : page == Mouse ? in.mouse[row] : in.mapping[row];
+        return page == Controller ? in.mapping[row] : in.bindings[row];
     }
     bool assign(Input &in, int value) {
         if (row >= bindings())
@@ -65,17 +68,12 @@ struct Options {
             cancel();
             return true;
         };
-        return page == Keyboard ? assignTo(in.keys)
-               : page == Mouse  ? assignTo(in.mouse)
-                                : assignTo(in.mapping);
+        return page == Controller ? assignTo(in.mapping) : assignTo(in.bindings);
     }
     void restore(Input &in) {
         switch (page) {
-        case Keyboard:
-            in.keys = DefaultKeys;
-            break;
-        case Mouse:
-            in.mouse = DefaultMouse;
+        case KeyboardMouse:
+            in.bindings = DefaultBindings;
             in.sensitivity = Input{}.sensitivity;
             in.invert = in.native = false;
             in.zoom = Input{}.zoom;

@@ -117,31 +117,31 @@ void testOptions() {
     Options menu;
     Input in;
     menu.mode = Listening;
-    assert(!menu.assign(in, DefaultKeys[B]));
-    assert(menu.mode == Conflict && menu.occupied == B && in.keys == DefaultKeys);
+    assert(!menu.assign(in, DefaultBindings[B]));
+    assert(menu.mode == Conflict && menu.occupied == B && in.bindings == DefaultBindings);
     menu.cancel();
-    assert(in.keys == DefaultKeys);
-    assert(!menu.assign(in, DefaultKeys[B]));
+    assert(in.bindings == DefaultBindings);
+    assert(!menu.assign(in, DefaultBindings[B]));
     menu.move(1);
     assert(menu.assign(in, menu.pending));
-    assert(in.keys[A] == DefaultKeys[B] && in.keys[B] == Unbound);
-    assert(menu.assign(in, Unbound) && in.keys[B] == Unbound);
+    assert(in.bindings[A] == DefaultBindings[B] && in.bindings[B] == Unbound);
+    assert(menu.assign(in, Unbound) && in.bindings[B] == Unbound);
     menu.row = Forward;
     assert(menu.assign(in, Unbound));
     assert(!in.poll(1).y && !in.pressed(A));
     menu.move(-1);
     menu.scroll(5);
     assert(menu.first == menu.row - 4);
-    menu.select(Mouse);
-    assert(menu.assign(in, 4));
+    menu.row = A;
+    assert(menu.assign(in, mouseCode(4)));
     in.clicks[4] = true;
     assert(in.poll(2).buttons[A]);
     menu.row = B;
-    assert(!menu.assign(in, 4));
+    assert(!menu.assign(in, mouseCode(4)));
     assert(menu.assign(in, menu.pending));
-    assert(in.mouse[A] == Unbound && in.mouse[B] == 4);
+    assert(in.bindings[A] == Unbound && in.bindings[B] == mouseCode(4));
     menu.restore(in);
-    assert(in.mouse == DefaultMouse && in.keys[Forward] == Unbound);
+    assert(in.bindings == DefaultBindings);
     menu.select(Controller);
     assert(menu.assign(in, PadButtons - 1));
     in.physical.buttons[PadButtons - 1] = 1;
@@ -151,6 +151,87 @@ void testOptions() {
     assert(menu.rows() == 11 && !menu.assign(in, 2));
     menu.move(-1);
     assert(menu.row == menu.rows() - 1);
+}
+
+void testCombinedBindings() {
+    Options menu;
+    Input in;
+    assert(Pages == 4 && menu.page == KeyboardMouse && menu.rows() == Count + 5);
+    assert(in.bindings[Z] == mouseCode(2) && in.bindings[LeftTrigger] == mouseCode(1));
+    assert(in.bindings[RightTrigger] == mouseCode(0));
+    // No second binding remains active for Z, aim or fire.
+    in.held[3] = in.held[12] = in.held[17] = true;
+    auto pad = in.poll(1);
+    assert(!pad.buttons[Z] && !pad.buttons[LeftTrigger] && !pad.buttons[RightTrigger]);
+    in.reset();
+    menu.row = RightTrigger;
+    assert(menu.assign(in, 17));
+    in.clicks[0] = true;
+    assert(!in.poll(2).buttons[RightTrigger]);
+    in.held[17] = true;
+    assert(in.poll(3).buttons[RightTrigger]);
+    assert(menu.assign(in, mouseCode(0)));
+    in.clicks[0] = false;
+    assert(!in.poll(4).buttons[RightTrigger]);
+
+    // Swap a key and a mouse button without aliasing key code 0 (A).
+    menu.row = StrafeLeft;
+    assert(menu.binding(in) == 0);
+    assert(!menu.assign(in, mouseCode(0)) && menu.occupied == RightTrigger);
+    menu.cancel();
+    assert(in.bindings == DefaultBindings);
+    assert(!menu.assign(in, mouseCode(0)));
+    assert(menu.assign(in, menu.pending));
+    assert(in.bindings[RightTrigger] == 0 && menu.binding(in) == mouseCode(0));
+    in.held[0] = true;
+    assert(in.poll(5).buttons[RightTrigger] && !in.poll(5).x);
+    in.held[0] = false;
+    in.clicks[0] = true;
+    assert(!in.poll(6).buttons[RightTrigger] && in.poll(6).x < 0);
+    assert(menu.assign(in, Unbound) && !in.poll(7).x);
+    assert(!menu.assign(in, 0) && menu.occupied == RightTrigger);
+    assert(menu.assign(in, menu.pending));
+    assert(in.bindings[RightTrigger] == Unbound && menu.binding(in) == 0);
+
+    // All actions can accept either device. Settings rows are never bindings.
+    for (int i = 0; i < Count; ++i) {
+        menu.row = i;
+        assert(menu.assign(in, mouseCode(4)) && menu.binding(in) == mouseCode(4));
+        assert(menu.assign(in, 17) && menu.binding(in) == 17);
+        assert(menu.assign(in, Unbound) && menu.binding(in) == Unbound);
+    }
+    for (int i = Count; i < menu.rows(); ++i) {
+        menu.row = i;
+        assert(menu.binding(in) == Unbound && !menu.assign(in, 0));
+    }
+    menu.scroll(6);
+    assert(menu.row == Options::Restore && menu.first == menu.rows() - 6);
+    in.mapping[A] = Unbound;
+    in.deadzone = 0.3;
+    in.invert = true;
+    in.sensitivity = 2.0;
+    menu.restore(in);
+    assert(in.bindings == DefaultBindings && !in.invert && in.sensitivity == Input{}.sensitivity);
+    assert(in.mapping[A] == Unbound && in.deadzone == 0.3);
+}
+
+void testLegacyBindings() {
+    auto keys = LegacyKeys;
+    auto mouse = LegacyMouse;
+    auto old = migrateBindings(keys, mouse);
+    assert(old == DefaultBindings);
+    keys[RightTrigger] = 5;  // custom G beats stock left click
+    mouse[LeftTrigger] = Unbound;
+    mouse[A] = 3;
+    keys[B] = Unbound;
+    old = migrateBindings(keys, mouse);
+    assert(old[RightTrigger] == 5 && old[LeftTrigger] == LegacyKeys[LeftTrigger]);
+    assert(old[A] == mouseCode(3) && old[B] == Unbound);
+    mouse[RightTrigger] = 4; // custom mouse wins a tie
+    keys[Z] = Unbound;
+    old = migrateBindings(keys, mouse);
+    assert(old[RightTrigger] == mouseCode(4) && old[Z] == mouseCode(2));
+    assert(old[LookRight] == LegacyKeys[LookRight]);
 }
 
 void testPadRelease() {
@@ -270,7 +351,7 @@ void testPauseAndOptions() {
     menu.choice = 1;
     menu.move(-1);
     assert(menu.choice == 0);
-    menu.select(Mouse);
+    menu.select(KeyboardMouse);
     in.native = true;
     in.zoom = 0.25;
     menu.restore(in);
@@ -687,11 +768,13 @@ int main() {
     testDispatch();
     testBlockLinks();
     testOptions();
+    testCombinedBindings();
+    testLegacyBindings();
     Input in;
-    assert(std::set<int>(in.keys.begin(), in.keys.end()).size() == Count);
+    assert(std::set<int>(in.bindings.begin(), in.bindings.end()).size() == Count);
     assert(std::set<int>(in.mapping.begin(), in.mapping.end()).size() == Buttons);
-    for (auto code : in.keys)
-        assert(code >= 0 && code < 128);
+    for (auto code : in.bindings)
+        assert((code >= 0 && code < KeyCodes) || isMouseCode(code));
     assert(in.poll(1).value("Buttons", "A") == 0);
     in.held[13] = in.held[2] = in.held[49] = true;
     in.held[14] = in.held[126] = true;
@@ -702,8 +785,8 @@ int main() {
     in.held[1] = true;
     assert(in.poll(1.04).y == 0);
     in.reset();
-    enhanced::bind(in.keys, A, 8);
-    assert(in.keys[B] == 14);
+    enhanced::bind(in.bindings, A, 8);
+    assert(in.bindings[B] == 14);
     in.held[8] = true;
     assert(in.poll(1.06).buttons[A] && !in.poll(1.07).buttons[B]);
     in.reset();
@@ -743,5 +826,5 @@ int main() {
     in.reset();
     pad = in.poll(4.3);
     assert(pad.buttons == Pad{}.buttons && pad.x == 0 && pad.y == 0 && pad.cy == 0);
-    assert(in.mapping[B] == A && in.keys[B] == 14);
+    assert(in.mapping[B] == A && in.bindings[B] == 14);
 }
