@@ -91,6 +91,39 @@ pinned runtime's dispatcher. The build rejects an unexpected source hash.
 Recheck the hook when updating RecompCore and re-derive all addresses and
 field offsets before supporting another release.
 
+## Enhanced CPU dispatch
+
+The opening explosions put sustained pressure on one CPU core. Sampling
+showed substantial time in generated code for transforms, particles and GX
+submission, including per-instruction bookkeeping and floating-point helpers.
+The [deck replays](Validation.md#main-deck-replay) compare the same game
+updates at a fixed render width.
+
+Enhanced uses RecompCore's existing ARM64 just-in-time compiler for 49 of
+the 655 translated chunks. The [range list](../runtime/Dispatch.hpp) covers
+groups of nearby functions, including some outside the sampled hot paths.
+The packaged static module is identical for both editions. The change is
+local to the host's dispatch table. Before the first CPU burst, the host
+checks the game ID and every selected 4 KiB chunk boundary. It marks the
+selected entries as outside static coverage. Both directions of transfer
+consult this table, so the CPU returns to verified static code on leaving
+these ranges. The JIT reads the current guest instructions and receives
+normal instruction cache invalidations. The scheduler and idle checks stay
+on the static path.
+
+This requires the pinned ARM64 fallback. Classic, lockstep verification,
+dispatch tracing, forced fallback ranges, host calls and unexpected layouts
+keep ordinary dispatch. Set `RISING_SUN_STATIC_ONLY=1` for a diagnostic
+launch with the previous policy. A fresh boot must reach the main menu
+before accepting changes here. During development, restoring a checkpoint
+skipped a hang on the way to the title screen. Failed speculative constants
+or paired quantization assumptions can request recompilation through the
+primary core while leaving the failing fallback block cached. A second
+hash-checked build-local overlay selects the general ARM64 implementations
+for those cases. It leaves the dependency checkout intact.
+
+## Metal and scheduling
+
 Metal uses a general shader while three compiler threads prepare specialized
 pipelines. Both editions keep the original aspect ratio.
 Classic begins immediately. Enhanced prepares the runtime’s known pipelines
@@ -105,8 +138,7 @@ runtime's DVD interface under its CPU thread guard.
 
 The Mac runtime draws on the same thread that runs the translated game.
 Enhanced requests interactive scheduling for this thread while macOS reports
-the game window as visible. A settings panel can take keyboard focus while
-the game remains visible. When macOS reports the game window as occluded,
+the game window as visible. When macOS reports the game window as occluded,
 the thread restores its previous scheduling class. Keyboard and controller
 input still require focus. This does not change the emulated CPU settings.
 
@@ -118,6 +150,18 @@ Game Controller connection notifications. Enhanced is the main bundle.
 a distinct bundle ID. Both use the same native module. Their preference
 domains and memory cards are separate. Enhanced checks Classic's remembered
 disc locations only when its own list is empty.
+
+Settings follow the [BlueWake desktop menu](https://github.com/chrissotraidis/bluewake/blob/3ad2c9337626111aaf7c3dc064bef5567a0526b1/runtime/host/src/desktop_menu.cpp)
+interaction model. An AppKit view sits inside the Metal game window, with
+keyboard, mouse, controller and display tabs. [Options.hpp](../runtime/Options.hpp)
+keeps pending assignments separate from the live input map. Opening the
+overlay releases mouse capture and clears held inputs. The game continues
+running. Back / Options is reserved for the overlay, so Menu can still
+drive GameCube Start. Confirming a change updates the input map under the
+pad lock. Closing the overlay waits for controller buttons to be released
+before forwarding them to the game. Existing key and controller preferences
+remain readable. Repeated unbound slots are valid, duplicate bindings are
+rejected, and obsolete or invalid maps fall back to their defaults.
 
 The resolution menu changes the Metal render target through the runtime's
 EFB scale. At 1× the EFB is 640 × 528. A 4× target is 2560 × 2112 before

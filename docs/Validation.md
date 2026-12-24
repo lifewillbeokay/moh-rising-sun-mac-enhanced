@@ -68,6 +68,13 @@ a measured play interval can add stalls. The final capture can add about
 1.5 seconds to the requested duration. A regular launch never takes these
 screenshots.
 
+Before the first confirmation the test opens settings with F1, checks the
+view belongs to the game window, and saves a local view capture in
+`settings.png`. It checks keyboard and mouse conflicts, cancellation,
+controller navigation, neutral pad state and closing with Back. Inspect
+the capture for clipped labels. This view capture alone cannot show a
+compositor issue over Metal. On a Mac, check F1 in full screen too.
+
 The Enhanced test uses AppKit key events, relative mouse events handled by
 the local monitor's input function, and Apple's writable extended gamepad
 snapshot. The benchmark keeps its synthetic mouse events inside the app and
@@ -104,9 +111,84 @@ speed. This Mac test measures the renderer's frame intervals. A compositor
 can still display those frames unevenly. Measuring the time each frame is
 visible on the panel would require separate display timing data.
 
+## Main deck replay
+
+A below-deck pass misses the most expensive opening scene. Run the
+fresh-card benchmark first. It exercises startup, menus, profile creation
+and the transition into the mission. A restored state skips all of these.
+
+The optional second test uses a local RecompCore checkpoint from the same
+build family and US disc. Keep it private. The two fixtures are the
+opening explosion at logical update 1673 and the first-person view at
+2063. A GCI card save cannot substitute for a machine checkpoint. The
+release UI does not expose a save-state manager.
+
+```sh
+python3 scripts/smoke.py --deck-state /path/to/action.sav --seconds 35 --static-only
+python3 scripts/smoke.py --deck-state /path/to/action.sav --seconds 35
+python3 scripts/smoke.py --deck-state /path/to/action.sav --seconds 35 --scale 4
+python3 scripts/smoke.py --deck-state /path/to/combat.sav --seconds 35 --static-only
+python3 scripts/smoke.py --deck-state /path/to/combat.sav --seconds 35
+```
+
+Each command starts a fresh process and disposable card, restores once at
+12 seconds, and leaves the virtual controller neutral. The probe samples
+each distinct mission update at video retrace. The first retrace can see
+the saved update or its successor. The opening uses updates 1710–1920
+and the fixed first-person camera uses 2140–2490. Those boundaries omit
+the restore and initial pipeline preparation. The final capture happens
+after sampling. The test checks the actual EFB width throughout the
+window, elapsed wall time, rendered frames, game updates, the 486 MHz
+clock, renderer gaps and audio DMA underruns. It reuses the frame pacing
+limits with rolling 150-update windows, requires 99–101% clock speed
+and allows zero new underruns. The `--static-only` control reports
+performance without enforcing those targets. Both modes check for
+continuous game updates and the expected CPU dispatch policy. A restore
+can cause a visible hitch before measurement. For example, the packaged
+3× opening replay logged a 102 ms gap at update 1674.
+
+On a 16 GB M1 MacBook Air, the original opening measured 20.01–20.90
+FPS at 3× and 20.00–21.21 FPS at 1×. At both scales the CPU thread was
+nearly saturated. These initial estimates interpolated one-second samples
+across the same logical endpoints. A split CPU and video thread trial
+reached 21.95–22.39 FPS at 3×. The shipping configuration keeps the
+original single thread, 3× default and normal guest clock.
+
+The packaged Enhanced app gave the following results on the same machine
+using the per-update test, one new process per row. The original dispatch
+rows use `--static-only`. Both configurations loaded the same module and
+used the same disc and checkpoint for each scene.
+
+| Scene at 3× | Dispatch | FPS | Updates/s | Clock | ≥50 ms | ≥100 ms | Audio DMA underruns |
+| --- | --- | ---: | ---: | ---: | ---: | ---: | ---: |
+| Opening explosions | Original | 21.40 | 21.40 | 71.40% | 3 | 0 | 41 |
+| Opening explosions | Enhanced | 29.97 | 29.97 | 100.00% | 0 | 0 | 0 |
+| First person | Original | 26.22 | 26.22 | 87.47% | 1 | 0 | 28 |
+| First person | Enhanced | 29.97 | 29.97 | 100.00% | 0 | 0 | 0 |
+
+A separate opening replay at 4× confirmed a 2,560-pixel render width.
+It recorded 29.97 FPS, 29.97 updates/s and 100.01% clock speed with
+no 50 ms gaps or DMA underruns during the measured interval.
+
+The 125-second fresh-card test at 3× also passed. It exercised the new
+settings overlay, created a profile, and recorded 55.0 seconds of active
+play below deck at 29.96 FPS, 29.98 updates/s and 100.00% guest speed.
+No frame interval reached 50 ms and no audio underruns occurred during
+that window. The capture showed the ship passageway. The input checks
+used the app's virtual gamepad. The test window lacked keyboard focus.
+A separate 55-second boot at 3× without scripted input passed the intro
+and exited normally. The 54-second capture showed the main menu with
+Single Player Campaign highlighted.
+
+These replays cover the opening camera and a stationary player on deck.
+They do not test sustained aiming, firing, later missions, physical
+controllers or a full campaign. Measure normal play separately from
+the costs of loading a state.
+
 ### Enhanced M1 results in Day of Infamy
 
-These runs used the same native game module on a 16 GB M1 MacBook Air.
+The following historical runs predate the in-window menu and new CPU
+dispatch. They used the same native game module on a 16 GB M1 MacBook Air.
 The 125-second tests entered the mission from a fresh card.
 Only continuous, unpaused play below deck counts toward the results. At
 each scale, the test switched to 1× in the front end and restored the
@@ -274,7 +356,7 @@ later missions still need independent checks.
   The final failed-chunk count was zero. Leave the guards enabled. The cause
   of those transient differences has not been isolated.
 - **Keys do nothing.** Give the window focus. Use Return for Start and E for
-  GameCube A in Enhanced. Classic uses X for A. Close Input Bindings and
+  GameCube A in Enhanced. Classic uses X for A. Close Game Settings and
   return focus to the game. Check that the selected key is still assigned.
 - **Clean build.** With the app closed, move `.build` out of the checkout
   and rebuild. This also retires local test cards and captures. Ordinary saves

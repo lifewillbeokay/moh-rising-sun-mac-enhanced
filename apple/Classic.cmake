@@ -33,11 +33,53 @@ function(classic_idle)
     if(patched STREQUAL original)
         message(FATAL_ERROR "RecompCore idle check not found")
     endif()
+    # Initialise the existing ARM64 fallback only for the profiled Enhanced
+    # ranges. Keep the runtime's ordinary path for debugging and host calls.
+    set(needle "const bool lockstep_enabled = m_lockstep_verifier->IsEnabled();")
+    string(REPLACE "${needle}" [=[const bool lockstep_enabled = m_lockstep_verifier->IsEnabled();
+  if (enhanced::dispatch::enabled && m_fallback_jit && m_module &&
+      !lockstep_enabled && !dispatch_trace && !m_guest.host_call &&
+      !m_direct_boundary_enabled && m_forced_fallback_ranges.empty() &&
+      enhanced::dispatch::route(*m_module, m_chunk_lookup_table))
+    std::fprintf(stderr, "[enhanced] ARM64 rendering ranges active\n");]=]
+        routed "${patched}")
+    if(routed STREQUAL patched)
+        message(FATAL_ERROR "RecompCore dispatch setup not found")
+    endif()
     set(overlay "${CMAKE_BINARY_DIR}/classic_run.cpp")
-    file(CONFIGURE OUTPUT "${overlay}" CONTENT "#include \"Worker.hpp\"\n@patched@" @ONLY)
+    file(CONFIGURE OUTPUT "${overlay}" CONTENT "#include \"Worker.hpp\"\n#include \"Dispatch.hpp\"\n@routed@" @ONLY)
     set_source_files_properties("${src}" TARGET_DIRECTORY core PROPERTIES HEADER_FILE_ONLY TRUE)
     set_source_files_properties("${overlay}" TARGET_DIRECTORY core PROPERTIES
         INCLUDE_DIRECTORIES "${CMAKE_CURRENT_FUNCTION_LIST_DIR}/../runtime")
     target_sources(core PRIVATE "${overlay}")
 endfunction()
 cmake_language(DEFER CALL classic_idle)
+
+# A failed speculative assumption asks JitInterface to invalidate and retry.
+# With StaticRecompCore as the primary backend, that request updates the
+# primary cache, leaving the failing fallback block in a retry loop. Compile
+# the general paths in the Enhanced fallback instead (including nonzero GQR).
+function(enhanced_arm64)
+    set(src "${CMAKE_SOURCE_DIR}/vendor/dolphin/Source/Core/Core/PowerPC/JitArm64/JitArm64_Compile.cpp")
+    set_property(DIRECTORY APPEND PROPERTY CMAKE_CONFIGURE_DEPENDS "${src}")
+    file(SHA256 "${src}" digest)
+    if(NOT digest STREQUAL "4486c84746ab2955f6f2689aa0235e82e87863c81549fbafb9b47b394bc143eb")
+        message(FATAL_ERROR "Unexpected RecompCore ARM64 compiler. Review fallback assumptions.")
+    endif()
+    file(READ "${src}" patched)
+    foreach(check IN ITEMS "code_block.m_gqr_used.Count() == 1" "!js.noSpeculativeConstantsAddresses.contains(js.blockStart)")
+        string(REPLACE "if (${check}" "if (!(enhanced::dispatch::enabled && IsStaticRecompFallback()) && ${check}"
+               replacement "${patched}")
+        if(replacement STREQUAL patched)
+            message(FATAL_ERROR "ARM64 speculation guard not found")
+        endif()
+        set(patched "${replacement}")
+    endforeach()
+    set(overlay "${CMAKE_BINARY_DIR}/enhanced_arm64.cpp")
+    file(CONFIGURE OUTPUT "${overlay}" CONTENT "#include \"Dispatch.hpp\"\n@patched@" @ONLY)
+    set_source_files_properties("${src}" TARGET_DIRECTORY core PROPERTIES HEADER_FILE_ONLY TRUE)
+    set_source_files_properties("${overlay}" TARGET_DIRECTORY core PROPERTIES
+        INCLUDE_DIRECTORIES "${CMAKE_CURRENT_FUNCTION_LIST_DIR}/../runtime")
+    target_sources(core PRIVATE "${overlay}")
+endfunction()
+cmake_language(DEFER CALL enhanced_arm64)

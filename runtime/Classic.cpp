@@ -1,5 +1,6 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 #include "Classic.hpp"
+#include "Dispatch.hpp"
 #include "Worker.hpp"
 #include "Enhanced.hpp"
 #include "VideoCommon/PerformanceMetrics.h"
@@ -24,6 +25,7 @@
 #include "Core/Config/MainSettings.h"
 #include "Core/Config/StaticRecompSettings.h"
 #include "Core/Core.h"
+#include "Core/State.h"
 #include "Core/CoreTiming.h"
 #include "Core/HW/SystemTimers.h"
 #include "Core/HW/Memmap.h"
@@ -136,9 +138,9 @@ static void connect_input(enhanced::Session &session) {
                 pad = in.poll(std::chrono::duration<double>(now).count());
                 if (session.benchmark) {
                     unsigned flags = 0;
-                    if (pad.buttons[enhanced::A] && in.held[in.keys[enhanced::A]])
+                    if (pad.buttons[enhanced::A] && in.pressed(enhanced::A))
                         flags |= 1;
-                    if (pad.y > 0.5 && in.held[in.keys[enhanced::Forward]])
+                    if (pad.y > 0.5 && in.pressed(enhanced::Forward))
                         flags |= 2;
                     if (pad.cx > 0.20 && in.mx > 0)
                         flags |= 4;
@@ -146,7 +148,7 @@ static void connect_input(enhanced::Session &session) {
                         flags |= 8;
                     if (pad.cx < -0.2 && in.physical.cx < 0)
                         flags |= 16;
-                    if (pad.buttons[enhanced::RightTrigger] && in.primary)
+                    if (pad.buttons[enhanced::RightTrigger] && in.clicks[0])
                         flags |= 32;
                     if (pad.buttons[enhanced::LeftTrigger] > 0.3 &&
                         in.physical.buttons[enhanced::LeftTrigger])
@@ -230,10 +232,18 @@ struct Probe {
             // The AppKit loop may be tracking a click or a menu. Sample on
             // the CPU at VI instead of stopping it and queuing late readings.
             fields = GetVideoEvents().vi_end_field_event.Register(
-                [start, &runtime, desktop, last = 0LL]() mutable {
+                [start, &runtime, desktop, last = 0LL, lastUpdate = 0u]() mutable {
                     const auto now = std::chrono::steady_clock::now();
                     const auto sec =
                         std::chrono::duration_cast<std::chrono::seconds>(now - start).count();
+                    if (desktop->replay) {
+                        const auto update = desktop->logical.load();
+                        if (update != lastUpdate && update) {
+                            lastUpdate = update;
+                            sample(Core::System::GetInstance(), runtime, desktop, start, sec, nullptr);
+                        }
+                        return;
+                    }
                     if (sec <= last)
                         return;
                     last = sec;
@@ -273,6 +283,18 @@ struct Probe {
                     continue;
                 last = sec;
                 if (desktop && bench) {
+                    if (desktop->replay) {
+                        if (sec == 12) {
+                            Core::QueueHostJob([](Core::System &system) {
+                                if (Core::GetState(system) == Core::State::Running &&
+                                    g_static_recomp_core && g_static_recomp_core->IsModuleActive())
+                                    State::LoadAsWithoutRetainingUndo(system,
+                                        std::getenv("RISING_SUN_DECK_STATE"));
+                            });
+                            wake_for_probe();
+                        }
+                        continue;
+                    }
                     // Capture the title and profile menus before gameplay.
                     if (sec == 30 || sec == 45) {
                         Core::QueueHostJob([sec, desktop](Core::System &system) {
@@ -321,8 +343,10 @@ void insert_disc(const fs::path &path) {
 int run(const std::vector<fs::path> &discs, const Options &options) {
     fs::create_directories(options.support);
     enhanced::Session desktop;
+    enhanced::dispatch::enabled = options.enhanced && !std::getenv("RISING_SUN_STATIC_ONLY");
     desktop.testing = options.smoke_seconds != 0;
     desktop.benchmark = desktop.testing && std::getenv("RISING_SUN_BENCH");
+    desktop.replay = desktop.benchmark && std::getenv("RISING_SUN_DECK_STATE");
     if (options.enhanced)
         enhanced::configure(desktop);
     moderngekko::RuntimeConfig config;
@@ -361,8 +385,8 @@ int run(const std::vector<fs::path> &discs, const Options &options) {
         enhanced::setDisplay(desktop.scale, desktop.showFPS);
         connect_input(desktop);
         // On macOS the runtime draws and executes the game on the same
-        // thread. A visible window still needs timely frames when a panel
-        // takes keyboard focus. Drop the request when the game is occluded.
+        // thread. A visible window still needs timely frames without
+        // keyboard focus. Drop the request when the game is occluded.
         priority = GetVideoEvents().before_frame_event.Register(
             [&desktop, normal = QOS_CLASS_UNSPECIFIED, drawing = false]() mutable {
                 const bool visible = desktop.visible.load();
