@@ -292,7 +292,7 @@ struct Budget {
 constexpr Budget budget(Timing mode, bool soloView, bool accelerated) {
     if (!soloView || !accelerated || mode == Timing::Original)
         return {1, 1};
-    return mode == Timing::Performance ? Budget{2.25f, 2} : Budget{1.5f, 1};
+    return mode == Timing::Performance ? Budget{3.5f, 3} : Budget{1.5f, 1};
 }
 
 struct Session {

@@ -27,10 +27,12 @@ viewport and the size of your Mac window. The highest setting renders
 16 times as many pixels as native. The menus, movies
 and textures still use the original assets.
 
-For a 16:9 display on the M1 MacBook Air, start with **16:9, 3×, 100% field
-of view, anti-aliasing off and Enhanced timing**. The wider camera
-already adds horizontal coverage. Try 2× MSAA if jagged edges bother you.
-The performance panel shows 1× AA when multisampling is off.
+For a 16:9 display on the M1 MacBook Air, try **16:9, 3×, 100% field
+of view, 2× MSAA and Performance timing**. Leave Smooth Motion off for
+the most consistent pacing in heavy effects. Enable it for extra views
+when the GPU has time. Bicubic filtering can soften movies and loading art.
+The wider camera already adds horizontal coverage. The performance panel
+shows 1× AA when multisampling is off.
 
 Open **F1 → Display** to cycle these settings.
 

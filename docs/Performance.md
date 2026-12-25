@@ -97,7 +97,7 @@ python3 scripts/performance.py run --repeat 3
 
 Both binaries need the same replay probes. The fixed configuration is
 3× (1,920 pixels wide), 16:9, 100% field width, 2× MSAA and a 150% guest
-CPU budget. `--performance` requires 225% guest CPU and 2× graphics
+CPU budget. `--performance` requires 350% guest CPU and 3× graphics
 command timing in every measured update. It overrides settings in the
 report for that run and leaves registered checkpoints unchanged.
 `--original-budget` measures a 100% control with the same
@@ -143,7 +143,56 @@ uninterrupted 30-minute play session on the target machine and review the
 local reports. Include mission transitions, heavy action, native mouse
 input, pause/resume and a disc swap. Short replays do not cover that test.
 
-## Optional Performance timing
+## Pearl Harbor boat under heavy particle effects
+
+The neutral Disc 1 replay used updates 5970–6450 at 3×, 16:9, 100% field
+width and 2× MSAA on the M1 MacBook Air. The old Performance setting
+reached 100% game clock but took a third video field on 360 of 480 updates.
+This explains why a normal speed reading could coexist with sustained
+20 FPS gameplay. The optional Performance mode now allows 350% guest CPU
+and 3× graphics command throughput. Original, Enhanced and the Mac's
+hardware clocks are unchanged.
+
+| Build and presentation | Game FPS | Display FPS | CPU p95 (ms) | Late updates | Display gap p95 (ms) |
+| --- | ---: | ---: | ---: | ---: | ---: |
+| Previous, direct | 21.80 | 21.78 | 37.92 | 360 | 55.82 |
+| Revised, direct | 30.06 | 30.15 | 30.59 | 0 | 37.00 |
+| Previous, Smooth Motion | 21.80 | 31.98 | 38.04 | 360 | 100.00 |
+| Revised, Smooth Motion | 29.97 | 31.60 | 31.74 | 0 | 66.67 |
+
+Reproduce with `python3 scripts/benchmark_enhancements.py pearl-slot2 --stages 3 5`
+after registering a local checkpoint with this window. Both revised runs
+had zero audio underruns in the window. Smooth Motion presented 25 extra
+views, well below its 60 FPS target. Direct presentation had the most
+consistent display intervals here. Metal reported one zero-time callback
+in each direct run. Earlier trials had intermittent audio underruns.
+
+The level timer advanced 960 fields instead of 1,320 for 480 updates.
+Input, shots and ammo were constant. This replay measures pacing with
+no firing input. The two builds use different guest timing, so this comparison
+cannot establish identical gameplay or assign the FPS gain to a shader.
+Changing timing alone eliminated the late guest updates in a separate
+trial, with four audio underruns and 29.62 game FPS.
+
+The native Metal path targets one particle program that accounted for
+57,397 of 228,880 submitted indices in a sampled frame. Index counts
+measure draw volume. The GPU cost depends on overdraw and other work. With timing and HUD fixed, offscreen
+captures of the boat at updates 5960, 6015, 6100, 6310 and 6400 matched
+the original shader pixel for pixel in RGB. Keep capture runs separate
+from timed trials.
+
+A separate `python3 scripts/performance.py run --performance --all-missions`
+pass on the same build covered 13 checkpoints across all nine solo
+missions. The 3,720 measured updates averaged 29.97–30.00 FPS per
+checkpoint. None missed a guest deadline, spanned 50 ms on the host
+or recorded an audio underrun. The two heavy Pearl Harbor windows were
+above the 25 ms CPU headroom target at 30.46 and 30.36 ms p95. In the
+12 windows shared with the earlier Performance run, the input evidence,
+shot and ammo events, frame counts and level timer deltas matched. These
+were short neutral and scripted replays. Longer play and mission
+transitions still need separate checks.
+
+## Earlier Performance timing at 225% CPU and 2× graphics
 
 In the second Pearl Harbor boat replay (updates 2757–2997), the original
 Enhanced setting needed three fields per update at both 3× and 1×. That

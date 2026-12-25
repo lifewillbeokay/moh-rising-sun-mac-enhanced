@@ -22,7 +22,7 @@ def fake_launch(case, directory, binary, state, *, extra_env):
              "dispatch-site pc=800356a0 samples=10"]
     for n in range(300, 451):
         lines.extend([
-            f"[enhanced] t=10 width=1920 budget=2.25 gx=2.00 active=1 frames={n} draws=1000 audio=1",
+            f"[enhanced] t=10 width=1920 budget=3.50 gx=3.00 active=1 frames={n} draws=1000 audio=1",
             f"[scenario] update={n} map=1 level=11 shots=0 timer={2*n} ammo=8 pad=0 fov=100",
             "[features] ratio=2 samples=2 wide=1",
             f"[probe] mission=1 active=1 logical={n} shell=0 frames={n} us={n*33367} "
@@ -82,7 +82,7 @@ class BenchmarkTests(unittest.TestCase):
             path, = root.glob("enhancements-*/report.json")
             report = json.loads(path.read_text())
             for call, row in zip(mocked.call_args_list, report["runs"], strict=True):
-                self.assertEqual(call.args[0]["settings"]["budget"], 225)
+                self.assertEqual(call.args[0]["settings"]["budget"], 350)
                 self.assertEqual(call.args[2], binary)
                 self.assertEqual(call.kwargs["extra_env"], bench.switches(row["stage"]))
             return status, report

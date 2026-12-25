@@ -214,6 +214,16 @@ and [KartPad launch experiment](https://github.com/chrissotraidis/kartpad/pull/6
 Enhanced uses the bundled Metal backend and the user’s local cache. The repo
 ships no game-derived shader data.
 
+Enhanced recognizes one dual-source particle shader by the length and SHA-256
+of the pinned backend's generated Metal source. Only the matching GX pipeline
+can use the smaller native fragment program in `ParticlesMetal.hpp`. It reads
+one texture, keeps the projected fixed-point coordinates and LOD bias, and
+computes the single texture/color stage with 16-bit integer arithmetic. The
+output keeps separate framebuffer and blend alpha. The source cache stays
+unchanged. A different shader, disabled native optimizations, a compile
+failure or a rejected pipeline uses the original Metal function. The
+offscreen test covers all byte pairs for the color product and both alphas.
+
 Classic disables guest overclocking. Enhanced defaults to a 150% guest CPU
 budget for the single-player view after the ARM64 ranges pass validation.
 The host sets the current run's CPU multiplier through CoreTiming at the
@@ -221,8 +231,8 @@ video field boundary. This lets more PowerPC work complete between video
 interrupts. One missed retrace takes a two-field update from about 33 ms
 to 50 ms. The video clock, time base, 1.0× wall-time target, internal
 resolution and sample count stay fixed. CPU timing can still affect game
-logic. The optional **Performance** mode pairs a 225% guest CPU budget
-with 2× FIFO graphics command throughput. The latter adjusts
+logic. The optional **Performance** mode pairs a 350% guest CPU budget
+with 3× FIFO graphics command throughput. The latter adjusts
 `MAIN_SYNC_GPU_OVERCLOCK` in the single-threaded runtime. Both settings
 change only at field boundaries when the target changes. The Mac hardware
 clocks are unaffected. Use **F1 → Display → Game timing → Original** to
