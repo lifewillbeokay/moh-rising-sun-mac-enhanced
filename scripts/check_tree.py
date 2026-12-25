@@ -1,11 +1,14 @@
 #!/usr/bin/env python3
 """Check the Git index, including force-added files, before publishing."""
 
+import hashlib
 from pathlib import Path
 import re
 import subprocess
 
 ROOT = Path(__file__).resolve().parents[1]
+# The original Enhanced artwork is the only binary allowed in the repository.
+ICON_SHA256 = "3518e35eab8c5e28e38049802bf87750dabd658e075fe032a8688abf12f44c14"
 SOURCE = re.compile(
     r"(?:README\.md|AGENTS\.md|LICENSE|\.gitignore|"
     r"(?:tests/(?:media|motion)\.mm|tests/(?:worker|enhanced|batch|dispatch|native|navigation|behavior|scoring)\.cpp|docs/[\w-]+\.md|scripts/[\w-]+\.(?:py|sh)|tests/test_[\w-]+\.py|"
@@ -19,6 +22,10 @@ def git(*args):
 
 
 def audit(name, mode, data):
+    if name == "apple/RisingSun.icns":
+        if mode != "100644" or hashlib.sha256(data).hexdigest() != ICON_SHA256:
+            raise ValueError(f"Unapproved app icon: {name}")
+        return
     if mode not in ("100644", "100755") or not SOURCE.fullmatch(name):
         raise ValueError(f"Unapproved file type or path: {name}")
     if len(data) > 128 * 1024 or b"\0" in data:
@@ -40,7 +47,7 @@ def main():
         count += 1
     if not count:
         raise ValueError("Nothing tracked")
-    print(f"Verified {count} source and documentation files. Review the diff for game content.")
+    print(f"Verified {count} project files. Review the diff for game content.")
 
 
 if __name__ == "__main__":

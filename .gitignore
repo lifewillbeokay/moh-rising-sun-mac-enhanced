@@ -1,4 +1,4 @@
-# Only human-authored project files may be staged.
+# Allow project sources, documentation and the original Enhanced icon.
 *
 !/.gitignore
 !/README.md
@@ -15,6 +15,7 @@
 !/runtime/*.hpp
 !/apple/
 !/apple/*.plist
+!/apple/RisingSun.icns
 !/tests/
 !/tests/*.py
 !/config/
