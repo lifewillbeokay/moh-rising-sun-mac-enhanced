@@ -522,6 +522,7 @@ int run(const std::vector<fs::path> &discs, const Options &options) {
         enhanced::behavior::hearingEnabled = !std::getenv("RISING_SUN_ORIGINAL_HEARING");
         enhanced::behavior::gunnerEnabled = !std::getenv("RISING_SUN_ORIGINAL_GUNNER");
         enhanced::behavior::zonesEnabled = !std::getenv("RISING_SUN_ORIGINAL_ZONES");
+        enhanced::behavior::tankAimEnabled = !std::getenv("RISING_SUN_ORIGINAL_TANK_AIM");
         enhanced::navigation::counters = {};
         enhanced::navigation::retreatEnabled = !std::getenv("RISING_SUN_ORIGINAL_RETREAT");
         enhanced::navigation::recoveryEnabled = !std::getenv("RISING_SUN_ORIGINAL_RECOVERY");
@@ -740,9 +741,9 @@ int run(const std::vector<fs::path> &discs, const Options &options) {
             std::fprintf(stderr, "[scoring] shells=%u contacts=%u restored=%u suppressed=%u untracked=%u\n",
                          score.shells, score.contacts, score.restored, score.suppressed, score.untracked);
             const auto &behavior = enhanced::behavior::counters;
-            std::fprintf(stderr, "[behavior] snapshots=%u fallbacks=%u staleSources=%u distances=%u overlaps=%u\n",
+            std::fprintf(stderr, "[behavior] snapshots=%u fallbacks=%u staleSources=%u distances=%u overlaps=%u tankAims=%u\n",
                          behavior.snapshots, behavior.fallbacks, behavior.staleSources,
-                         behavior.distances, behavior.overlaps);
+                         behavior.distances, behavior.overlaps, behavior.tankAims);
             const auto &ai = enhanced::navigation::counters;
             std::fprintf(stderr, "[navigation] walks=%u retreats=%u retries=%u crossings=%u\n",
                          ai.walks, ai.retreats, ai.retries, ai.crossings);

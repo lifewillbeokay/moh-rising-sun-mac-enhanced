@@ -24,6 +24,7 @@ struct Guest {
     double fpr[32]{};
     unsigned char *ram{};
     unsigned ram_size{}, exception{};
+    std::int64_t downcount{};
 };
 #endif
 
@@ -126,6 +127,71 @@ void gunnerDistance() {
     assert(!intercept(cpu) && cpu.fpr[1] == 5);
 }
 
+constexpr Address Tank = 0x80c00000, Scene = Tank + 0x1000, Church = Tank + 0x2000,
+                  Marker = Tank + 0x2200;
+
+void hotel(Fixture &f) {
+    auto m = f.m;
+    auto trigger = [&](Address script, const char *name) {
+        m.putWord(script + 8, script + 0x40);
+        m.putWord(script + 0x44, script);
+        m.putWord(script + 0x48, script + 0x60);
+        m.putWord(script + 0x60, script + 0x81); // unaligned name
+        std::memcpy(m.ram + (script + 0x81 - 0x80000000), name, std::strlen(name) + 1);
+    };
+    trigger(Church, "AO_Mech_JPN_Tank_Church");
+    trigger(Marker, "AO_Location_Target_Town_Square_JPN");
+    m.putWord(Tank + 12, Church);
+    m.putWord(Tank + 0x598, 0x02070000);
+    m.putWord(Tank + 0x5e8, 2);
+    m.putWord(Tank + 0x7a0, Scene);
+    m.putWord(Scene + 0xb4c, Tank);
+    m.putWord(Tank + 0xb0, 1);
+    m.putWord(Tank + 0xb8, Marker);
+    for (unsigned i : {0, 4, 8}) {
+        m.put(Tank + 0xe0 + i, 12.f + i);
+        m.put(Tank + 0x110 + i, -17.f + i);
+    }
+}
+
+void tankAim() {
+    Fixture f;
+    hotel(f);
+    auto &cpu = f.cpu;
+    cpu.pc = cpu.lr = TankAfterStatus;
+    cpu.gpr[31] = Tank;
+    const auto before = f.ram;
+    auto reject = [&](Address address, unsigned value) {
+        const auto saved = f.m.word(address);
+        f.m.putWord(address, value);
+        assert(!intercept(cpu) && cpu.pc == TankAfterStatus && !cpu.downcount);
+        f.m.putWord(address, saved);
+    };
+    reject(Tank + 0x598, 0x01070000); // allied tank
+    reject(Tank + 0x5e8, 4);
+    reject(Tank + 0xb0, 0);
+    reject(Tank + 0xb4, Player);
+    reject(Tank + 0xb8, 0);
+    reject(Tank + 0x7a0, 0x817ffffc);
+    reject(Scene + 0xb4c, 0);
+    reject(Church + 0x60, Marker + 0x81);
+    reject(Marker + 0x44, 0);
+    reject(Marker + 0x48, 0x81800000);
+    reject(Marker + 0x60, 0x817ffffe);
+    reject(Marker + 0x60, Church + 0x81);
+    reject(Tank + 0x114, 0x7fc00000);
+    reject(Tank + 0xe0, 0x7f800000);
+    reject(0x802c1b3c, 2);
+    tankAimEnabled = false;
+    assert(!intercept(cpu));
+    tankAimEnabled = true;
+    cpu.lr += 4;
+    assert(!intercept(cpu));
+    cpu.lr = TankAfterStatus;
+    assert(!counters.tankAims && intercept(cpu) && cpu.pc == TankCheckFlag);
+    assert(cpu.downcount == -9 && counters.tankAims == 1 && before == f.ram);
+}
+
 void zones() {
     Fixture f;
     auto m = f.m;
@@ -188,7 +254,7 @@ void zones() {
 void guards() {
     Fixture f;
     auto &cpu = f.cpu;
-    for (auto pc : {TimerAccepted, TriggerEvent, ProcessEvent, GunnerRange, EnterArea, ExitArea}) {
+    for (auto pc : {TimerAccepted, TriggerEvent, ProcessEvent, GunnerRange, EnterArea, ExitArea, TankAfterStatus}) {
         assert(boundary(pc) && !dispatch::routed(pc));
         assert(dispatch::NeedsYieldCheck.at((pc - dispatch::FirstChunk) >> 12));
     }
@@ -410,6 +476,38 @@ void translated(const char *file) {
         assert(!leave(103, -5.01f, rotate) && !leave(103, 1, rotate));
     }
 
+    // Run the original UpdateStatus call, flag check, aim copies and epilogue.
+    hotel(f);
+    m.put(Tank + 0x730, 1);
+    m.put(Tank + 0x734, 1);
+    auto updateTank = [&](bool enabled, unsigned flags, Address actor) {
+        tankAimEnabled = enabled;
+        begin(0x800de514);
+        cpu.gpr[31] = Tank;
+        m.putWord(Stack + 0x24, Stop);
+        m.putWord(Tank + 0x5e8, flags);
+        m.putWord(Tank + 0xb0, actor ? 0 : 1);
+        m.putWord(Tank + 0xb4, actor);
+        m.putWord(Tank + 0xb8, actor ? 0 : Marker);
+        for (unsigned i = 0; i < 32; i += 4)
+            m.put(Scene + 0xbd0 + i, 99);
+        run();
+        const bool updated = (flags & 2) && (actor || enabled);
+        for (unsigned i : {0, 4, 8}) {
+            assert(m.number(Scene + 0xbd0 + i) == (updated ? 12.f + i : 99));
+            assert(m.number(Scene + 0xbe0 + i) == (updated ? -17.f + i : 99));
+        }
+        assert(m.number(Scene + 0xbdc) == 99 && m.number(Scene + 0xbec) == 99);
+        assert(m.word(Tank + 0xb4) == actor && m.word(Tank + 0xb8) == (actor ? 0 : Marker));
+    };
+    for (bool enable : {false, true}) {
+        updateTank(enable, 0, 0);
+        updateTank(enable, 2, 0);
+        updateTank(enable, 2, Player);
+        updateTank(enable, 2, Buddy);
+    }
+    assert(counters.tankAims == 1);
+
     // Start at the script calls and query the original IsBuddyInArea.
     auto change = [&](int id) {
         begin(id > 0 ? 0x80117d4c : 0x80117e40);
@@ -448,6 +546,8 @@ int main(int argc, char **argv) {
         hearing();
     else if (test == "gunner")
         gunnerDistance();
+    else if (test == "tank")
+        tankAim();
     else if (test == "zones")
         zones();
     else if (test == "guards")

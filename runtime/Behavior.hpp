@@ -10,17 +10,19 @@ using play::Memory;
 using Address = std::uint32_t;
 
 // GR8E69 rev 0. All persistent state belongs to the guest checkpoint.
-inline bool hearingEnabled = true, gunnerEnabled = true, zonesEnabled = true;
+inline bool hearingEnabled = true, gunnerEnabled = true, zonesEnabled = true, tankAimEnabled = true;
 struct Counters {
     unsigned snapshots = 0, fallbacks = 0, staleSources = 0, distances = 0, overlaps = 0;
+    unsigned tankAims = 0;
 };
 inline Counters counters; // CPU thread only
 
 constexpr Address TimerAccepted = 0x8011e0c4, TriggerEvent = 0x800f6d90, ProcessEvent = 0x8011dcc8,
                   GunnerRange = 0x800e398c, EnterArea = 0x800e5608, ExitArea = 0x800e561c;
+constexpr Address TankAfterStatus = 0x800de51c, TankCheckFlag = 0x800de540;
 constexpr bool boundary(Address pc) {
     return pc == TimerAccepted || pc == TriggerEvent || pc == ProcessEvent ||
-           pc == GunnerRange || pc == EnterArea || pc == ExitArea;
+           pc == GunnerRange || pc == EnterArea || pc == ExitArea || pc == TankAfterStatus;
 }
 
 constexpr Address Threat = 0x8031d040, Pool = 0x80326d00;
@@ -98,6 +100,42 @@ template <class Guest> void gunner(Guest &cpu, Memory m) {
     }
 }
 
+// A BSObject can be a spawned instance of the named mission trigger.
+// FlexProp names are byte strings and need not be word-aligned.
+template <std::size_t N>
+inline bool triggerNamed(Memory m, Address script, const char (&expected)[N]) {
+    if (!Memory::contains(script, 0x30))
+        return false;
+    const auto trigger = m.word(script + 8);
+    if (!Memory::contains(trigger, 12))
+        return false;
+    const auto props = m.word(trigger + 8);
+    if (!Memory::contains(props, 4))
+        return false;
+    const auto name = m.word(props);
+    return name >= 0x80000000 && name <= 0x81800000 - N &&
+           !std::memcmp(m.ram + (name - 0x80000000), expected, N);
+}
+
+// CAITankObject::Update tests only the actor pointer. ChooseTargetByID
+// also accepts a location, which sets both aim vectors and clears the actor.
+// Limit this alternate path to the hotel encounter in Fall of the Philippines.
+inline bool hotelTankAim(Memory m, Address ai) {
+    if (!Memory::contains(ai, 0x7a4) || (m.word(ai + 0x598) >> 16) != 0x0207 ||
+        m.word(ai + 0xb0) != 1 || m.word(ai + 0xb4) || !(m.word(ai + 0x5e8) & 2))
+        return false;
+    const auto scene = m.word(ai + 0x7a0), marker = m.word(ai + 0xb8);
+    if (!Memory::contains(scene, 0xbec) || m.word(scene + 0xb4c) != ai ||
+        !triggerNamed(m, m.word(ai + 12), "AO_Mech_JPN_Tank_Church") ||
+        !triggerNamed(m, marker, "AO_Location_Target_Town_Square_JPN") ||
+        m.word(m.word(marker + 8) + 4) != marker || m.word(marker + 0x20))
+        return false;
+    for (unsigned i : {0u, 4u, 8u})
+        if (!std::isfinite(m.number(ai + 0xe0 + i)) || !std::isfinite(m.number(ai + 0x110 + i)))
+            return false;
+    return true;
+}
+
 // The query reads +0x38 directly. Only Enter/Exit read the count at +0x3c.
 // For mixed overlaps store a tag, up to six prior IDs and the depth in that
 // word. A single ID (including repeated entries) keeps the ordinary count.
@@ -171,6 +209,16 @@ template <class Guest> bool intercept(Guest &cpu) {
         if (cpu.lr == ProcessEvent && Memory::contains(record, 40) &&
             soundEvent(m.word(record + 16) >> 16) && m.word(record + 32) == 1)
             validateSource(m, m.word(record + 20));
+        break;
+    case TankAfterStatus:
+        if (tankAimEnabled && cpu.lr == TankAfterStatus && hotelTankAim(m, record)) {
+            // Skip the actor-only guard. Run the original flag check and
+            // both vector copies, leaving target identity and firing to the game.
+            cpu.downcount -= 9;
+            cpu.pc = TankCheckFlag;
+            ++counters.tankAims;
+            return true;
+        }
         break;
     case GunnerRange:
         if (gunnerEnabled)

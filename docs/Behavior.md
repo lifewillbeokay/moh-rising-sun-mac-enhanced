@@ -50,6 +50,35 @@ original count and last ID. Reconstructing the behavior clears both fields.
 Checkpoint restores carry both the zone history and queued sound records
 in guest RAM. Older checkpoints cannot recover history already lost.
 
+## 7. Hotel tank in Fall of the Philippines
+
+The enemy tank can select a fixed point in the town square. The game
+sets both aim positions for that point and clears the actor pointer.
+`CAITankObject::Update` then checks for an actor and skips copying either
+position to the turret. The turret can keep aiming at a previous position.
+
+Enhanced handles only `AO_Mech_JPN_Tank_Church` when it has selected
+`AO_Location_Target_Town_Square_JPN`. After `UpdateStatus` at
+`0x800de51c`, a valid location goes through the game's flag check at
+`0x800de540` and both original position copies. No target is assigned
+by the hook. The game still controls sight, target changes and firing.
+
+A local comparison used a copy of a pre-encounter checkpoint, the Disc 1
+mission coordinates and a tank configured at the enemy route endpoint.
+With the player at the rooftop gun, the original search selected the
+marker about 29 units away. The gun was about 32.5 units away, outside the
+30-unit acquisition range. Both original aim positions stayed stale.
+With the hook, the original instructions copied the marker position into
+both aim vectors.
+In a separate search facing the player at the gate, the game acquired
+the player and produced identical aim with the hook on and off. These
+were controlled targeting checks. A live playthrough is still needed to
+verify shot timing and the effect on the encounter.
+
+The 145-second fresh-card boot test for this change reached the first
+mission below deck and exercised keyboard, mouse and virtual gamepad
+input. It did not reach the hotel.
+
 ## Verification
 
 Run `python3 -m unittest discover -s tests -p 'test_behavior.py' -v`.
@@ -64,6 +93,9 @@ and inspects the arguments at entry to the script interpreter.
 | Player one unit behind a gun at Y=3, then Y=103 | Leave, then stay | Leave in both locations |
 | Player behind the gun at distances 4.99, 5 and 5.01 far from the origin | Stay at all three | Leave only at 4.99 |
 | Enter 1, enter 2, exit 2 | Query reports 2 | Query reports 1 |
+| Hotel tank with attack flag and town square marker | Keep stale aim | Copy both aim positions |
+| Same marker without attack flag | Keep previous aim | Keep previous aim |
+| Player or allied soldier selected with attack flag | Track actor | Track actor |
 
 A separate local test used the [original Guadalcanal
 probe](https://github.com/lifewillbeokay/moh-rising-sun/blob/c19de51ca7673123585cc0ffeb1630dd6589e0c1/docs/research/mac-port-pathing.md#overlapping-buddy-zones-on-guadalcanal)
@@ -82,13 +114,15 @@ snapshots still validate their sources and mixed overlaps still unwind.
 RISING_SUN_ORIGINAL_HEARING=1 ./scripts/run.sh
 RISING_SUN_ORIGINAL_GUNNER=1 ./scripts/run.sh
 RISING_SUN_ORIGINAL_ZONES=1 ./scripts/run.sh
+RISING_SUN_ORIGINAL_TANK_AIM=1 ./scripts/run.sh
 ```
 
 [Checkpoint replays](Performance.md) print a `[behavior]` line at shutdown.
 `snapshots` counts accepted private sound copies, `fallbacks` counts failed
 allocations and `staleSources` counts cleared source pointers. `distances`
 counts corrected range checks and `overlaps` counts entries into mixed
-zones. A zero counter gives no coverage for that branch.
+zones. `tankAims` counts updates routed through the hotel marker check.
+It does not count shots. A zero counter gives no coverage for that branch.
 
 The local 145-second boot test reached the first mission after saving to
 a disposable card and exercised keyboard, mouse and virtual gamepad input.

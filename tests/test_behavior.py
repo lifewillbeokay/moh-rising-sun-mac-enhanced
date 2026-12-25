@@ -23,6 +23,9 @@ class BehaviorTests(unittest.TestCase):
     def test_gun_relative_distance(self):
         subprocess.run([self.binary, "gunner"], check=True)
 
+    def test_hotel_tank_location_aim_and_guards(self):
+        subprocess.run([self.binary, "tank"], check=True)
+
     def test_buddy_zone_order_duplicates_and_restore(self):
         subprocess.run([self.binary, "zones"], check=True)
 
