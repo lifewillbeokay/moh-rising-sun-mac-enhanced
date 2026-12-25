@@ -11,13 +11,14 @@ using Address = std::uint32_t;
 constexpr Address Deliver = 0x800f7ee4, HandlerReturn = 0x800f7f54, Trigger = 0x800f6d90,
                   Process = 0x800f7b50, ScriptEnd = 0x800f8a7c, PathContact = 0x800d20c8,
                   MatrixDelta = 0x80170dc8, AfterDelta = 0x800aaab8;
+constexpr Address Send = 0x800f76e8;
 constexpr bool boundary(Address pc) {
-    return pc == Deliver || pc == Trigger || pc == Process || pc == ScriptEnd ||
+    return pc == Send || pc == Deliver || pc == Trigger || pc == Process || pc == ScriptEnd ||
            pc == PathContact || pc == MatrixDelta || pc == AfterDelta;
 }
-inline bool gatesEnabled = true, escortEnabled = true, doorsEnabled = true;
+inline bool gatesEnabled = true, escortEnabled = true, doorsEnabled = true, fireEnabled = true;
 struct Counters {
-    unsigned duplicates = 0, gates = 0, resumes = 0, grazes = 0, tracks = 0, doors = 0;
+    unsigned duplicates = 0, gates = 0, resumes = 0, grazes = 0, tracks = 0, doors = 0, hazards = 0;
 };
 inline Counters counters;
 
@@ -76,8 +77,12 @@ inline Address child(Memory m, TriggerRef ref, const char *type) {
 // Mirror one BSMessageQueueMessage for a currently registered listener. The
 // guest still checks receiver lifetime and executes the original handler.
 // Never rebroadcast group messages (which can spawn or retire other actors).
-inline bool enqueue(Memory m, Address sender, Address receiver, unsigned id, unsigned context) {
-    const auto thread = m.word(receiver + 4);
+inline bool enqueue(Memory m, Address sender, Address receiver, unsigned id, unsigned context,
+                    unsigned index = 0) {
+    const auto base = m.word(receiver + 4);
+    if (index > 2 || !Memory::contains(base, 32 * (index + 1)))
+        return false;
+    const auto thread = base + index * 32;
     auto link = m.word(thread + 24);
     for (int i = 0; i < 32 && Memory::contains(link, 16); ++i, link = m.word(link + 8)) {
         const auto reg = m.word(link);
@@ -88,7 +93,7 @@ inline bool enqueue(Memory m, Address sender, Address receiver, unsigned id, uns
             continue;
         const auto tail = m.word(Tail), next = (tail + 1) % 1024;
         if (tail >= 1024 || m.word(Head) >= 1024 || next == m.word(Head) ||
-            m.word(reg + 12) >> 24 || (m.word(reg + 4) & 0xffff) != (m.word(link + 12) & 0xffff))
+            (m.word(reg + 12) >> 24) != index || (m.word(reg + 4) & 0xffff) != (m.word(link + 12) & 0xffff))
             return false;
         const auto row = Queue + 36 * tail;
         const Address words[] = {sender, sender, receiver, thread, m.word(sender + 8), context,
@@ -99,6 +104,103 @@ inline bool enqueue(Memory m, Address sender, Address receiver, unsigned id, uns
         return true;
     }
     return false;
+}
+
+// Day of Infamy. Only the cook's own messages prove that his handoff
+// and the waits preceding each cleanup action have already run.
+constexpr TriggerRef CookStart{0x80328c1c, "MD_Cook_0"}, HandOff{0x80328cf4, "MD_Cook_18"},
+    ClearFirst{0x80328d18, "MD_Cook_21"}, DisableDamage{0x80328d30, "MD_Cook_23"},
+    ClearSecond{0x80328d3c, "MD_Cook_24"}, CookDone{0x80328d54, "MD_Cook_26"};
+constexpr TriggerRef Fires[] = {{0x803285e0, "TCFireTrigCreationX154_11"},
+                                {0x803283d0, "TCFireTrigCreationX154_12"}};
+constexpr TriggerRef Damage{0x803282ec, "ac_trigg_DirectDamageTrigger01"};
+
+inline Address action(Memory m, TriggerRef ref) {
+    const auto obj = m.word(ref.address + 4);
+    return properties(m, ref) && script(m, obj, ref.address, "Action_Message") ? obj : 0;
+}
+
+// As for the square objective, keep only a tagged receipt in unused bytes
+// after the class name. Instant states rewind it together with the queue.
+constexpr unsigned Receipt = 0x434b0000, First = 1, Second = 2, Heat = 4;
+inline Address cookRecord(Memory m, bool init) {
+    const auto obj = action(m, HandOff);
+    if (!obj)
+        return 0;
+    const auto p = m.word(obj) + 60;
+    const auto tag = m.word(p);
+    if ((tag & ~7u) != Receipt && (tag || m.word(p + 4) || m.word(p + 8)))
+        return 0;
+    if (init) {
+        m.putWord(p, Receipt);
+        m.putWord(p + 4, obj);
+        m.putWord(p + 8, m.word(obj + 36));
+    }
+    return m.word(p + 4) == obj && m.word(p + 8) == m.word(obj + 36) ? p : 0;
+}
+template <class Guest> void cookSend(const Guest &cpu, Memory m) {
+    const auto src = cpu.gpr[4], trigger = cpu.gpr[5], id = cpu.gpr[3];
+    if (cpu.lr != 0x800feac4 || !src)
+        return;
+    if (trigger == CookStart.address && id == 390 && src == action(m, CookStart)) {
+        if (auto p = cookRecord(m, false))
+            m.putWord(p + 4, 0); // the sequence restarted before the handoff
+        return;
+    }
+    if (trigger == HandOff.address && id == 391 && src == action(m, HandOff)) {
+        cookRecord(m, true);
+        return;
+    }
+    unsigned mask = 0;
+    if (trigger == ClearFirst.address && id == 43 && src == action(m, ClearFirst))
+        mask = First;
+    if (trigger == DisableDamage.address && id == 52 && src == action(m, DisableDamage))
+        mask = First | Heat;
+    if ((trigger == ClearSecond.address && id == 43 && src == action(m, ClearSecond)) ||
+        (trigger == CookDone.address && id == 327 && src == action(m, CookDone)))
+        mask = First | Heat | Second;
+    if (mask) {
+        if (auto p = cookRecord(m, false))
+            m.putWord(p, Receipt | mask);
+    }
+}
+
+inline void recoverFire(Memory m) {
+    const auto record = cookRecord(m, false);
+    if (!record)
+        return;
+    unsigned pending = m.word(record) & 7;
+    if (!pending)
+        return;
+    auto repair = [&](unsigned bit, Address obj, unsigned thread, unsigned active, TriggerRef from,
+                      unsigned message) {
+        if (!(pending & bit))
+            return;
+        if (obj) {
+            const auto base = m.word(obj + 4);
+            if (!Memory::contains(base, 32 * (thread + 1)))
+                return;
+            if (m.word(base + 32 * thread + 28) >> 16 == active) {
+                auto sender = action(m, from);
+                if (!sender || !enqueue(m, sender, obj, message, 0, thread))
+                    return; // registration or queue not ready
+                ++counters.hazards;
+            }
+        }
+        pending &= ~bit;
+    };
+    // Thread 2 owns the fire lifecycle. Thread 1 owns direct contact damage.
+    // Send to these listeners only, never rebroadcast the group or rerun a gag.
+    if (pending & First)
+        repair(First, child(m, Fires[0], "FireTrigger"), 2, 1, ClearFirst, 43);
+    if (pending & Second)
+        repair(Second, child(m, Fires[1], "FireTrigger"), 2, 1, ClearSecond, 43);
+    if (pending & Heat) {
+        auto obj = m.word(Damage.address + 4);
+        if (properties(m, Damage) && script(m, obj, Damage.address, "DirectDamageTrigger"))
+            repair(Heat, obj, 1, 2, DisableDamage, 52);
+    }
+    m.putWord(record, Receipt | pending);
 }
 
 inline Address objective(Memory m) {
@@ -398,6 +500,14 @@ template <class Guest> bool intercept(Guest &cpu) {
     const auto progress = m.progress();
     if (progress.mission != 1)
         return false;
+    if (progress.level == 1 && fireEnabled && m.word(TriggerCount) == 1103 && !m.word(Mode)) {
+        if (cpu.pc == Send)
+            cookSend(cpu, m);
+        if (cpu.pc == Process && cpu.lr == 0x800f8a68 && cpu.gpr[3] == 1024 &&
+            m.word(Head) == m.word(Tail))
+            recoverFire(m);
+        return false;
+    }
     if (progress.level == 5 && doorsEnabled && (cpu.pc == MatrixDelta || cpu.pc == AfterDelta))
         return kitchen(cpu, m);
     if (progress.level != 2 || m.word(TriggerCount) != 1361)

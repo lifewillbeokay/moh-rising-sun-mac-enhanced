@@ -7,6 +7,7 @@
 #include "Navigation.hpp"
 #include "Behavior.hpp"
 #include "Progression.hpp"
+#include "Companions.hpp"
 #include "Scoring.hpp"
 #include "Performance.hpp"
 #include "Saves.hpp"
@@ -528,6 +529,11 @@ int run(const std::vector<fs::path> &discs, const Options &options) {
         enhanced::progression::gatesEnabled = !std::getenv("RISING_SUN_ORIGINAL_GATES");
         enhanced::progression::escortEnabled = !std::getenv("RISING_SUN_ORIGINAL_ESCORT");
         enhanced::progression::doorsEnabled = !std::getenv("RISING_SUN_ORIGINAL_KITCHEN");
+        enhanced::progression::fireEnabled = !std::getenv("RISING_SUN_ORIGINAL_COOK");
+        enhanced::companions::squad = {};
+        enhanced::companions::counters = {};
+        enhanced::companions::retryEnabled = !std::getenv("RISING_SUN_ORIGINAL_BUMP");
+        enhanced::companions::yieldEnabled = !std::getenv("RISING_SUN_ORIGINAL_AIM_YIELD");
         enhanced::navigation::counters = {};
         enhanced::navigation::retreatEnabled = !std::getenv("RISING_SUN_ORIGINAL_RETREAT");
         enhanced::navigation::recoveryEnabled = !std::getenv("RISING_SUN_ORIGINAL_RECOVERY");
@@ -753,6 +759,9 @@ int run(const std::vector<fs::path> &discs, const Options &options) {
             std::fprintf(stderr, "[progression] duplicates=%u gates=%u resumes=%u grazes=%u tracks=%u doors=%u\n",
                          mission.duplicates, mission.gates, mission.resumes, mission.grazes,
                          mission.tracks, mission.doors);
+            const auto &squad = enhanced::companions::counters;
+            std::fprintf(stderr, "[companions] expired=%u retries=%u checks=%u yields=%u steps=%u hazards=%u\n",
+                         squad.expired, squad.retries, squad.checks, squad.yields, squad.steps, mission.hazards);
             const auto &ai = enhanced::navigation::counters;
             std::fprintf(stderr, "[navigation] walks=%u retreats=%u retries=%u crossings=%u\n",
                          ai.walks, ai.retreats, ai.retries, ai.crossings);

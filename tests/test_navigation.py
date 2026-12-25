@@ -17,6 +17,15 @@ class NavigationTests(unittest.TestCase):
             ["c++", "-std=c++17", "-Wall", "-Wextra", "-Werror", src, "-o", cls.binary], check=True
         )
 
+    def test_buddy_expiry_cooldown_and_bounded_retry(self):
+        subprocess.run([self.binary, "contact"], check=True)
+
+    def test_aim_dwell_occlusion_and_safe_sidestep(self):
+        subprocess.run([self.binary, "yield"], check=True)
+
+    def test_buddy_session_and_actor_guards(self):
+        subprocess.run([self.binary, "buddy-guards"], check=True)
+
     def test_door_height_and_clearance(self):
         subprocess.run([self.binary, "retreat"], check=True)
 
