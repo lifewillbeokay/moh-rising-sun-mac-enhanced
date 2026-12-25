@@ -67,9 +67,10 @@ mission transitions and multiplayer still need more testing.
   and split screen stay in 4:3. Try **Game timing → Performance** for
   demanding battles or **Movies & loading art → Bicubic** for smoother
   upscaling. Both are optional.
-- **Smooth Motion.** The experimental [60 FPS display mode](docs/SmoothMotion.md)
-  draws an extra 3D view between game updates in solo play. The game still
-  targets 29.97 updates per second. This option starts off.
+- **Smooth Motion.** Try [Native](docs/NativeRendering.md) for extra 3D
+  views at up to 120 Hz, or [60 FPS](docs/SmoothMotion.md) for one extra
+  view per game update. Both are experimental and depend on GPU headroom.
+  Solo gameplay still targets 29.97 updates per second. Smooth Motion starts off.
 - **Campaign.** [Companions can step out of doorways](docs/Navigation.md).
   [AI fixes](docs/Behavior.md) also cover delayed sounds, mounted guns
   and backtracking through companion zones.

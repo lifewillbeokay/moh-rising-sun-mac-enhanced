@@ -31,18 +31,25 @@ def fake_launch(case, directory, binary, state, *, extra_env):
             "drawable=500 compile=0 gpu=9500 draws=1046 builds=1",
             f"[shown] update={n} middle=0 us={n*33334}",
         ])
-        if extra_env["RISING_SUN_PRESENTATION"] == "2":
+        if extra_env["RISING_SUN_PRESENTATION"] in ("2", "3"):
             lines.append(f"[shown] update={n} middle=1 us={n*33334-16667}")
             lines.append(f"[motion] update={n} accepted=8 poses=10 changed=4 pair=1")
+        if extra_env["RISING_SUN_PRESENTATION"] == "3":
+            lines.append(f"[native-scene] update={n} samples=1 draws=54 poses=4 worker=1")
     return "\n".join(lines)
 
 
 class BenchmarkTests(unittest.TestCase):
     def test_cumulative_switches(self):
-        for stage, disabled in enumerate([3, 2, 1, 0, 0, 0]):
+        for stage, disabled in enumerate([3, 2, 1, 0, 0, 0, 0]):
             env = bench.switches(stage)
             self.assertEqual(env.pop("RISING_SUN_BATCH_STATS"), "1")
-            self.assertEqual(env.pop("RISING_SUN_PRESENTATION"), "000012"[stage])
+            self.assertEqual(env.pop("RISING_SUN_PRESENTATION"), "0000123"[stage])
+            if stage < 6:
+                self.assertEqual(env.pop("RISING_SUN_NO_NATIVE_RENDERER"), "1")
+            else:
+                self.assertEqual(env.pop("RISING_SUN_SKIN_STATS"), "1")
+                self.assertEqual(env.pop("RISING_SUN_MATERIAL_STATS"), "1")
             self.assertEqual(env, {f"RISING_SUN_NO_{key}_OPT": "1"
                                    for key in ["NATIVE", "DISPATCH", "BATCH"][:disabled]})
 
@@ -86,6 +93,33 @@ class BenchmarkTests(unittest.TestCase):
                 self.assertEqual(call.args[2], binary)
                 self.assertEqual(call.kwargs["extra_env"], bench.switches(row["stage"]))
             return status, report
+
+    def test_native_stage_requires_scene_work_in_the_measured_interval(self):
+        status, report = self.replay([5, 6])
+        self.assertEqual(status, 0)
+        reference, native = report["runs"]
+        self.assertEqual(reference["display"]["scene_draws"], 0)
+        self.assertEqual(native["display"]["worker_draws"], 54 * 150)
+        self.assertEqual(native["display"]["scene_poses"], 4 * 150)
+
+        def missing(*args, **kwargs):
+            return fake_launch(*args, **kwargs).replace("[native-scene]", "[other]")
+
+        self.assertEqual(self.replay([6], launch=missing)[0], 1)
+
+    def test_native_samples_ignore_pipeline_builds_and_incomplete_lines(self):
+        log = """[materials] pipeline=1
+[geometry] update=2 draws=200 vertexHits=155 indexHits=193
+[materials] draws=90 native=81 indices=900 native_indices=818
+[skin] uploads=90 rejected=1 draws=82 fallback=2 weighted=600 tween=43 indices=6000
+[materials] pipeline=0
+[geometry] update=3 draws=300 vertexHits=244 indexHits=277
+[skin] uploads=101"""
+        samples = bench.native_samples(log)
+        self.assertEqual(samples["geometry"]["vertexHits"], 244)
+        self.assertEqual(samples["materials"]["native_indices"], 818)
+        self.assertEqual(samples["skin"]["tween"], 43)
+        self.assertEqual(bench.native_samples("[materials] pipeline=1"), {})
 
     def test_subset_reverses_and_compares_by_case_and_round(self):
         status, report = self.replay([0, 3, 5], repeat=2)

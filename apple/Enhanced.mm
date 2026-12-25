@@ -433,7 +433,7 @@ Pad readPad(GCExtendedGamepad *p) {
             @[ @"Pause on focus loss", session->autoPause ? @"On" : @"Off" ],
             @[ @"Game timing", @[ @"Original", @"Enhanced", @"Performance" ][int(session->timing.load())] ],
             @[ @"Movies & loading art", session->filterMedia ? @"Bicubic" : @"Original" ],
-            @[ @"Smooth Motion", @[ @"Off", @"Independent · 30 FPS", @"60 FPS · Experimental" ][session->presentation.load()] ]
+            @[ @"Smooth Motion", @[ @"Off", @"Independent · 30 FPS", @"60 FPS · Experimental", @"Native · 60–120 FPS" ][session->presentation.load()] ]
         ][row];
     if (row == options.rows() - 1)
         return @[ @"Restore defaults", @"This tab only" ];
@@ -702,7 +702,7 @@ Pad readPad(GCExtendedGamepad *p) {
             session->filterMedia = !session->filterMedia;
             break;
         case 12:
-            session->presentation = (session->presentation.load() + 1) % 3;
+            session->presentation = (session->presentation.load() + 1) % 4;
             ++session->motionEpoch;
             break;
         }
@@ -1205,9 +1205,9 @@ Pad readPad(GCExtendedGamepad *p) {
         ok &= session->filterMedia == before;
         options.row = 12;
         const int original = session->presentation;
-        for (int i = 1; i <= 3; ++i) {
+        for (int i = 1; i <= 4; ++i) {
             [self choose];
-            ok &= session->presentation == (original + i) % 3;
+            ok &= session->presentation == (original + i) % 4;
         }
         [self pad:state back:true];
         [self pad:Pad {} back:false];
@@ -1524,6 +1524,11 @@ Pad readPad(GCExtendedGamepad *p) {
     if (shouldPause != session->pause.owned)
         pauseFor(*session, shouldPause);
     [self refreshLabels:now];
+    // Read AppKit display properties on the main thread, including after a window move.
+    if (session->presentation == 3) {
+        const int hz = int(window.screen.maximumFramesPerSecond);
+        session->displayHz = hz > 0 ? hz : 60;
+    }
     const bool visible = (window.occlusionState & NSWindowOcclusionStateVisible) != 0;
     if (session->visible.load() != visible) {
         session->visible = visible;
@@ -1653,7 +1658,7 @@ void configure(Session &session) {
         else if (std::getenv("RISING_SUN_PERFORMANCE"))
             session.timing = Timing::Performance;
         if (const char *mode = std::getenv("RISING_SUN_PRESENTATION"))
-            session.presentation = std::clamp(std::atoi(mode), 0, 2);
+            session.presentation = std::clamp(std::atoi(mode), 0, 3);
         session.filterMedia = std::getenv("RISING_SUN_FILTER_MEDIA") != nullptr;
         if (session.replay && std::getenv("RISING_SUN_WIDE")) {
             session.aspect = 2;
@@ -1687,7 +1692,7 @@ void configure(Session &session) {
         session.timing = Timing(std::clamp([prefs[@"timing"] intValue], 0, 2));
     else if (prefs[@"boost"] && ![prefs[@"boost"] boolValue])
         session.timing = Timing::Original;
-    session.presentation = std::clamp([prefs[@"presentation"] intValue], 0, 2);
+    session.presentation = std::clamp([prefs[@"presentation"] intValue], 0, 3);
     session.filterMedia = [prefs[@"filterMedia"] boolValue];
     if (prefs[@"lookGain"])
         in.lookGain = std::clamp([prefs[@"lookGain"] doubleValue], 0.5, 2.0);

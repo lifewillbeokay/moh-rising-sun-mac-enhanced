@@ -47,7 +47,7 @@ Open **F1 → Display** to cycle these settings.
 | Pause on focus loss | Pause while another app has focus. Settings always pause play. |
 | Game timing | Enhanced is the default. Try Performance if a solo mission drops to 20 FPS. Original restores GameCube timing. |
 | Movies & loading art | Choose Bicubic to smooth supported movie frames and loading art at the selected scale. Original keeps the standard filter. |
-| Smooth Motion | Off by default. Independent uses a separate display worker at the game rate. 60 FPS adds intermediate 3D views during solo play. |
+| Smooth Motion | Off by default. Independent uses a separate display worker at the game rate. 60 FPS adds one intermediate view. Native targets up to three on a fast display. |
 
 **Performance** gives the game more time to finish CPU and graphics commands
 between video updates. It keeps the selected resolution and anti-aliasing.
@@ -61,8 +61,10 @@ of the source. In-engine scenes use the ordinary 3D resolution setting.
 The black panel around objectives follows the first and last lines. The
 yellow flash after defending the California covers the full widescreen view.
 
-**Smooth Motion** is experimental. Select **60 FPS** on a 60 Hz or faster
-display. The game continues to process input and simulate the world at
+**Smooth Motion** is experimental. Select **Native** for the
+[Metal scene renderer](NativeRendering.md). On a 60, 90 or 120 Hz screen
+it targets roughly 60, 90 or 120 presentations per second, respectively.
+**60 FPS** keeps the original single intermediate view. The game continues to process input and simulate the world at
 about 30 updates per second. Some characters, effects and UI elements
 still move at that rate. The app skips intermediate views during heavy
 GPU load or scene changes. If motion looks uneven or controls feel late,

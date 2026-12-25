@@ -1,6 +1,7 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 #pragma once
 #include "DisplayMetal.hpp"
+#include "SkinMetal.hpp"
 #include <cstring>
 
 namespace enhanced::motion {
@@ -23,12 +24,14 @@ struct Draw {
     unsigned vsOffset, psOffset;
     unsigned vertexMask, fragmentMask;
     unsigned bytes, length;
+    unsigned skin = 0;
     bool gx;
     MTLPrimitiveType prim;
     unsigned vertex, first, count;
 
     void replay(id<MTLRenderCommandEncoder> enc, id<MTLBuffer> uniforms,
-                const unsigned char *storage, const Draw *prior = nullptr) const {
+                const unsigned char *storage, const Draw *prior = nullptr,
+                float fraction = .5f) const {
         // Bind everything on the first draw of each encoder. Adjacent world
         // meshes often share all fixed state, samplers and vertex storage.
         if (!prior || pipeline != prior->pipeline)
@@ -55,6 +58,8 @@ struct Draw {
         if ((vertexMask & 1) && (!prior || !(prior->vertexMask & 1) || prior->vertices != vertices))
             [enc setVertexBuffer:vertices offset:0 atIndex:0];
         if (gx) {
+            if (vertexMask & 8)
+                enhanced::skin::replay(enc, storage + skin, fraction);
             if (vertexMask & 4)
                 [enc setVertexBytes:storage + bytes length:length atIndex:2];
             auto buffer = vs ? vs : uniforms;

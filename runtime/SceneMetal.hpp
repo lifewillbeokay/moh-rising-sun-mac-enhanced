@@ -1,6 +1,6 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 #pragma once
-#include "ReplayMetal.hpp"
+#include "NativeSceneMetal.hpp"
 #include "Core/System.h"
 #include "Core/HW/Memmap.h"
 #include "VideoCommon/GeometryShaderManager.h"
@@ -16,7 +16,14 @@ struct Scene {
     std::vector<Constants> constants;
     std::vector<Draw> draws;
     std::vector<unsigned char> bytes;
+    struct Targets {
+        Surface color, depth, resolved, xfb;
+    };
     Surface color, depth, resolved, xfb;
+    std::array<Targets, MaxExtra - 1> additional;
+    std::vector<NativePass::Transform> moves;
+    unsigned samples = 1;
+    bool native = false;
     MRCOwned<MTLRenderPassDescriptor *> descriptor;
     enum Pass { None, Scene3D, Copy, Screen } pass = None;
     unsigned epoch = 0, vo = 0, po = 0;
@@ -24,14 +31,20 @@ struct Scene {
 
     void reset() {
         history.reset();
+        moves.clear();
+        draws.clear();
+        bytes.clear();
+        constants.clear();
         descriptor.Reset();
         pass = None;
         valid = ready = false;
         color = depth = resolved = xfb = {};
+        additional = {};
     }
     void begin(MTLRenderPassDescriptor *src, bool efb) {
         pass = None;
-        if (requested() != Smooth) {
+        const int mode = requested();
+        if (mode < Smooth) {
             if (color.image)
                 reset();
             return;
@@ -43,9 +56,12 @@ struct Scene {
             return;
         }
         const auto generation = play::session->motionEpoch.load();
-        if (epoch != generation) {
+        const unsigned count = mode == Native ? display.budget.limit(play::session->displayHz) : 1;
+        if (epoch != generation || native != (mode == Native) || samples != count) {
             reset();
             epoch = generation;
+            samples = count;
+            native = mode == Native;
         }
         auto texture = src.colorAttachments[0].texture;
         if (!texture || src.colorAttachments[1].texture || src.colorAttachments[0].resolveTexture)
@@ -57,11 +73,21 @@ struct Scene {
                 reset();
             if (!color.match(texture) || !depth.match(src.depthAttachment.texture))
                 return;
+            for (unsigned i = 1; i < samples; ++i) {
+                auto &t = additional[i-1];
+                if (!t.color.match(texture) || !t.depth.match(src.depthAttachment.texture)) {
+                    reset();
+                    return;
+                }
+            }
             pass = Scene3D;
         } else if (copyingDisplay && color.image) {
             pass = Copy;
         } else if (display.writing && display.writing->real.Get() == texture &&
-                   display.writing->middle && ready) {
+                   display.writing->samples[0] && ready) {
+            for (unsigned i = 1; i < samples; ++i)
+                if (!display.writing->samples[i])
+                    return;
             pass = Screen;
         } else {
             return;
@@ -70,6 +96,7 @@ struct Scene {
         draws.clear();
         bytes.clear();
         constants.clear();
+        moves.clear();
         descriptor = MRCTransfer((MTLRenderPassDescriptor *)[src copy]);
         auto desc = descriptor.Get();
         desc.visibilityResultBuffer = nil;
@@ -79,7 +106,7 @@ struct Scene {
             if (desc.stencilAttachment.texture)
                 desc.stencilAttachment.texture = depth.image;
         } else if (pass == Screen) {
-            desc.colorAttachments[0].texture = display.writing->middle;
+            desc.colorAttachments[0].texture = display.writing->samples[0];
         }
     }
 
@@ -114,14 +141,18 @@ struct Scene {
             key ^= d.count * 0x9e3779b9u;
         VertexShaderConstants next = v;
         bool any = false;
-        if (!slots) {
-            any = history.interpolate(key, v.posnormalmatrix.data(), next.posnormalmatrix.data(),
-                world && std::abs(v.posnormalmatrix[2][3]) > 0.1f);
-        } else {
-            for (unsigned i = 0; i < slots; ++i)
-                any |= history.interpolate(key, v.transformmatrices.data() + 3 * i,
-                                           next.transformmatrices.data() + 3 * i,
-                                           world && std::abs(v.transformmatrices[3*i+2][3]) > .1f);
+        for (unsigned i = 0; i < std::max(1u, slots); ++i) {
+            const auto *src = slots ? v.transformmatrices.data() + 3*i : v.posnormalmatrix.data();
+            auto *dst = slots ? next.transformmatrices.data() + 3*i : next.posnormalmatrix.data();
+            if (!history.interpolate(key, src, dst, world && std::abs(src[2][3]) > .1f,
+                                     native ? 0.f : .5f))
+                continue;
+            any = true;
+            if (native) {
+                const auto offset = sizeof(Constants) * constants.size() +
+                                    (reinterpret_cast<uintptr_t>(dst) - reinterpret_cast<uintptr_t>(&next));
+                moves.push_back({offset, {dst[0], dst[1], dst[2]}, {src[0], src[1], src[2]}});
+            }
         }
         if (any) {
             d.vs = nil;
@@ -206,6 +237,8 @@ struct Scene {
         d.vertex = vertex;
         d.gx = gx;
         if (gx) {
+            if (d.vertexMask & 8)
+                d.skin = enhanced::skin::record(bytes);
             if (d.vertexMask & 4) {
                 auto &g = Core::System::GetInstance().GetGeometryShaderManager().constants;
                 d.bytes = bytes.size();
@@ -217,7 +250,7 @@ struct Scene {
             d.ps = cur.fragment_buffers[0];
             d.vsOffset = vo;
             d.psOffset = po;
-            if (pass == Scene3D && indexed)
+            if (pass == Scene3D && indexed && !((d.vertexMask & 8) && skin::interpolated()))
                 tween(d, v, slots);
         } else if (state.utility_uniform_size && (d.vertexMask & 2 || d.fragmentMask & 1)) {
             d.bytes = bytes.size();
@@ -225,6 +258,50 @@ struct Scene {
             auto *start = state.utility_uniform.get();
             bytes.insert(bytes.end(), start, start + d.length);
         }
+    }
+
+    bool publish(id<MTLCommandBuffer> cmd, Pass kind, MRCOwned<MTLRenderPassDescriptor *> desc) {
+        NativePass packet;
+        packet.count = samples;
+        if (kind == Scene3D && play::session->profiling)
+            packet.update = play::session->logical;
+        packet.views[0].pass = std::move(desc);
+        const bool resolve = kind == Copy && !consumed;
+        const bool useResolve = color.source.Get().sampleCount > 1 && !resolve;
+        if (kind == Screen)
+            packet.views[0].input = xfb.image;
+        if (kind == Copy)
+            packet.views[0].input = useResolve ? resolved.image : color.image;
+        for (unsigned i = 1; i < samples; ++i) {
+            auto &t = additional[i-1];
+            auto &view = packet.views[i];
+            view.pass = MRCTransfer((MTLRenderPassDescriptor *)[packet.views[0].pass.Get() copy]);
+            auto target = view.pass.Get();
+            if (kind == Scene3D) {
+                target.colorAttachments[0].texture = t.color.image;
+                target.depthAttachment.texture = t.depth.image;
+                if (target.stencilAttachment.texture)
+                    target.stencilAttachment.texture = t.depth.image;
+            } else if (kind == Copy) {
+                auto &dest = resolve ? t.resolved : t.xfb;
+                if (!dest.match(resolve ? resolved.source.Get() : xfb.source.Get()))
+                    return false;
+                target.colorAttachments[0].texture = dest.image;
+                view.input = useResolve ? t.resolved.image : t.color.image;
+            } else {
+                target.colorAttachments[0].texture = display.writing->samples[i];
+                view.input = t.xfb.image;
+            }
+            if (kind != Scene3D && !view.input)
+                return false;
+        }
+        packet.transforms.swap(moves);
+        if (!packet.allocate(cmd.device, constants.data(), sizeof(Constants) * constants.size()))
+            return false;
+        packet.draws.swap(draws);
+        packet.bytes.swap(bytes);
+        sceneQueue.pending.push_back(std::move(packet));
+        return true;
     }
 
     void finish(id<MTLCommandBuffer> cmd) {
@@ -248,14 +325,26 @@ struct Scene {
                 std::fprintf(stderr, "[motion] update=%u accepted=%u poses=%u changed=%u pair=%d\n",
                              tick, history.accepted, history.attempted, history.changed, ready);
             history.advance(tick);
-            valid = valid || seedHistory(cmd, color, depth);
+            if (!valid) {
+                sceneQueue.barrier(cmd);
+                valid = seedHistory(cmd, color, depth);
+                for (unsigned i = 1; valid && i < samples; ++i)
+                    valid = seedHistory(cmd, additional[i-1].color, additional[i-1].depth);
+            }
             // A rejected pair has no screen pass to consume a display copy.
             if (!ready)
                 return;
         }
         if (kind == Screen) {
-            display.pair = ready;
+            display.views = ready ? samples : 0;
             ready = false;
+        }
+        if (native) {
+            if (!publish(cmd, kind, std::move(desc))) {
+                valid = ready = false;
+                display.views = 0;
+            }
+            return;
         }
         MRCOwned<id<MTLBuffer>> uniforms;
         if (!constants.empty()) {

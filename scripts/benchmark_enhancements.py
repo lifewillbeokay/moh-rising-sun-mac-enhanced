@@ -15,7 +15,7 @@ else:
     import performance as perf
 
 
-STAGES = ("baseline", "batch", "dispatch", "native", "independent", "smooth")
+STAGES = ("baseline", "batch", "dispatch", "native", "independent", "smooth", "scene")
 
 
 def switches(stage):
@@ -23,6 +23,10 @@ def switches(stage):
     for number, name in enumerate(("BATCH", "DISPATCH", "NATIVE"), 1):
         if stage < number:
             env[f"RISING_SUN_NO_{name}_OPT"] = "1"
+    if stage < 6:
+        env["RISING_SUN_NO_NATIVE_RENDERER"] = "1"
+    else:
+        env.update(RISING_SUN_MATERIAL_STATS="1", RISING_SUN_SKIN_STATS="1")
     return env
 
 
@@ -42,11 +46,15 @@ def presentation(log, case):
     gaps = sorted((b - a) / 1000 for a, b in zip(shown, shown[1:]))
     duration = shown[-1] - shown[0] if shown else 0
     motion = list(rows(r"^\[motion\] update=(\d+) accepted=(\d+) poses=(\d+) changed=(\d+) pair=([01])$"))
+    scenes = list(rows(r"^\[native-scene\] update=(\d+) samples=(\d+) draws=(\d+) poses=(\d+) worker=([01])$"))
     # Only include complete batch logging intervals. Use timing.draws_mean
     # from perf.measure for the exact window including both partial intervals.
     batches = [r for r in rows(r"^\[batch\] (\d+)\.\.(\d+) draws=(\d+) fused=(\d+)$") if r[1] <= end]
     return dict(
         presented_fps=1e6 * len(gaps) / duration if duration else None,
+        scene_draws=sum(samples * draws for _, samples, draws, _, _ in scenes),
+        worker_draws=sum(samples * draws for _, samples, draws, _, worker in scenes if worker),
+        scene_poses=sum(poses for _, _, _, poses, _ in scenes),
         presented=len(shown), dropped=len(frames) - len(shown),
         middle=sum(mid for _, mid, us in frames if us),
         missing_real=end - start - len({n for n, mid, _ in frames if not mid}),
@@ -57,6 +65,18 @@ def presentation(log, case):
         batch_updates=sum(r[1] - r[0] for r in batches),
         batch_draws=sum(r[2] for r in batches), fused=sum(r[3] for r in batches),
     )
+
+
+def native_samples(log):
+    # These periodic counters have different sampling intervals and can
+    # reset on a restore. Preserve the final complete sample of each
+    # subsystem separately from the per-update, windowed display metrics.
+    samples = {}
+    for match in re.finditer(r"^\[(geometry|materials|skin)\] (.+)$", log, re.M):
+        row = {k: int(v) for k, v in re.findall(r"(\w+)=(\d+)", match[2])}
+        if "draws" in row:
+            samples[match[1]] = row
+    return samples
 
 
 def compare(result, baseline, label):
@@ -89,12 +109,16 @@ def trial(result, directory, binary):
     state = perf.LIBRARY / (case["sha256"] + ".sav")
     log = perf.launch(case, directory, binary, state, extra_env=result["switches"])
     display = result["display"] = presentation(log, case)
+    if stage == 6:
+        result["native_samples"] = native_samples(log)
     if display["presented_fps"] is None:
         errors.append("Insufficient presentation timestamps")
     if display["missing_real"]:
         errors.append(f"Missing real frame callbacks: {display['missing_real']}")
-    if stage == 5 and not (display["pairs"] and display["middle"] and display["changed"]):
+    if stage >= 5 and not (display["pairs"] and display["middle"] and display["changed"]):
         errors.append("No evidence of paired scenes and presented intermediate frames")
+    if stage == 6 and not (display["scene_draws"] and display["scene_poses"]):
+        errors.append("No native scene passes with motion")
     if stage < 5 and display["middle"]:
         errors.append("Unexpected intermediate frames")
     try:
