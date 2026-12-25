@@ -8,8 +8,8 @@ import subprocess
 ROOT = Path(__file__).resolve().parents[1]
 SOURCE = re.compile(
     r"(?:README\.md|AGENTS\.md|LICENSE|\.gitignore|"
-    r"(?:tests/media\.mm|tests/(?:worker|enhanced|navigation|behavior|scoring)\.cpp|docs/[\w-]+\.md|scripts/[\w-]+\.(?:py|sh)|tests/test_[\w-]+\.py|"
-    r"config/GR8E69\.json|apple/(?:Classic\.cmake|Info\.plist|(?:Main|Enhanced)\.mm)|"
+    r"(?:tests/(?:media|motion)\.mm|tests/(?:worker|enhanced|batch|dispatch|native|navigation|behavior|scoring)\.cpp|docs/[\w-]+\.md|scripts/[\w-]+\.(?:py|sh)|tests/test_[\w-]+\.py|"
+    r"config/GR8E69\.json|apple/(?:(?:Classic|Batch|Dispatch)\.cmake|Info\.plist|(?:Main|Enhanced)\.mm)|"
     r"runtime/[\w-]+\.(?:cpp|hpp)))"
 )
 

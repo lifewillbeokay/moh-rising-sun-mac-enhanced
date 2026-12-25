@@ -53,6 +53,9 @@ function(classic_idle)
     set(needle "m_module->dispatch(&m_guest, linked_dispatch_address);")
     string(REPLACE "${needle}" [=[if (!(!lockstep_enabled && !m_has_rel_modules &&
                 !m_direct_boundary_enabled && enhanced::interrupts::handle(m_guest)) &&
+              !(enhanced::native::candidate(linked_dispatch_address) && !lockstep_enabled &&
+                !m_has_rel_modules && !m_direct_boundary_enabled && !IsDebuggingEnabled() &&
+                !ppc.m_enable_dcache && !ppc.Exceptions && enhanced::native::handle(m_guest)) &&
               !(enhanced::scoring::boundary(linked_dispatch_address) &&
                 !lockstep_enabled && !m_has_rel_modules && !m_direct_boundary_enabled &&
                 !m_guest.host_call && enhanced::scoring::intercept(m_guest)) &&
@@ -72,8 +75,9 @@ function(classic_idle)
     if(hooked STREQUAL routed)
         message(FATAL_ERROR "GR8E69 dispatch boundary missing")
     endif()
+    include("${CMAKE_CURRENT_FUNCTION_LIST_DIR}/Dispatch.cmake")
     set(overlay "${CMAKE_BINARY_DIR}/classic_run.cpp")
-    file(CONFIGURE OUTPUT "${overlay}" CONTENT "#include \"Worker.hpp\"\n#include \"Dispatch.hpp\"\n#include \"Interrupts.hpp\"\n#include \"Navigation.hpp\"\n#include \"Behavior.hpp\"\n#include \"Scoring.hpp\"\n@hooked@" @ONLY)
+    file(CONFIGURE OUTPUT "${overlay}" CONTENT "#include \"Worker.hpp\"\n#include \"Dispatch.hpp\"\n#include \"Interrupts.hpp\"\n#include \"Native.hpp\"\n#include \"Navigation.hpp\"\n#include \"Behavior.hpp\"\n#include \"Scoring.hpp\"\n@hooked@" @ONLY)
     set_source_files_properties("${src}" TARGET_DIRECTORY core PROPERTIES HEADER_FILE_ONLY TRUE)
     set_source_files_properties("${overlay}" TARGET_DIRECTORY core PROPERTIES
         INCLUDE_DIRECTORIES "${CMAKE_CURRENT_FUNCTION_LIST_DIR}/../runtime")
@@ -144,6 +148,9 @@ function(enhanced_source target relative digest header)
         set(content "${updated}")
         math(EXPR i "${i} + 2")
     endwhile()
+    if(relative STREQUAL "VideoCommon/VertexManagerBase.cpp")
+        enhanced_batch_hooks(content)
+    endif()
     get_filename_component(name "${src}" NAME)
     set(output "${CMAKE_BINARY_DIR}/enhanced_${name}")
     file(CONFIGURE OUTPUT "${output}" CONTENT "#include \"${header}\"\n@content@" @ONLY)
@@ -152,6 +159,8 @@ function(enhanced_source target relative digest header)
         INCLUDE_DIRECTORIES "${CMAKE_CURRENT_FUNCTION_LIST_DIR}/../runtime")
     target_sources(${target} PRIVATE "${output}")
 endfunction()
+
+include("${CMAKE_CURRENT_LIST_DIR}/Batch.cmake")
 
 function(enhanced_cache_lines)
     enhanced_source(core Core/PowerPC/StaticRecomp/StaticRecompCore_SMC.cpp
@@ -386,11 +395,18 @@ function(enhanced_menu_quad)
         "vertex_shader_manager.SetConstants(texture_names, xf_state_manager);"
         [=[vertex_shader_manager.SetConstants(texture_names, xf_state_manager);
   if (enhanced::play::session &&
-      (enhanced::play::session->pausedView || enhanced::presentation::panel.bottom > 0) &&
+      (enhanced::play::session->pausedView || enhanced::play::session->wide ||
+       enhanced::presentation::panel.bottom > 0) &&
       xfmem.projection.type == ProjectionType::Orthographic &&
       m_index_generator.GetNumVerts() == 4)
   {
     const auto& decl = VertexLoaderManager::GetCurrentVertexFormat()->GetVertexDeclaration();
+    if (xfmem.projection.rawProjection[4] < 0 && decl.stride == 16 &&
+        decl.position.enable && decl.position.type == ComponentFormat::Float &&
+        decl.position.offset == 0 && decl.position.components == 3 && decl.colors[0].enable &&
+        decl.colors[0].offset == 12 && !decl.texcoords[0].enable &&
+        m_cur_buffer_pointer - m_base_buffer_pointer == 64)
+      enhanced::presentation::widenFlash(*enhanced::play::session, m_base_buffer_pointer);
     if (decl.stride == 24 && decl.position.enable && decl.position.type == ComponentFormat::Float &&
         decl.position.offset == 0 && decl.position.components >= 2 && decl.colors[0].enable &&
         decl.texcoords[0].enable && m_cur_buffer_pointer - m_base_buffer_pointer == 4 * decl.stride)
@@ -464,6 +480,15 @@ cmake_language(DEFER CALL enhanced_yield)
 function(enhanced_xfb)
     enhanced_source(videocommon VideoCommon/TextureCacheBase.cpp
         fd24659fb68b5114d4d37284771af0c0193e73c17a3ebc2745daf3039142d832 Xfb.hpp
+        [=[#include "VideoCommon/TextureCacheBase.h"]=]
+        [=[#include "VideoCommon/TextureCacheBase.h"
+#include "Motion.hpp"]=]
+        [=[      CopyEFBToCacheEntry(entry, is_depth_copy, srcRect, scaleByHalf, linear_filter, dstFormat,]=]
+        [=[      enhanced::motion::copyingDisplay = is_xfb_copy;
+      CopyEFBToCacheEntry(entry, is_depth_copy, srcRect, scaleByHalf, linear_filter, dstFormat,]=]
+        [=[                          GetVRAMCopyFilterCoefficients(filter_coefficients));]=]
+        [=[                          GetVRAMCopyFilterCoefficients(filter_coefficients));
+      enhanced::motion::copyingDisplay = false;]=]
         [=[      UninitializeXFBMemory(dst, dstStride, bytes_per_row, num_blocks_y);]=]
         [=[      if (enhanced::dispatch::enabled)
         enhanced::xfb::fill(dst, dstStride, bytes_per_row, num_blocks_y);
@@ -474,10 +499,45 @@ cmake_language(DEFER CALL enhanced_xfb)
 
 # Observe existing Metal waits and command completions without adding fences.
 function(enhanced_metal_timing)
+    enhanced_source(videocommon VideoCommon/PerformanceMetrics.cpp
+        c7dc0f42419a3135c2d45ceb52b767378b6f0f6a646623a7e0360492d84e3707 Motion.hpp
+        [=[        ImGui::TextColored(ImVec4(r, g, b, 1.0f), "FPS:%7.2lf", fps);]=]
+        [=[      {
+        int shown = enhanced::motion::shownTenths.load();
+        if (shown && enhanced::motion::requested())
+          ImGui::TextColored(ImVec4(r, g, b, 1.0f), "Display %.1f / Game %.1f FPS", shown * 0.1, fps);
+        else
+          ImGui::TextColored(ImVec4(r, g, b, 1.0f), "FPS:%7.2lf", fps);
+      }]=])
     enhanced_source(videometal VideoBackends/Metal/MTLGfx.mm
         4321849065052be71571541050e4d64205f7a1adb5dfab42ad9b9618f48ca948 MetalTiming.hpp
+        [=[#include "VideoBackends/Metal/MTLGfx.h"]=]
+        [=[#include "VideoBackends/Metal/MTLGfx.h"
+#include "DisplayMetal.hpp"]=]
+        [=[Metal::Gfx::~Gfx() = default;]=]
+        [=[Metal::Gfx::~Gfx() { enhanced::motion::display.drain(); }]=]
         [=[m_drawable = MRCRetain([m_layer nextDrawable]);]=]
-        [=[{ enhanced::perf::Timer timer(enhanced::perf::local.drawable); m_drawable = MRCRetain([m_layer nextDrawable]); }]=]
+        [=[if (auto image = enhanced::motion::display.begin(m_layer))
+    {
+      m_backbuffer->UpdateBackbufferTexture(image);
+      SetAndClearFramebuffer(m_backbuffer.get(), clear_color);
+      return true;
+    }
+    { enhanced::perf::Timer timer(enhanced::perf::local.drawable); m_drawable = MRCRetain([m_layer nextDrawable]); }]=]
+        [=[    if (m_drawable)
+    {]=]
+        [=[    if (enhanced::motion::display.writing)
+    {
+      m_backbuffer->UpdateBackbufferTexture(nullptr);
+      enhanced::motion::display.submitted(g_state_tracker->GetRenderCmdBuf());
+      g_state_tracker->FlushEncoders();
+      enhanced::motion::display.submit(g_queue, m_layer);
+      return;
+    }
+    if (m_drawable)
+    {
+      if (auto *s = enhanced::play::session; s && s->profiling)
+        enhanced::motion::observe(m_drawable, s->logical, false, true);]=]
         [=[auto lib = MRCTransfer([g_device newLibraryWithSource:]=]
         [=[enhanced::perf::Timer timer(enhanced::perf::local.compile);
       auto lib = MRCTransfer([g_device newLibraryWithSource:]=])
@@ -490,13 +550,45 @@ function(enhanced_metal_timing)
         79f8f187dd10b4776090b0b7bf9c1d727f0a9657bcd46c126c93aaeb87d44040 MetalTiming.hpp
         [=[#include "VideoBackends/Metal/MTLStateTracker.h"]=]
         [=[#include "VideoBackends/Metal/MTLStateTracker.h"
-#include "MediaMetal.hpp"]=]
+#include "MediaMetal.hpp"
+#include "Batch.hpp"
+#include "SceneMetal.hpp"]=]
+        [=[  if (m_current_perf_query)
+    [descriptor setVisibilityResultBuffer:m_current_perf_query->buffer];]=]
+        [=[  enhanced::motion::scene.begin(descriptor, g_framebuffer_manager &&
+      m_current_framebuffer == g_framebuffer_manager->GetEFBFramebuffer());
+  if (m_current_perf_query)
+    [descriptor setVisibilityResultBuffer:m_current_perf_query->buffer];]=]
+        [=[    [m_current_render_encoder endEncoding];
+    m_current_render_encoder = nullptr;]=]
+        [=[    [m_current_render_encoder endEncoding];
+    enhanced::motion::scene.finish(m_current_render_cmdbuf);
+    m_current_render_encoder = nullptr;]=]
+        [=[  if (idx < std::size(m_current.vertex_buffers)]=]
+        [=[  if (idx == 1)
+    enhanced::motion::scene.vo = offset;
+  if (idx < std::size(m_current.vertex_buffers)]=]
+        [=[  if (idx < std::size(m_current.fragment_buffers)]=]
+        [=[  if (idx == 0)
+    enhanced::motion::scene.po = offset;
+  if (idx < std::size(m_current.fragment_buffers)]=]
+        [=[  [m_current_render_encoder drawPrimitives:]=]
+        [=[  if (auto& scene = enhanced::motion::scene; scene.pass)
+    scene.record(m_current, m_state, Core::System::GetInstance().GetVertexShaderManager().constants,
+                 base_vertex, 0, num_vertices, false, 0);
+  [m_current_render_encoder drawPrimitives:]=]
+        [=[  [m_current_render_encoder drawIndexedPrimitives:]=]
+        [=[  if (auto& scene = enhanced::motion::scene; scene.pass)
+    scene.record(m_current, m_state, Core::System::GetInstance().GetVertexShaderManager().constants,
+                 base_vertex, base_index, num_indices, true, enhanced::batch::paletteSize());
+  [m_current_render_encoder drawIndexedPrimitives:]=]
         [=[Metal::StateTracker::~StateTracker()
 {
   FlushEncoders();]=]
         [=[Metal::StateTracker::~StateTracker()
 {
   FlushEncoders();
+  enhanced::motion::scene.reset();
   enhanced::presentation::filter = {};]=]
         [=[  if (m_state.textures[idx] != texture)]=]
         [=[  if (enhanced::presentation::binding != enhanced::presentation::Media::None)
@@ -533,7 +625,7 @@ function(release_dispatch)
         "${CMAKE_BINARY_DIR}/classic_run.cpp"
         "${CMAKE_BINARY_DIR}/enhanced_StaticRecompCore.cpp"
         "${CMAKE_BINARY_DIR}/enhanced_StaticRecompCore_SMC.cpp"
-        "${ppc}/StaticRecomp/StaticRecompCore_Sync.cpp"
+        "${CMAKE_BINARY_DIR}/enhanced_StaticRecompCore_Sync.cpp"
         "${ppc}/ConditionRegister.cpp"
         TARGET_DIRECTORY core APPEND PROPERTY COMPILE_OPTIONS "$<$<CONFIG:Release>:-O3>")
 endfunction()

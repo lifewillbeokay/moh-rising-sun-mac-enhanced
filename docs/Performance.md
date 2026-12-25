@@ -4,7 +4,9 @@ Run the [fresh-card boot test](Validation.md#reproduce-a-boot) for startup,
 loading, menus and controller integration. Use the campaign suite below for
 repeatable gameplay. The target is 29.97 rendered frames and logical updates
 per second at real-time game speed. A host can deliver the correct clock
-while the guest misses every third video field. Track both.
+while the guest misses every third video field. Track both. For staged
+before/after tests and Metal presentation rates, see
+[Smooth Motion and performance measurements](SmoothMotion.md).
 
 ## When play slows down
 

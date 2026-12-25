@@ -197,8 +197,14 @@ def window(log, case):
     return update + 60, update + 300
 
 
-def launch(case, directory, binary, state, discover=False, *, on_start=None):
+def launch(case, directory, binary, state, discover=False, *, on_start=None, extra_env=None):
     env = {k: v for k, v in os.environ.items() if not k.startswith("RISING_SUN_")}
+    if extra_env:
+        allowed = {"RISING_SUN_NO_BATCH_OPT", "RISING_SUN_NO_DISPATCH_OPT",
+                   "RISING_SUN_NO_NATIVE_OPT", "RISING_SUN_BATCH_STATS", "RISING_SUN_PRESENTATION"}
+        if set(extra_env) - allowed:
+            raise ValueError("Unexpected benchmark switches")
+        env.update(extra_env)
     env.update(STATICRECOMP_DISPATCH_SAMPLES="1", RISING_SUN_BENCH="1", RISING_SUN_PROFILE="1",
                RISING_SUN_SCALE=str(SETTINGS["scale"]), RISING_SUN_DECK_STATE=str(state),
                RISING_SUN_TEST_DIR=str(directory), RISING_SUN_PROFILE_END="1" if discover else str(case["end"] + 3))

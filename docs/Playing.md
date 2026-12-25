@@ -13,13 +13,15 @@ from the checkout or open `.build/Rising Sun Enhanced.app` in Finder.
   **⌘F** toggles FPS. **⌃⌘F** toggles full screen.
 - **F5** quick saves, **F8** quick loads and **F9** toggles performance details.
   On a Mac keyboard you may need to hold **fn** with these keys.
-- Change resolution in **Display → Render Resolution**. The app keeps the
-  selected scale until you change it. It never lowers the resolution in play.
+- Choose **Rising Sun Enhanced → Settings…** for controls, display and saves.
+  **View → Display Settings…** jumps to the resolution row. View also has
+  quick commands for FPS, the performance panel, mouse capture and full screen.
+  The selected scale stays fixed during play.
 
 ## Display
 
 Enhanced starts at **3×** (1,920 pixels wide). Select **1×**, **2×**, **3×**
-or **4×** in the Display menu. These settings multiply each dimension of the
+or **4×** in the Display tab. These settings multiply each dimension of the
 internal GameCube framebuffer. The visible image depends on the game’s
 viewport and the size of your Mac window. The highest setting renders
 16 times as many pixels as native. The menus, movies
@@ -43,6 +45,7 @@ Open **F1 → Display** to cycle these settings.
 | Pause on focus loss | Pause while another app has focus. Settings always pause play. |
 | Game timing | Enhanced is the default. Try Performance if a solo mission drops to 20 FPS. Original restores GameCube timing. |
 | Movies & loading art | Choose Bicubic to smooth supported movie frames and loading art at the selected scale. Original keeps the standard filter. |
+| Smooth Motion | Off by default. Independent uses a separate display worker at the game rate. 60 FPS adds intermediate 3D views during solo play. |
 
 **Performance** gives the game more time to finish CPU and graphics commands
 between video updates. It keeps the selected resolution and anti-aliasing.
@@ -53,10 +56,20 @@ the on-screen measurements.
 **Bicubic** preserves the game's framing. Text, progress indicators and
 icons draw separately. Low-resolution footage still has the detail limits
 of the source. In-engine scenes use the ordinary 3D resolution setting.
-Stacked objective messages get extra room below the last row automatically.
+The black panel around objectives follows the first and last lines. The
+yellow flash after defending the California covers the full widescreen view.
 
-The FPS counter appears in the top right, including in full screen. It measures
-the frame rate of the game. Loading screens and movies can run at other rates.
+**Smooth Motion** is experimental. Select **60 FPS** on a 60 Hz or faster
+display. The game continues to process input and simulate the world at
+about 30 updates per second. Some characters, effects and UI elements
+still move at that rate. The app skips intermediate views during heavy
+GPU load or scene changes. If motion looks uneven or controls feel late,
+choose **Off**. See the [measurements and limits](SmoothMotion.md).
+
+The top-right counter shows the game frame rate, including in full screen.
+With Smooth Motion active it also shows the rate of frames presented by
+Metal. The top-left panel still measures the game. Loading screens and
+movies can run at other rates.
 The [benchmark](Validation.md#benchmark-enhanced) checks the clock,
 rendered frames and logical updates independently. The
 [main deck test](Validation.md#main-deck-replay) covers the explosions
@@ -66,7 +79,7 @@ runtime's ARM64 compiler for [selected routines](Architecture.md#enhanced-cpu-di
 ## Controls
 
 The keyboard, mouse and first connected macOS extended gamepad share GameCube
-port 1. The **Controls** menu shows the current controller. Connect it before
+port 1. **F1 → Controller** shows the current controller. Connect it before
 launch or during play. Face buttons are listed by position, so the mapping
 works across button-label conventions. The game still draws its original
 GameCube prompts. The Mac adds a temporary input guide for the default preset.
@@ -85,8 +98,8 @@ GameCube prompts. The Mac adds a temporary input guide for the default preset.
 | D-pad | Arrow keys | D-pad |
 | Start | Return | Menu |
 
-The actions assume the default in-game preset. Choose **Controls → Game
-Settings** or press **F1** (fn-F1 on some keyboards). **Esc** releases
+The actions assume the default in-game preset. Choose **Rising Sun Enhanced →
+Settings…** or press **F1** (fn-F1 on some keyboards). **Esc** releases
 mouse capture first. With the pointer free, **Esc** opens settings.
 Closing settings resumes a game paused by the overlay. Click to recapture.
 

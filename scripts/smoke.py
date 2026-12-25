@@ -474,6 +474,8 @@ def main():
             )
             if args.benchmark:
                 if args.enhanced:
+                    if "[enhanced] menus=1" not in text:
+                        raise ValueError("Native app and View menu checks failed")
                     if "[enhanced] overlay=1" not in text or not (session / "settings.png").is_file():
                         raise ValueError("In-window settings check failed")
                     if not any(

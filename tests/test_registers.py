@@ -14,6 +14,7 @@ PROBE = r"""
 #include <cassert>
 #include <cstring>
 #include <random>
+#include "DispatchMemory.hpp"
 #include "Core/PowerPC/PowerPC.h"
 #include "Core/PowerPC/StaticRecomp/StaticRecompCore.h"
 
@@ -30,6 +31,7 @@ public:
 
 int main() {
     static PowerPC::PowerPCState ppc{};
+    enhanced::dispatch::active = true;
     std::mt19937 random(0x470081);
     constexpr u64 bits[] = {0, 0x8000000000000000ull, 1, 0x7ff0000000000000ull,
                             0xfff0000000000000ull, 0x7ff8000000000023ull, 0x7ff0000000000001ull};
@@ -172,6 +174,7 @@ class RegisterTests(unittest.TestCase):
 #include <cstring>
 #include <dlfcn.h>
 #include <random>
+#include <vector>
 
 int main(int argc, char** argv) {
     assert(argc == 2);
@@ -184,6 +187,17 @@ int main(int argc, char** argv) {
     assert(module->cpu_abi_version == GXRUNTIME_CPU_ABI_VERSION);
     assert(module->cpu_state_size == sizeof(CPUState));
     assert(!std::strcmp(module->game_id, "GR8E69"));
+    // Confirm the shipped module really selects the compact layout.
+    constexpr unsigned base = 0x80000000, ram = 24 * 1024 * 1024;
+    std::vector<int> table(ram / 4, -1);
+    for (unsigned i = 0; i < module->num_chunk_ranges; ++i) {
+        const auto &range = module->chunk_ranges[i];
+        assert(range.start >= base && range.start < range.end && range.end <= base + ram);
+        std::fill(table.begin() + (range.start - base) / 4, table.begin() + (range.end - base) / 4, i);
+    }
+    assert(enhanced::dispatch::route(*module, table));
+    assert(enhanced::dispatch::compactLayout(table, ram, module->num_chunk_ranges) ==
+           enhanced::dispatch::optimize);
     enhanced::dispatch::active = true;
     std::mt19937 rng(0x80257798);
     for (auto pc : {0x80257798u, 0x802577acu, 0x802577c0u}) {
@@ -214,7 +228,7 @@ int main(int argc, char** argv) {
             subprocess.run([exe, MODULE], check=True)
 
     def test_release_round_trip(self):
-        sync = self.command("StaticRecompCore_Sync.cpp")
+        sync = self.command("enhanced_StaticRecompCore_Sync.cpp")
         objects = [HOST / c[c.index("-o") + 1] for c in (sync, self.command("ConditionRegister.cpp"))]
         if not all(p.is_file() for p in objects):
             self.skipTest("Host configured but object files have not been built")

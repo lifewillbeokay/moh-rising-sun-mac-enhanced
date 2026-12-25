@@ -109,8 +109,8 @@ The snapshot exercises the gamepad path without requiring a paired device.
 Physical connection, hotplug, latency and controller-specific layouts still
 need hardware tests.
 
-The test changes resolution and turns off the counter through the Display menu
-during startup. It then restores the requested scale and FPS overlay. It checks
+The test changes resolution and toggles **View → Show FPS** during startup.
+It then restores the requested scale and FPS overlay. It checks
 the active framebuffer width on the graphics thread, the overlay flag and the
 frame rate used by the renderer for the display. Every sampled gameplay frame
 must use the requested scale. At least 85% of counter samples must be within
@@ -160,11 +160,17 @@ release while right Shift remains held. These are synthetic events.
 Physical controller disconnect and focus transitions still need a manual
 check on each controller model.
 
-The feature run exercises the controller callback before the timer can
-poll, F9, the mapped input guide, captured mouse motion, right click to aim, F5, F8
-and slot 1 through Settings. The test checks logical time before and after
-both loads, a stable update while Settings owns the pause and resumption
-afterward. Both new files must identify Disc 1. In a separate disposable
+The fresh-card benchmark exercises the application menu's Settings command,
+opens **View → Display Settings…** from the front end and from another
+tab, and tests mouse capture, FPS and performance toggles. It checks
+sensitivity, inversion, stick dead zone, controller name, restore defaults
+and all three Smooth Motion choices through the overlay.
+Use the [presentation benchmark](SmoothMotion.md) to
+exercise actual on-screen motion. The feature run also checks the controller
+callback before the timer can poll, F9, the mapped input guide, captured
+mouse motion, right click to aim, F5, F8 and slot 1 through Settings. The
+test checks logical time before and after both loads, a stable update
+while Settings owns the pause and resumption afterward. Both new files must identify Disc 1. In a separate disposable
 Supercarrier Sabotage replay, quick and numbered slots recorded Disc 2
 and both restored. An attempt to restore the tagged quick state with
 Disc 1 mounted was rejected before a state load. The original untagged
@@ -174,10 +180,13 @@ synthetic card twice and checks that both damaged copies survive.
 The feature run also presses Menu on the virtual controller to enter the
 game's pause menu and saves slot 2 there. It resumes with Return, reloads
 the paused state and resumes again. During the earlier walk across the
-topside trigger it checks that the host expanded a stacked message
-background. Inspect `enhanced-objectives.png` for the last row. Finally it
-issues an AppKit termination request and requires normal runtime shutdown.
-The pause and resume transitions must preserve 16:9, and the paused capture must keep that ratio. Check for continuous
+topside trigger it checks that the host adjusted the objective background.
+Inspect `enhanced-objectives.png` for space above the first line and below
+the last. Finally it issues an AppKit termination request and requires
+normal runtime shutdown.
+
+The pause and resume transitions must preserve 16:9, and the paused
+capture must keep that ratio. Check for continuous
 dimming at the edges, centered text and an unchanged world camera.
 The packaged test captured 2389 × 1344 both during pause and after
 resuming. The full shade and centered labels were visible on the deck.
@@ -217,6 +226,38 @@ apps. On return the player should have stopped moving and the cursor should
 be free. Repeat while Settings is open and check that focus alone cannot
 resume play. Verify the preferred key names after remapping and plug in a
 physical controller to check the transition back to gamepad prompts.
+
+### Full-screen flashes and fades
+
+For the mission-end fade, finish defending the California in 16:9. Watch
+both edges during the yellow flash. The entire view should change color
+together. The objective text should stay centered. A local comparison
+at update 9,955 showed the old 4:3 strip and the corrected full-width
+flash at the same point in the fade. Local deck captures also covered
+three and four simultaneous messages. The geometry fixture checks 16:10,
+16:9 and 21:9 and rejects gradients, partial strips and other depths.
+
+The table lists other places to check. A read-only audit of 1,076 compiled
+scripts on both US discs mapped calls through each level's built-in function table
+and checked the corresponding placed objects. Script slots 318–320 call
+the same drawing routine for flash, fade-in and fade-out. These locations
+are test candidates. Only the California flash was checked on screen.
+
+| Level | Scene or trigger | Expected effect |
+| --- | --- | --- |
+| Day of Infamy (1_1) | California ejection camera | White into yellow |
+| Pearl Harbor (1_11) | PT boat stall, transition and three trigger volumes | White |
+| Singapore Sling (1_5) | Rickshaw crash | White |
+| In Search of Yamashita's Gold (1_7) | Falling through the floor | White |
+| A Bridge on the River Kwai (1_8) | Elephant mortars, fuel cars and train crash | White flashes and a black end fade |
+| Supercarrier Sabotage (1_9) | Carrier slow motion, Bromley, gas and Tanaka | White flash and white or black fades |
+
+The five later levels have 15 placed white flash actions in total, plus
+the three Pearl Harbor volumes. No direct calls to these slots appeared
+in 1_2, 1_3 or 1_4. The solo death sequence also fades to black through
+the same renderer across the campaign. Check a death in addition to
+scripted events. Other effects using a textured or partial overlay are
+outside this fix.
 
 ## Main deck replay
 

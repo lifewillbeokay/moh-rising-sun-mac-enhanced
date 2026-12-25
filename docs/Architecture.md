@@ -281,11 +281,19 @@ were customized. A sole assignment survives regardless of device.
 Repeated unbound slots are valid, duplicate bindings are
 rejected, and obsolete or invalid maps fall back to their defaults.
 
-The resolution menu changes the Metal render target through the runtime's
+The app menu's Settings command and F1 use the same overlay. View opens
+the Display tab directly and exposes FPS, performance, pointer capture
+and full-screen commands. The controller name comes from the connected
+device. Mouse and stick presets live in [Options.hpp](../runtime/Options.hpp)
+so the overlay can cycle a value even when it falls between two presets.
+
+The resolution row changes the Metal render target through the runtime's
 EFB scale. At 1× the EFB is 640 × 528. A 4× target is 2560 × 2112 before
 viewport cropping. The FPS toggle uses the runtime's on-screen performance
 metrics. The selected resolution stays fixed. The 30 FPS requirement is
-checked by [the benchmark](Validation.md#benchmark-enhanced).
+checked by [the benchmark](Validation.md#benchmark-enhanced). See
+[the rendering and CPU changes](SmoothMotion.md) for draw batching, register
+transfers, guarded native routines and the optional presentation worker.
 
 [Enhanced.hpp](../runtime/Enhanced.hpp) combines the first extended gamepad,
 keyboard and relative mouse input into a single GameCube pad. The controller
@@ -326,8 +334,11 @@ decoded draw buffer. An unexpected layout leaves the draw unchanged.
 
 [Presentation.hpp](../runtime/Presentation.hpp) reads the upper message
 slots via `0x80326390` and checks the original background bounds, vertex
-layout and color. A matching multiline strip grows to include the lowest
-row's position and size plus three units of padding. Memory stays unchanged.
+layout and color. On a match it moves the strip's top to six units above
+the first row and the bottom to three units below the last row. The separate
+full-screen fade has four untextured XYZ vertices at depth 1 with identical
+colors. Only an exact 640 × 448 strip in widescreen solo play is widened.
+The fade keeps the game's current color and alpha. Guest memory stays unchanged.
 
 For the optional media pass, the renderer recognizes a four-vertex
 orthographic draw with the verified seven movie textures or a single

@@ -317,6 +317,8 @@ struct Session {
     std::atomic<unsigned> hitches{0}, features{0};
     std::atomic<bool> onFoot{false}, dynamicHUD{false}, wide{false}, single{false};
     std::atomic<int> requestedAspect{0}, activeAspect{0};
+    std::atomic<int> presentation{0};
+    std::atomic<unsigned> motionEpoch{0};
     std::atomic<Timing> timing{Timing::Enhanced};
     std::atomic<bool> ready{false}, canSave{false}, filterMedia{false};
     std::atomic<bool> activity{false};
