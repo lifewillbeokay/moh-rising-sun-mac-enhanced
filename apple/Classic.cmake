@@ -51,7 +51,11 @@ function(classic_idle)
         message(FATAL_ERROR "RecompCore dispatch setup not found")
     endif()
     set(needle "m_module->dispatch(&m_guest, linked_dispatch_address);")
-    string(REPLACE "${needle}" [=[if (!(!lockstep_enabled && !m_has_rel_modules &&
+    string(REPLACE "${needle}" [=[if (enhanced::movie::boundary(linked_dispatch_address) &&
+              !lockstep_enabled && !m_has_rel_modules && !m_direct_boundary_enabled &&
+              !IsDebuggingEnabled() && !ppc.m_enable_dcache && !ppc.Exceptions)
+            enhanced::movie::correct(m_guest);
+          if (!(!lockstep_enabled && !m_has_rel_modules &&
                 !m_direct_boundary_enabled && enhanced::interrupts::handle(m_guest)) &&
               !(enhanced::native::candidate(linked_dispatch_address) && !lockstep_enabled &&
                 !m_has_rel_modules && !m_direct_boundary_enabled && !IsDebuggingEnabled() &&
@@ -77,7 +81,7 @@ function(classic_idle)
     endif()
     include("${CMAKE_CURRENT_FUNCTION_LIST_DIR}/Dispatch.cmake")
     set(overlay "${CMAKE_BINARY_DIR}/classic_run.cpp")
-    file(CONFIGURE OUTPUT "${overlay}" CONTENT "#include \"Worker.hpp\"\n#include \"Dispatch.hpp\"\n#include \"Interrupts.hpp\"\n#include \"Native.hpp\"\n#include \"Navigation.hpp\"\n#include \"Behavior.hpp\"\n#include \"Scoring.hpp\"\n@hooked@" @ONLY)
+    file(CONFIGURE OUTPUT "${overlay}" CONTENT "#include \"Worker.hpp\"\n#include \"Dispatch.hpp\"\n#include \"Interrupts.hpp\"\n#include \"Native.hpp\"\n#include \"Navigation.hpp\"\n#include \"Behavior.hpp\"\n#include \"Scoring.hpp\"\n#include \"MovieClock.hpp\"\n@hooked@" @ONLY)
     set_source_files_properties("${src}" TARGET_DIRECTORY core PROPERTIES HEADER_FILE_ONLY TRUE)
     set_source_files_properties("${overlay}" TARGET_DIRECTORY core PROPERTIES
         INCLUDE_DIRECTORIES "${CMAKE_CURRENT_FUNCTION_LIST_DIR}/../runtime")
