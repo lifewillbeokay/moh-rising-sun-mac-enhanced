@@ -19,6 +19,9 @@ for edition in Enhanced Classic; do
         plutil -replace CFBundleIdentifier -string com.lifewillbeokay.risingsun.classic "$plist"
         plutil -replace CFBundleName -string "Rising Sun Classic" "$plist"
         plutil -replace CFBundleDisplayName -string "Rising Sun Classic" "$plist"
+    else
+        cp apple/RisingSun.icns "$contents/Resources/"
+        plutil -insert CFBundleIconFile -string RisingSun.icns "$contents/Info.plist"
     fi
     cp .build/host/classic/RisingSun "$contents/MacOS/"
     cp ".build/module/$module" "$contents/Frameworks/"
