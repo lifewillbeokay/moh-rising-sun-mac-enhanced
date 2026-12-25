@@ -880,6 +880,86 @@ void testLookGain() {
     }
 }
 
+void testCompass() {
+    using namespace enhanced::presentation;
+    struct Vertex { float x, y, z; uint32_t color; float u, v; };
+    static_assert(sizeof(Vertex) == 24);
+    std::array<Vertex, 24> fan{};
+    constexpr float edge[8][2] = {{.5f, 0}, {1, 0}, {1, .5f}, {1, 1},
+                                  {.5f, 1}, {0, 1}, {0, .5f}, {0, 0}};
+    for (unsigned i = 0; i < 8; ++i) {
+        fan[3 * i] = {72, 384, 0, 0x33ffaaff, .5f, .5f};
+        for (unsigned j = 0; j < 2; ++j) {
+            auto [u, v] = edge[(i + j) % 8];
+            fan[3 * i + j + 1] = {8 + 128 * u, 320 + 128 * v, 0, 0xffffffff, u, v};
+        }
+    }
+    Session s;
+    s.single = s.wide = true;
+    s.logical = 1;
+    auto check = [&](auto vertices, unsigned count, bool move) {
+        auto before = vertices;
+        auto *data = reinterpret_cast<unsigned char *>(vertices.data());
+        assert(anchorCompass(s, data, count) == move);
+        for (unsigned i = 0; i < vertices.size(); ++i) {
+            // The left edge of the wider camera is negative in 640-unit HUD space.
+            if (move && i < count) {
+                float left = 320 * (1 - play::widthFactor(s.activeAspect));
+                assert(std::abs(vertices[i].x - left - before[i].x) < .001f);
+                vertices[i].x = before[i].x;
+            }
+        }
+        assert(!std::memcmp(vertices.data(), before.data(), sizeof(vertices)));
+    };
+    auto rotated = fan, meter = fan, hits = fan;
+    for (auto &p : rotated) {
+        const float x = p.x;
+        p.x = 72 - (p.y - 384);
+        p.y = 384 + (x - 72);
+    }
+    meter[1].x = 104;
+    meter[1].u = .75f;
+    for (int i = 0; i < 4; ++i) {
+        hits[3 * i + 1] = fan[6 * i + 2];
+        hits[3 * i + 2] = fan[(6 * i + 8) % 24];
+    }
+    for (int ratio : {1, 2, 3}) {
+        s.activeAspect = ratio;
+        check(fan, 24, true);
+        check(rotated, 24, true);
+        check(meter, 24, true);
+        check(hits, 3, true);
+        check(hits, 12, true);
+    }
+    auto shifted = fan;
+    assert(anchorCompass(s, reinterpret_cast<unsigned char *>(shifted.data()), 24));
+    check(shifted, 24, false);
+    s.logical = 0;
+    check(fan, 24, false);
+    s.logical = 1;
+    check(fan, 3, false);
+    check(fan, 21, false);
+    auto other = fan;
+    other.back().v = .3f;
+    check(other, 24, false);
+    other = fan;
+    other.back().x = 200;
+    check(other, 24, false);
+    hits[11].u = .5f;
+    check(hits, 12, false);
+    s.pausedView = true;
+    check(fan, 24, false);
+    s.pausedView = false;
+    s.single = false;
+    check(fan, 24, false);
+    s.single = true;
+    s.wide = false;
+    check(fan, 24, false);
+    s.wide = true;
+    s.activeAspect = 0;
+    check(fan, 24, false);
+}
+
 void testFullScreenFlash() {
     using namespace enhanced::presentation;
     struct Vertex { float x, y, z; uint32_t color; };
@@ -1007,6 +1087,7 @@ int main() {
     testControllerCapture();
     testLookGain();
     testFullScreenFlash();
+    testCompass();
     testPanels();
     testMedia();
     testGather();

@@ -36,7 +36,7 @@ Open **F1 → Display** to cycle these settings.
 
 | Setting | Effect |
 | --- | --- |
-| Game aspect | Original 4:3, 16:10, 16:9 or 21:9. Single-player gameplay shows more at the sides. Start or Return keeps the same view behind centered pause text. The front end and split screen stay in 4:3. |
+| Game aspect | Original 4:3, 16:10, 16:9 or 21:9. Single-player gameplay shows more at the sides. The compass keeps its original distance from the left edge. Start or Return keeps the same view behind centered pause text. The front end and split screen stay in 4:3. |
 | World field of view | Adjust the width and height of the view from 90% to 130% in 5% steps. 100% uses the original lens. The weapon has its own lens. |
 | Anti-aliasing | Off, 2× or 4× Metal MSAA. Switching can briefly stall the game as Metal builds pipelines. Higher settings cost GPU time and memory. |
 | Ammo and compass | Hide after four seconds of inactivity. Button presses, changes in ammunition, low ammo or damage bring them back. |

@@ -198,6 +198,14 @@ captures for full-width geometry, aligned digits and a circular compass.
 State I/O, screenshots and changing sample counts deliberately interrupt
 the feature run. Keep it separate from timing comparisons.
 
+For the compass, compare the same solo camera at equal picture height.
+The 640-unit HUD places the pivot 72 units from the left edge and 64
+from the bottom. Rotate the view, lose health and check the damage wedges.
+The C++ fixtures cover all three wide ratios, 4:3, a non-solo session,
+pause and unrelated draws. In a neutral 16:9 Pearl Harbor boat replay
+at 3× and 2× MSAA, RGB differences at updates 5960, 6015, 6100, 6310
+and 6400 stayed within the old and new compass area.
+
 The 42-second Enhanced replay restored all three test states, including
 the Start menu, and exited through AppKit. The three-line topside capture
 kept the descenders on the last row inside the background. The fresh
