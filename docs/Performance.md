@@ -42,6 +42,46 @@ writer has one pending slot and rotates eight files. Busy or unwritable
 storage can lose a report. It never automatically saves a state, takes a
 screenshot or uploads anything. Classic does not enable these diagnostics.
 
+## Check the movie after Pearl Harbor
+
+The clock percentage can read 100% while the player skips from one
+keyframe to the next. The gameplay update counter stays still during a
+movie. Check rendered intervals and decoded frame numbers separately.
+
+1. Load a copy of a late boat checkpoint. Let the mission finish with
+   neutral controls. Leave the movie running for at least 15 seconds.
+2. Repeat from a state captured during the stutter, if available. Keep
+   the same display settings. Look for continuous motion after the audio
+   catches up.
+3. For a local trace, record the current frame and target at offsets
+   0x44 and 0x48 from the player in r3 on entry to the
+   [decode check](../runtime/MovieClock.hpp). Expect consecutive frames
+   once playback settles. Keep the trace and checkpoints outside Git.
+
+In a replay from the boat, the second timer reading came back 29 ticks
+earlier than the first. Unsigned conversion to milliseconds gave the
+movie an offset of −1,824,459,688 ms. Enhanced clamps an initial negative
+interval of up to one millisecond to zero. For existing states it checks
+for an offset below −2 seconds, a target over 60 frames ahead and agreement
+between the raw timer and played audio within one second. It restores
+the offset and clears stale drift in memory. The original decoder still
+decides when to advance. The saved file and global clock stay unchanged.
+
+The transition replay rendered at 29.97 FPS for 35 seconds with the fix.
+In a separate trace of the affected state the decoder was already at
+frame 401. It held that image for 1.08 seconds as the audio caught up,
+then advanced 650 times without a skip at 29.97 FPS. The same state
+previously advanced ten frames at a time.
+
+Two packaged builds replayed the same affected state at 1920px, 16:9,
+2× MSAA, Performance timing, Smooth Motion and bicubic filtering. For
+complete render intervals between seconds 1 and 16 after restore, the
+previous build averaged 2.98 FPS with a 449.9 ms 95th percentile. The
+updated build averaged 29.97 FPS with a 33.6 ms 95th percentile and
+zero intervals over 50 ms. Original timing with Smooth Motion and
+filtering off also went from 2.98 to 29.97 FPS. The longer replay
+reached the mission results screen without input.
+
 ## Build a local library
 
 Use the same US revision, runtime state format and disc as the checkpoint.

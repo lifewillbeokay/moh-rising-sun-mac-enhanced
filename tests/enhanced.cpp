@@ -3,6 +3,7 @@
 #include "../runtime/Options.hpp"
 #include "../runtime/Dispatch.hpp"
 #include "../runtime/Play.hpp"
+#include "../runtime/MovieClock.hpp"
 #include "../runtime/Presentation.hpp"
 #include "../runtime/Saves.hpp"
 #include "../runtime/Performance.hpp"
@@ -426,6 +427,115 @@ void testPauseShade() {
             assert(!std::memcmp(vertices.data() + 24 * i + 4, original.data() + 24 * i + 4, 20));
         }
     }
+}
+
+void testMovieClock() {
+    using namespace enhanced::movie;
+    for (auto pc : {FirstSample, Decode}) {
+        assert(boundary(pc) && !dispatch::routed(pc));
+        assert(dispatch::NeedsYieldCheck.at((pc - dispatch::FirstChunk) >> 12));
+    }
+    Session desktop;
+    std::vector<unsigned char> ram(0x1800000);
+    play::Memory m{ram.data()};
+    struct Guest {
+        unsigned char *ram;
+        uint32_t ram_size = 0x1800000, exception = 0, pc = FirstSample, lr = FirstSample;
+        uint32_t gpr[32]{};
+        bool host_call = false;
+    } cpu{ram.data()};
+    constexpr uint32_t player = 0x80900000, timer = player + 0x200;
+    cpu.gpr[31] = cpu.gpr[3] = player;
+    cpu.gpr[30] = timer;
+    m.putWord(0x800000f8, 162000000);
+    m.putWord(player, player + 0x400);
+    m.putWord(player + 0x5c, timer);
+    m.putWord(player + 0x60, player);
+    m.putWord(player + 0x64, player + 0x600);
+    m.putWord(timer + 16, 0x1000);
+    auto elapsed = [&](uint64_t ticks) {
+        m.putWord(timer + 8, ticks >> 32);
+        m.putWord(timer + 12, uint32_t(ticks));
+    };
+
+    // A backward step of 29 ticks produced a -1,824,459,688 ms offset
+    // during a live mission transition. Only the initial sample may wrap.
+    elapsed(-29);
+    assert(!correct(cpu));
+    play::session = &desktop;
+    assert(!correct(cpu)); // unverified dispatch
+    play::session = nullptr;
+    dispatch::active = true;
+    assert(!correct(cpu)); // Classic
+    play::session = &desktop;
+    cpu.exception = 1;
+    assert(!correct(cpu));
+    cpu.exception = 0;
+    cpu.host_call = true;
+    assert(!correct(cpu));
+    cpu.host_call = false;
+    cpu.gpr[30] += 4;
+    assert(!correct(cpu));
+    cpu.gpr[30] = timer;
+    m.putWord(player + 0x5c, 0x817ffffc);
+    assert(!correct(cpu));
+    m.putWord(player + 0x5c, timer);
+    assert(m.word(timer + 12) == uint32_t(-29));
+    for (int ticks : {-29, -1, -40500}) {
+        elapsed(ticks);
+        assert(correct(cpu));
+        assert(!m.word(timer + 8) && !m.word(timer + 12) && !correct(cpu));
+    }
+    for (int ticks : {0, 29, 40500, -40501}) {
+        elapsed(ticks);
+        assert(!correct(cpu) && m.word(timer + 12) == uint32_t(ticks));
+    }
+
+    // Resume partway through drift correction. Retain the decoded frame,
+    // original sample and played position for the game's next sync call.
+    cpu.pc = Decode;
+    cpu.lr = ShellReturn;
+    elapsed(11808 * 40500);
+    m.putWord(player + 0x44, 401);
+    m.put(player + 0x48, 262255.25f);
+    m.putWord(player + 0x4c, uint32_t(-8738883));
+    m.putWord(player + 0x50, 11794);
+    m.putWord(player + 0x54, 1);
+    m.putWord(player + 0x58, 80);
+    auto reject = [&](uint32_t addr, uint32_t invalid) {
+        const auto old = m.word(addr);
+        m.putWord(addr, invalid);
+        assert(!correct(cpu));
+        m.putWord(addr, old);
+    };
+    reject(0x800000f8, 0);
+    reject(player + 0x60, 0);
+    reject(player + 0x5c, player + 0x40);
+    reject(timer + 16, 0); // paused
+    reject(player + 0x54, 0); // no synced audio
+    reject(player + 0x50, 1); // stale audio
+    reject(player + 0x4c, uint32_t(-25)); // ordinary drift
+    reject(player + 0x48, 0x7fc00000); // NaN
+    m.put(player + 0x48, 402.f);
+    assert(!correct(cpu));
+    m.put(player + 0x48, 262255.25f);
+    cpu.lr += 4;
+    assert(!correct(cpu));
+    cpu.lr = ShellReturn;
+    auto expected = ram;
+    play::Memory after{expected.data()};
+    after.putWord(player + 0x4c, 14);
+    after.putWord(player + 0x58, 0);
+    assert(correct(cpu) && !correct(cpu) && ram == expected);
+    assert(cpu.pc == Decode && cpu.lr == ShellReturn && cpu.gpr[3] == player);
+
+    // Another restore, beyond 32-bit tick range with audio slightly ahead.
+    elapsed(120000ull * 40500);
+    m.putWord(player + 0x4c, uint32_t(-10000));
+    m.putWord(player + 0x50, 120012);
+    assert(correct(cpu) && m.word(player + 0x4c) == uint32_t(-12) && !correct(cpu));
+    play::session = nullptr;
+    dispatch::active = false;
 }
 
 void testPlay() {
@@ -1099,6 +1209,7 @@ int main() {
     testPadRelease();
     testPauseAndOptions();
     testPauseShade();
+    testMovieClock();
     testPlay();
     testDispatch();
     testBlockLinks();
