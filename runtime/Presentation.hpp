@@ -68,6 +68,46 @@ inline bool expandPanel(Panel panel, unsigned char *data, int colorOffset) {
 }
 inline Panel panel; // Enhanced runs the CPU and FIFO on the same thread.
 
+// The dial, rim and health arc each submit eight textured triangles.
+// Damage wedges can share a draw. All pivot on the same 640x448 HUD point.
+// Validate the complete fan before moving any vertex in the decoded buffer.
+inline bool anchorCompass(const Session &s, unsigned char *data, unsigned count) {
+    const int ratio = s.activeAspect;
+    if (!s.single || !s.wide || !s.logical || s.pausedView || ratio < 1 || ratio > 3 ||
+        (count != 24 && (!count || count > 12 || count % 3)))
+        return false;
+    struct Vertex { float x, y, z; uint32_t color; float u, v; };
+    static_assert(sizeof(Vertex) == 24);
+    for (unsigned i = 0; i < count; ++i) {
+        Vertex p;
+        std::memcpy(&p, data + i * sizeof(p), sizeof(p));
+        if (p.z != 0)
+            return false;
+        if (i % 3 == 0) {
+            if (p.x != 72 || p.y != 384 || p.u != .5f || p.v != .5f)
+                return false;
+        } else if (count == 24) {
+            // The face rotates and a partially filled meter clips one edge.
+            const float dx = p.x - 72, dy = p.y - 384;
+            const float r2 = dx * dx + dy * dy;
+            if (!(r2 >= 4095 && r2 <= 8193 && p.u >= 0 && p.u <= 1 && p.v >= 0 && p.v <= 1 &&
+                  (p.u == 0 || p.u == 1 || p.v == 0 || p.v == 1)))
+                return false;
+        } else if ((p.x != 8 && p.x != 136) || (p.y != 320 && p.y != 448) ||
+                   p.u != (p.x - 8) / 128 || p.v != (p.y - 320) / 128) {
+            return false;
+        }
+    }
+    const float offset = 320.f * (1.f - play::widthFactor(ratio));
+    for (unsigned i = 0; i < count; ++i) {
+        float x;
+        std::memcpy(&x, data + i * sizeof(Vertex), sizeof(x));
+        x += offset;
+        std::memcpy(data + i * sizeof(Vertex), &x, sizeof(x));
+    }
+    return true;
+}
+
 // CFader draws one untextured solid strip at z=1. Preserve the exact
 // color/alpha animation. A partial quad, gradient or HUD element must fail.
 inline bool widenFlash(const Session &s, unsigned char *data) {
