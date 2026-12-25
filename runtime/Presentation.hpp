@@ -4,7 +4,7 @@
 
 namespace enhanced::presentation {
 struct Panel {
-    float original = 0, bottom = 0;
+    float original = 0, bottom = 0, top = 0;
 };
 
 // Snapshot the four upper message slots on the guest thread. The stock
@@ -20,7 +20,7 @@ inline Panel popup(play::Memory mem) {
     if (!(height > 0 && height < 36 && scale > 0 && scale <= 2 &&
           offset >= 0 && offset < 100 && spacing > 0 && spacing <= 2))
         return {};
-    unsigned rows = 0, end = 0;
+    unsigned rows = 0, first = 111, end = 0;
     for (unsigned i = 0; i < 4; ++i) {
         const auto slot = base + 0x500 + 80 * i;
         const auto layout = mem.word(slot + 4);
@@ -30,19 +30,24 @@ inline Panel popup(play::Memory mem) {
         if (!size || size > 48 || y > 110)
             return {};
         ++rows;
+        first = std::min(first, static_cast<unsigned>(y));
         end = std::max(end, y + size);
     }
-    if (rows < 2)
+    if (!rows)
         return {};
     const auto snap = [=](float y) { return std::round(y * scale + offset); };
-    return {snap((rows + 0.5f) * height * spacing), snap(end) + 3};
+    // The font has a small inset at its baseline. Leave equal visible space
+    // above the first glyph and below the last descender.
+    return {snap((rows + 0.5f) * height * spacing), snap(end) + 3,
+            std::max(0.f, snap(first) - 6)};
 }
 
 // Only the verified top-edge strip. Validate all four vertices before
-// changing either bottom corner. The fade, pause shade and font are separate.
+// changing the vertical bounds. The fade, pause shade and font are separate.
 inline bool expandPanel(Panel panel, unsigned char *data, int colorOffset) {
     constexpr int stride = 24;
-    if (!(panel.original > 0 && panel.bottom > panel.original && panel.bottom <= 128) ||
+    if (!(panel.original > 0 && panel.bottom >= panel.original && panel.bottom <= 128 &&
+          panel.top > 0 && panel.top < panel.original) ||
         colorOffset < 8 || colorOffset > stride - 4)
         return false;
     for (int i = 0; i < 4; ++i) {
@@ -55,11 +60,37 @@ inline bool expandPanel(Panel panel, unsigned char *data, int colorOffset) {
             color != 0xc0808080u)
             return false;
     }
-    for (int i : {1, 3})
-        std::memcpy(data + i * stride + 4, &panel.bottom, sizeof(float));
+    for (int i = 0; i < 4; ++i) {
+        const float y = i % 2 ? panel.bottom : panel.top;
+        std::memcpy(data + i * stride + 4, &y, sizeof(y));
+    }
     return true;
 }
 inline Panel panel; // Enhanced runs the CPU and FIFO on the same thread.
+
+// CFader draws one untextured solid strip at z=1. Preserve the exact
+// color/alpha animation. A partial quad, gradient or HUD element must fail.
+inline bool widenFlash(const Session &s, unsigned char *data) {
+    if (!s.single || !s.wide)
+        return false;
+    uint32_t first;
+    std::memcpy(&first, data + 12, 4);
+    for (int i = 0; i < 4; ++i) {
+        float xyz[3];
+        uint32_t color;
+        std::memcpy(xyz, data + i * 16, 12);
+        std::memcpy(&color, data + i * 16 + 12, 4);
+        if (xyz[0] != (i % 2 ? 640.f : 0.f) || xyz[1] != (i < 2 ? 0.f : 448.f) ||
+            xyz[2] != 1.f || color != first)
+            return false;
+    }
+    const float half = 320.f * play::widthFactor(s.activeAspect);
+    for (int i = 0; i < 4; ++i) {
+        const float x = 320.f + (i % 2 ? half : -half);
+        std::memcpy(data + 16 * i, &x, 4);
+    }
+    return true;
+}
 
 struct Size {
     unsigned w, h;

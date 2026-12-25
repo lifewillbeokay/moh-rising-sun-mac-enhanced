@@ -23,7 +23,7 @@ struct Options {
         if (page == KeyboardMouse)
             return Restore + 1;
         if (page == Display)
-            return 12;
+            return 13;
         if (page == Saves)
             return 12;
         return Buttons + 3; // Dead zone, look sensitivity and restore
@@ -75,6 +75,34 @@ struct Options {
             return true;
         };
         return page == Controller ? assignTo(in.mapping) : assignTo(in.bindings);
+    }
+    // A saved preference can lie between the current presets. Advance
+    // to the next larger value and wrap after the last one.
+    void adjust(Input &in) const {
+        constexpr std::array gains{0.5, 0.75, 1.0, 1.25, 1.5, 2.0};
+        constexpr std::array zones{0.05, 0.10, 0.14, 0.20, 0.25};
+        const auto advance = [](double &value, const auto &values) {
+            const auto next = std::upper_bound(values.begin(), values.end(), value);
+            value = next == values.end() ? values.front() : *next;
+        };
+        if (page == Controller) {
+            if (row == Buttons)
+                advance(in.deadzone, zones);
+            else if (row == Buttons + 1)
+                advance(in.lookGain, gains);
+        } else if (page == KeyboardMouse) {
+            if (row == Sensitivity)
+                advance(in.sensitivity, gains);
+            else if (row == InvertY)
+                in.invert = !in.invert;
+            else if (row == Aiming || row == Zoom) {
+                if (row == Aiming)
+                    in.native = !in.native;
+                else
+                    in.zoom = in.zoom >= 1 ? 0.25 : in.zoom + 0.25;
+                in.releaseMouse();
+            }
+        }
     }
     void restore(Input &in) {
         switch (page) {

@@ -114,6 +114,38 @@ void testBlockLinks() {
     active = false;
 }
 
+void testInputPresets() {
+    Input in;
+    Options menu;
+    menu.row = Options::Sensitivity;
+    in.sensitivity = 0.63;
+    for (double expected : {0.75, 1.0, 1.25, 1.5, 2.0, 0.5}) {
+        menu.adjust(in);
+        assert(in.sensitivity == expected);
+    }
+    menu.row = Options::InvertY;
+    menu.adjust(in);
+    assert(in.invert);
+    menu.select(Controller);
+    menu.row = Buttons;
+    in.deadzone = 0.13;
+    for (double expected : {0.14, 0.2, 0.25, 0.05, 0.1}) {
+        menu.adjust(in);
+        assert(in.deadzone == expected);
+    }
+    menu.row = Buttons + 1;
+    in.lookGain = 1.85;
+    menu.adjust(in);
+    assert(in.lookGain == 2.0);
+    menu.adjust(in);
+    assert(in.lookGain == 0.5 && in.sensitivity == 0.5 && in.invert);
+    menu.restore(in);
+    assert(in.lookGain == 1 && in.deadzone == 0.14 && in.invert);
+    menu.select(KeyboardMouse);
+    menu.restore(in);
+    assert(!in.invert && in.sensitivity == 1);
+}
+
 void testOptions() {
     Options menu;
     Input in;
@@ -149,7 +181,7 @@ void testOptions() {
     assert(in.poll(3).buttons[A]);
     assert(menu.assign(in, Unbound) && !in.poll(4).buttons[A]);
     menu.select(Display);
-    assert(menu.rows() == 12 && !menu.assign(in, 2));
+    assert(menu.rows() == 13 && !menu.assign(in, 2));
     menu.move(-1);
     assert(menu.row == menu.rows() - 1);
 }
@@ -848,6 +880,42 @@ void testLookGain() {
     }
 }
 
+void testFullScreenFlash() {
+    using namespace enhanced::presentation;
+    struct Vertex { float x, y, z; uint32_t color; };
+    static_assert(sizeof(Vertex) == 16);
+    for (uint32_t rgba : {0xffffffffu, 0xcb66cbcbu, 0x21112121u}) {
+        Vertex vertices[] = {{0, 0, 1, rgba}, {640, 0, 1, rgba},
+                             {0, 448, 1, rgba}, {640, 448, 1, rgba}};
+        auto *quad = reinterpret_cast<unsigned char *>(vertices);
+        Session session;
+        assert(!widenFlash(session, quad));
+        session.wide = true;
+        assert(!widenFlash(session, quad));
+        session.single = true;
+        vertices[3].color ^= 1;
+        assert(!widenFlash(session, quad) && vertices[0].x == 0);
+        vertices[3].color = rgba;
+        vertices[2].y = 447;
+        assert(!widenFlash(session, quad) && vertices[1].x == 640);
+        vertices[2].y = 448;
+        vertices[1].z = 0;
+        assert(!widenFlash(session, quad));
+        vertices[1].z = 1;
+        for (int ratio : {1, 2, 3}) {
+            session.activeAspect = ratio;
+            assert(widenFlash(session, quad));
+            for (int i = 0; i < 4; ++i) {
+                const auto &v = vertices[i];
+                float x = (v.x - 320) / play::widthFactor(ratio);
+                assert(std::abs(x - (i % 2 ? 320 : -320)) < .001f);
+                assert(v.y == (i < 2 ? 0 : 448) && v.z == 1 && v.color == rgba);
+                vertices[i].x = i % 2 ? 640 : 0;
+            }
+        }
+    }
+}
+
 void testPanels() {
     using namespace enhanced::presentation;
     std::vector<unsigned char> bytes(0x1800000);
@@ -865,7 +933,7 @@ void testPanels() {
         mem.putWord(slot + 12, 22 << 16);
         const auto p = popup(mem);
         if (!i)
-            assert(!p.bottom);
+            assert(p.original == 56 && p.top == 30 && p.bottom == 57);
         if (i == 2)
             assert(p.original == 86 && p.bottom == 95);
     }
@@ -887,8 +955,11 @@ void testPanels() {
     assert(!expandPanel(p, strip.data(), 21) && strip == original);
     assert(expandPanel(p, strip.data(), 12));
     auto wanted = original;
-    for (int i : {1, 3})
-        std::memcpy(wanted.data() + i * 24 + 4, &p.bottom, 4);
+    assert(p.top == 30);
+    for (int i = 0; i < 4; ++i) {
+        float y = i % 2 ? p.bottom : p.top;
+        std::memcpy(wanted.data() + i * 24 + 4, &y, 4);
+    }
     assert(strip == wanted);
     mem.putWord(base + 0x500 + 3 * 80 + 24, 0x01000000);
     assert(popup(mem).original == 86);
@@ -935,6 +1006,7 @@ int main() {
     testBudget();
     testControllerCapture();
     testLookGain();
+    testFullScreenFlash();
     testPanels();
     testMedia();
     testGather();
@@ -950,6 +1022,7 @@ int main() {
     testDispatch();
     testBlockLinks();
     testOptions();
+    testInputPresets();
     testCombinedBindings();
     testLegacyBindings();
     Input in;

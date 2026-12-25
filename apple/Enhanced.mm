@@ -232,12 +232,12 @@ Pad readPad(GCExtendedGamepad *p) {
 @property(weak) RisingControls *owner;
 @end
 
-@interface RisingControls : NSObject {
+@interface RisingControls : NSObject <NSMenuItemValidation> {
   @public
     Session *session;
     NSWindow *window;
-    NSMenu *scales, *speeds, *deadzones;
-    NSMenuItem *fps, *capture, *invert, *device;
+    NSMenuItem *settings, *displaySettings, *fps, *performancePanel, *capture;
+    NSString *deviceName;
     GCController *controller;
     RisingOverlay *overlay;
     Options options;
@@ -298,6 +298,7 @@ Pad readPad(GCExtendedGamepad *p) {
         @"autoPause" : @(session->autoPause),
         @"timing" : @(int(session->timing.load())),
         @"filterMedia" : @(session->filterMedia.load()),
+        @"presentation" : @(session->presentation.load()),
         @"lookGain" : @(in.lookGain),
         @"panel" : @(session->panel),
         @"prompts" : @(session->prompts),
@@ -317,16 +318,13 @@ Pad readPad(GCExtendedGamepad *p) {
                                             forKey:@"EnhancedSettings"];
 }
 
+- (BOOL)validateMenuItem:(NSMenuItem *)entry {
+    return entry != capture || !overlay;
+}
+
 - (void)refresh {
-    auto &in = session->input;
-    for (NSMenuItem *entry in scales.itemArray)
-        entry.state = entry.tag == session->scale;
-    for (NSMenuItem *entry in speeds.itemArray)
-        entry.state = entry.tag == std::lround(in.sensitivity * 100);
-    for (NSMenuItem *entry in deadzones.itemArray)
-        entry.state = entry.tag == std::lround(in.deadzone * 100);
     fps.state = session->showFPS;
-    invert.state = in.invert;
+    performancePanel.state = session->panel;
     capture.title = captured ? @"Release Mouse" : @"Capture Mouse";
     capture.enabled = !overlay;
     if (overlay)
@@ -338,27 +336,14 @@ Pad readPad(GCExtendedGamepad *p) {
     setDisplay(*session);
     [self refresh];
 }
-- (void)resolution:(NSMenuItem *)sender {
-    [self applyScale:(int)sender.tag];
-    [self save];
-}
 - (void)counter:(id)sender {
     session->showFPS = !session->showFPS;
     setDisplay(*session);
     [self refresh];
     [self save];
 }
-- (void)tune:(NSMenuItem *)sender {
-    {
-        std::lock_guard lock(session->mutex);
-        auto &in = session->input;
-        if (sender == invert)
-            in.invert = !in.invert;
-        if (sender.menu == speeds)
-            in.sensitivity = sender.tag / 100.0;
-        if (sender.menu == deadzones)
-            in.deadzone = sender.tag / 100.0;
-    }
+- (void)togglePerformance:(id)sender {
+    session->panel = !session->panel;
     [self refresh];
     [self save];
 }
@@ -366,12 +351,18 @@ Pad readPad(GCExtendedGamepad *p) {
 - (void)bindings:(id)sender {
     [self clear:nil];
     saveNotice = nil;
+    if (overlay && sender == displaySettings) {
+        options.select(Display);
+        releaseGate.arm();
+        [self refresh];
+        return;
+    }
     if (overlay) {
         [overlay removeFromSuperview];
         overlay = nil;
         releaseGate.arm();
     } else {
-        options.select(KeyboardMouse);
+        options.select(sender == displaySettings ? Display : KeyboardMouse);
         overlay = [[RisingOverlay alloc] initWithFrame:window.contentView.bounds];
         overlay.owner = self;
         overlay.autoresizingMask = NSViewWidthSizable | NSViewHeightSizable;
@@ -441,7 +432,8 @@ Pad readPad(GCExtendedGamepad *p) {
             @[ @"Performance   ·   F9", session->panel ? @"On" : @"Off" ],
             @[ @"Pause on focus loss", session->autoPause ? @"On" : @"Off" ],
             @[ @"Game timing", @[ @"Original", @"Enhanced", @"Performance" ][int(session->timing.load())] ],
-            @[ @"Movies & loading art", session->filterMedia ? @"Bicubic" : @"Original" ]
+            @[ @"Movies & loading art", session->filterMedia ? @"Bicubic" : @"Original" ],
+            @[ @"Smooth Motion", @[ @"Off", @"Independent · 30 FPS", @"60 FPS · Experimental" ][session->presentation.load()] ]
         ][row];
     if (row == options.rows() - 1)
         return @[ @"Restore defaults", @"This tab only" ];
@@ -478,7 +470,7 @@ Pad readPad(GCExtendedGamepad *p) {
     for (NSView *child in overlay.subviews.copy)
         [child removeFromSuperview];
     const NSSize size = overlay.bounds.size;
-    const int visible = std::clamp(int((size.height - 218) / 35), 1, 12);
+    const int visible = std::clamp(int((size.height - 218) / 35), 1, options.page == Display ? 13 : 12);
     const CGFloat w = std::max(338., std::min(560., size.width - 36));
     const CGFloat h = 183 + visible * 35;
     NSView *sheet =
@@ -557,7 +549,7 @@ Pad readPad(GCExtendedGamepad *p) {
                 prompt = @"Release held buttons";
             else
                 prompt = @"Press a controller button";
-            label(device.title, 12, y - 30, w - 24, 13, muted, NSTextAlignmentCenter);
+            label(deviceName, 12, y - 30, w - 24, 13, muted, NSTextAlignmentCenter);
         } else if (listen)
             prompt = @"Press a key or click a mouse button";
         else if (overwrite)
@@ -589,7 +581,7 @@ Pad readPad(GCExtendedGamepad *p) {
     options.scroll(visible);
     const bool combined = options.page == KeyboardMouse;
     NSString *hint = @[
-        @"GAMECUBE   /   INPUT", device.title ?: @"GAMECUBE   /   CONTROLLER",
+        @"GAMECUBE   /   INPUT", deviceName ?: @"GAMECUBE   /   CONTROLLER",
         @"VIDEO   /   METAL", saveNotice ?: (session->canSave ? @"LOCAL STATES"
                                                               : @"SAVE DURING PLAY OR FROM START")
     ][options.page];
@@ -604,7 +596,7 @@ Pad readPad(GCExtendedGamepad *p) {
         NSButton *b = button(@"", row, NSMakeRect(18, y, w - 36, 32), selected);
         b.accessibilityLabel = [pair componentsJoinedByString:@", "];
         const CGFloat mid = w * (combined ? 0.60 : 0.54);
-        const CGFloat pt = combined && w < 440 ? 12 : 14;
+        const CGFloat pt = (combined || options.page == Display) && w < 440 ? 12 : 14;
         label(pair[0], 31, y + 7, mid - 32, pt, white, NSTextAlignmentLeft);
         label(pair[1], mid, y + 7, w - mid - 31, pt, selected ? gold : muted, NSTextAlignmentRight);
     }
@@ -698,8 +690,8 @@ Pad readPad(GCExtendedGamepad *p) {
             promptUntil = seconds() + 5;
             break;
         case 8:
-            session->panel = !session->panel;
-            break;
+            [self togglePerformance:nil];
+            return;
         case 9:
             session->autoPause = !session->autoPause;
             break;
@@ -709,6 +701,10 @@ Pad readPad(GCExtendedGamepad *p) {
         case 11:
             session->filterMedia = !session->filterMedia;
             break;
+        case 12:
+            session->presentation = (session->presentation.load() + 1) % 3;
+            ++session->motionEpoch;
+            break;
         }
         [self save];
     } else if (options.row < options.bindings()) {
@@ -716,36 +712,12 @@ Pad readPad(GCExtendedGamepad *p) {
     } else if (options.row == options.rows() - 1) {
         options.mode = ConfirmReset;
         options.choice = 1;
-    } else if (options.page == Controller && options.row == Buttons + 1) {
-        {
-            std::lock_guard lock(session->mutex);
-            auto &gain = session->input.lookGain;
-            constexpr double gains[] = {0.5, 0.75, 1, 1.25, 1.5, 2};
-            const auto next = std::upper_bound(std::begin(gains), std::end(gains), gain);
-            gain = next == std::end(gains) ? gains[0] : *next;
-        }
-        [self save];
-    } else if (options.page == KeyboardMouse && options.row >= Options::Aiming) {
-        {
-            std::lock_guard lock(session->mutex);
-            auto &in = session->input;
-            if (options.row == Options::Aiming)
-                in.native = !in.native;
-            else
-                in.zoom = in.zoom >= 1 ? 0.25 : in.zoom + 0.25;
-            in.releaseMouse();
-        }
-        [self save];
-    } else if (options.page == KeyboardMouse && options.row == Options::InvertY) {
-        [self tune:invert];
     } else {
-        NSMenu *menu = options.page == Controller ? deadzones : speeds;
-        for (NSMenuItem *entry in menu.itemArray) {
-            if (entry.state == NSControlStateValueOn) {
-                [self tune:[menu itemAtIndex:([menu indexOfItem:entry] + 1) % menu.numberOfItems]];
-                break;
-            }
+        {
+            std::lock_guard lock(session->mutex);
+            options.adjust(session->input);
         }
+        [self save];
     }
     [self drawOptions];
 }
@@ -882,7 +854,7 @@ Pad readPad(GCExtendedGamepad *p) {
         if (owner->session->benchmark || (owner->window.keyWindow && NSApp.active))
             [owner pad:readPad(source) back:source.buttonOptions.pressed];
     };
-    device.title = pad ? [@"Port 1  ·  " stringByAppendingString:(pad.vendorName ?: @"Gamepad")]
+    deviceName = pad ? [@"Port 1  ·  " stringByAppendingString:(pad.vendorName ?: @"Gamepad")]
                        : @"Port 1  ·  No gamepad connected";
     previous = {};
     optionsHeld = false;
@@ -973,8 +945,7 @@ Pad readPad(GCExtendedGamepad *p) {
         if (!overlay && down && (code == 96 || code == 100 || code == 101)) {
             if (!event.isARepeat) {
                 if (code == 101) {
-                    session->panel = !session->panel;
-                    [self save];
+                    [self togglePerformance:nil];
                 } else if (!checkpoint(*session, 0, code == 100))
                     NSBeep();
                 else if (code == 100)
@@ -1104,8 +1075,38 @@ Pad readPad(GCExtendedGamepad *p) {
 - (void)checkOverlay {
     // Exercise the same AppKit view and handlers in a disposable session.
     // Complete all checks before any scripted front-end input.
+    auto perform = [](NSMenuItem *entry) {
+        [entry.menu performActionForItemAtIndex:[entry.menu indexOfItem:entry]];
+    };
+    bool ok = settings.menu == [NSApp.mainMenu itemAtIndex:0].submenu &&
+              [settings.keyEquivalent isEqualToString:@","] &&
+              [displaySettings.menu.title isEqualToString:@"View"] &&
+              fps.menu == displaySettings.menu && performancePanel.menu == fps.menu &&
+              capture.menu == fps.menu && [capture.keyEquivalent isEqualToString:@"l"] &&
+              ![NSApp.mainMenu itemWithTitle:@"Controls"] && ![NSApp.mainMenu itemWithTitle:@"Display"];
+    perform(capture);
+    ok &= captured && [capture.title isEqualToString:@"Release Mouse"];
+    perform(capture);
+    ok &= !captured;
+    const bool originalPanel = session->panel;
+    perform(performancePanel);
+    ok &= session->panel != originalPanel && performancePanel.state == session->panel;
+    [self key:101 down:true];
+    ok &= session->panel == originalPanel && performancePanel.state == session->panel;
+    perform(settings);
+    ok &= overlay && options.page == KeyboardMouse && ![self validateMenuItem:capture];
+    perform(displaySettings);
+    ok &= overlay && options.page == Display;
+    perform(settings);
+    ok &= !overlay;
+    perform(displaySettings);
+    ok &= overlay && options.page == Display && options.row == 0;
+    perform(settings);
+    ok &= !overlay;
+    std::fprintf(stderr, "[enhanced] menus=%d\n", ok);
+
     [self key:122 down:true];
-    bool ok = overlay && overlay.window == window && overlay.subviews.count && !captured;
+    ok &= overlay && overlay.window == window && overlay.subviews.count && !captured;
     if (ok) {
         NSView *sheet = overlay.subviews.firstObject;
         NSBitmapImageRep *image = [sheet bitmapImageRepForCachingDisplayInRect:sheet.bounds];
@@ -1143,6 +1144,20 @@ Pad readPad(GCExtendedGamepad *p) {
         [self mouse:NSEventTypeLeftMouseDown];
         ok &= options.mode == Browse && session->input.bindings == DefaultBindings;
 
+        options.row = Options::Sensitivity;
+        [self choose];
+        ok &= session->input.sensitivity == 1.25;
+        options.row = Options::InvertY;
+        [self choose];
+        ok &= session->input.invert;
+        options.row = Options::Restore;
+        [self choose];
+        options.choice = 0;
+        [self choose];
+        ok &= !session->input.invert && session->input.sensitivity == 1.0;
+        // The menu test closed Settings above, arming held-button
+        // suppression. Supply the idle poll before pressing Right.
+        [self pad:Pad{} back:false];
         Pad state;
         state.buttons[Right] = 1;
         [self pad:state back:false];
@@ -1162,6 +1177,9 @@ Pad readPad(GCExtendedGamepad *p) {
         [self pad:Pad{} back:false];
         [self choose];
         ok &= session->input.mapping[A] == X && session->input.mapping[X] == A;
+        options.row = Buttons;
+        [self choose];
+        ok &= session->input.deadzone == 0.20 && deviceName.length > 0;
         options.row = Buttons + 1;
         [self choose];
         ok &= session->input.lookGain == 1.25;
@@ -1169,7 +1187,8 @@ Pad readPad(GCExtendedGamepad *p) {
         [self choose];
         options.choice = 0;
         [self choose];
-        ok &= session->input.mapping == DefaultPad && session->input.lookGain == 1;
+        ok &= session->input.mapping == DefaultPad && session->input.lookGain == 1 &&
+              session->input.deadzone == Input{}.deadzone;
         options.select(Display);
         options.row = 10;
         [self choose];
@@ -1184,6 +1203,12 @@ Pad readPad(GCExtendedGamepad *p) {
         ok &= session->filterMedia != before;
         [self choose];
         ok &= session->filterMedia == before;
+        options.row = 12;
+        const int original = session->presentation;
+        for (int i = 1; i <= 3; ++i) {
+            [self choose];
+            ok &= session->presentation == (original + i) % 3;
+        }
         [self pad:state back:true];
         [self pad:Pad {} back:false];
         ok &= !overlay && !captured && session->input.bindings == DefaultBindings;
@@ -1195,14 +1220,14 @@ Pad readPad(GCExtendedGamepad *p) {
         overlayChecked = true;
         [self checkOverlay];
     }
-    // Exercise both menu actions while still in the front end.
+    // Exercise the overlay's resolution setter and View's FPS action before play.
     if (exercise == 0 && elapsed >= 13) {
         exercise++;
-        [scales performActionForItemAtIndex:session->scale == 1 ? 1 : 0];
+        [self applyScale:session->scale == 1 ? 2 : 1];
         [fps.menu performActionForItemAtIndex:[fps.menu indexOfItem:fps]];
     } else if (exercise == 1 && elapsed >= 20) {
         exercise++;
-        [scales performActionForItemAtIndex:requestedScale - 1];
+        [self applyScale:requestedScale];
         [fps.menu performActionForItemAtIndex:[fps.menu indexOfItem:fps]];
     }
     const unsigned frame = session->logical;
@@ -1278,14 +1303,14 @@ Pad readPad(GCExtendedGamepad *p) {
     stats.hidden = overlay || !session->panel;
     if (!stats.hidden) {
         stats.stringValue =
-            [NSString stringWithFormat:@"  %.1f FPS   ·   %d%% speed   ·   %upx   ·   %d× AA  \n  "
+            [NSString stringWithFormat:@"  %.1f game FPS   ·   %d%% speed   ·   %upx   ·   %d× AA  \n  "
                                        @"Frame %.1f ms   ·   CPU %.1f ms   ·   ≥50 ms  %u  ",
                                        session->fpsTenths.load() / 10., session->speed.load(),
                                        session->width.load(), session->activeSamples.load(),
                                        session->frameTenths.load() / 10.,
                                        session->cpuTenths.load() / 10., session->hitches.load()];
         stats.frame = NSMakeRect(14, window.contentView.isFlipped ? 14 : size.height - 56,
-                                 std::min(360., size.width - 28), 42);
+                                 std::min(400., size.width - 28), 42);
     }
     hintBar.hidden = overlay || !session->prompts || padActive || now > promptUntil ||
                      (session->single && !session->onFoot);
@@ -1527,33 +1552,23 @@ Pad readPad(GCExtendedGamepad *p) {
         if (a.owner == window.delegate)
             [window.contentView removeTrackingArea:a];
     window.acceptsMouseMovedEvents = YES;
-    NSMenu *display = submenu(NSApp.mainMenu, @"Display");
-    scales = submenu(display, @"Render Resolution");
-    for (int i = 1; i <= MaxScale; ++i) {
-        NSString *name = [NSString
-            stringWithFormat:@"%d×   ·   %d × %d%@", i, 640 * i, 528 * i,
-                             i == 1 ? @"   Native" : (i == DefaultScale ? @"   Recommended" : @"")];
-        item(scales, name, self, @selector(resolution:), @"", i);
-    }
-    [display addItem:NSMenuItem.separatorItem];
-    fps = item(display, @"Show FPS", self, @selector(counter:), @"f");
-    auto *full = item(display, @"Toggle Full Screen", window, @selector(toggleFullScreen:), @"f");
-    full.keyEquivalentModifierMask = NSEventModifierFlagCommand | NSEventModifierFlagControl;
+    NSMenu *app = [NSApp.mainMenu itemAtIndex:0].submenu;
+    settings = [app insertItemWithTitle:@"Settings…" action:@selector(bindings:)
+                          keyEquivalent:@"," atIndex:0];
+    settings.target = self;
+    [app insertItem:NSMenuItem.separatorItem atIndex:1];
 
-    NSMenu *controls = submenu(NSApp.mainMenu, @"Controls");
-    device = item(controls, @"Port 1", nil, nullptr);
-    item(controls, @"Game Settings…", self, @selector(bindings:), @",");
-    item(controls, @"F1 or controller Back opens settings", nil, nullptr);
-    [controls addItem:NSMenuItem.separatorItem];
-    capture = item(controls, @"Capture Mouse", self, @selector(togglePointer:), @"l");
-    item(controls, @"Click to capture · Esc to release", nil, nullptr);
-    invert = item(controls, @"Invert Mouse Y", self, @selector(tune:));
-    speeds = submenu(controls, @"Mouse Sensitivity");
-    for (int n : {50, 75, 100, 125, 150, 200})
-        item(speeds, [NSString stringWithFormat:@"%d%%", n], self, @selector(tune:), @"", n);
-    deadzones = submenu(controls, @"Stick Dead Zone");
-    for (int n : {5, 10, 14, 20, 25})
-        item(deadzones, [NSString stringWithFormat:@"%d%%", n], self, @selector(tune:), @"", n);
+    NSMenu *view = submenu(NSApp.mainMenu, @"View");
+    displaySettings = item(view, @"Display Settings…", self, @selector(bindings:));
+    [view addItem:NSMenuItem.separatorItem];
+    fps = item(view, @"Show FPS", self, @selector(counter:), @"f");
+    performancePanel = item(view, @"Show Performance Panel", self, @selector(togglePerformance:),
+                            [NSString stringWithFormat:@"%C", (unichar)NSF9FunctionKey]);
+    performancePanel.keyEquivalentModifierMask = 0;
+    [view addItem:NSMenuItem.separatorItem];
+    capture = item(view, @"Capture Mouse", self, @selector(togglePointer:), @"l");
+    auto *full = item(view, @"Toggle Full Screen", window, @selector(toggleFullScreen:), @"f");
+    full.keyEquivalentModifierMask = NSEventModifierFlagCommand | NSEventModifierFlagControl;
     [self refresh];
     auto *center = NSNotificationCenter.defaultCenter;
     [center addObserver:self
@@ -1637,6 +1652,8 @@ void configure(Session &session) {
             session.timing = Timing::Original;
         else if (std::getenv("RISING_SUN_PERFORMANCE"))
             session.timing = Timing::Performance;
+        if (const char *mode = std::getenv("RISING_SUN_PRESENTATION"))
+            session.presentation = std::clamp(std::atoi(mode), 0, 2);
         session.filterMedia = std::getenv("RISING_SUN_FILTER_MEDIA") != nullptr;
         if (session.replay && std::getenv("RISING_SUN_WIDE")) {
             session.aspect = 2;
@@ -1670,6 +1687,7 @@ void configure(Session &session) {
         session.timing = Timing(std::clamp([prefs[@"timing"] intValue], 0, 2));
     else if (prefs[@"boost"] && ![prefs[@"boost"] boolValue])
         session.timing = Timing::Original;
+    session.presentation = std::clamp([prefs[@"presentation"] intValue], 0, 2);
     session.filterMedia = [prefs[@"filterMedia"] boolValue];
     if (prefs[@"lookGain"])
         in.lookGain = std::clamp([prefs[@"lookGain"] doubleValue], 0.5, 2.0);

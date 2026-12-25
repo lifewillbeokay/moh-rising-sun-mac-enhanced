@@ -3,6 +3,7 @@
 
 #include <algorithm>
 #include <array>
+#include <cstdlib>
 #include <iterator>
 #include <cstdint>
 #include <string_view>
@@ -11,6 +12,7 @@ namespace enhanced::dispatch {
 // Written once before starting the CPU. Classic always leaves this off.
 inline bool enabled = false;
 inline bool active = false; // Set on the CPU thread only after successful routing.
+inline const bool optimize = !std::getenv("RISING_SUN_NO_DISPATCH_OPT");
 
 struct Range {
     std::uint32_t start, end;
@@ -70,6 +72,46 @@ constexpr bool routed(std::uint32_t pc) {
         if (pc >= range.start && pc < range.end)
             return true;
     return false;
+}
+
+// GR8E69 rev 0 has 608 full 4 KiB chunks after a short first chunk. For
+// these PCs the chunk index is arithmetic. The mask only describes routing,
+// never verification, which changes whenever guest code is invalidated.
+inline constexpr std::uint32_t MainStart = 0x800356a0, MainEnd = 0x802956a0;
+inline constexpr auto StaticChunks = [] {
+    std::array<std::uint8_t, (MainEnd - MainStart) / 4096> mask{};
+    for (std::uint32_t i = 0; i < mask.size(); ++i)
+        mask[i] = !routed(MainStart + (i << 12));
+    return mask;
+}();
+
+// Called only after route() succeeds. Check every entry once, including
+// holes, against the original table. RecompCore leaves that table immutable
+// during Run(). An unexpected layout retains the original lookup path.
+template <typename Table>
+bool compactLayout(const Table &table, std::uint32_t ramSize, std::size_t states) {
+    constexpr auto base = 0x80000000u;
+    if (!optimize || ramSize < MainEnd - base || table.size() < (MainEnd - base) / 4 ||
+        states <= StaticChunks.size())
+        return false;
+    for (std::size_t i = 0; i < StaticChunks.size(); ++i) {
+        const int expected = StaticChunks[i] ? static_cast<int>(i + 1) : -1;
+        const auto first = (MainStart - base) / 4 + i * 1024;
+        for (std::size_t j = 0; j < 1024; ++j)
+            if (table[first + j] != expected)
+                return false;
+    }
+    return true;
+}
+
+constexpr bool inMain(std::uint32_t pc) { return pc - MainStart < MainEnd - MainStart; }
+
+// Only for inMain() PCs after compactLayout(). Both reads are in bounds
+// even for routed PCs. Keep these independent so neither load waits for the other.
+template <typename States>
+bool verifiedMain(std::uint32_t pc, const States &states, std::uint8_t verified) {
+    const auto i = (pc - MainStart) >> 12;
+    return StaticChunks[i] & (states[i + 1] == verified);
 }
 
 // The emitter already wrote dispatcher branches. Keep link records only for

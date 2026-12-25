@@ -27,3 +27,7 @@
 !/tests/behavior.cpp
 !/tests/scoring.cpp
 !/tests/media.mm
+!/tests/batch.cpp
+!/tests/dispatch.cpp
+!/tests/native.cpp
+!/tests/motion.mm

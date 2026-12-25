@@ -132,7 +132,7 @@ saves with the same build and disc setup that created them.
 | Dependency revision changed | Quit the app, move `.build` outside the checkout and build again. This also moves any local test captures and test cards. |
 | Can’t find the app | From the checkout, use `open .build`. Finder normally hides folders beginning with a dot. |
 | Moved a disc image | Rebuild with the new paths for `run.sh`. Hold **Option** on Finder launch to refresh its selection. |
-| Function keys change brightness or volume | Hold **fn** while pressing the function key or use **Controls → Game Settings**. |
+| Function keys change brightness or volume | Hold **fn** while pressing the function key or use **Rising Sun Enhanced → Settings…**. |
 
 For startup issues, see [diagnostics](Validation.md#diagnostics) or
 [report a problem](../README.md#report-a-problem). Remove personal paths

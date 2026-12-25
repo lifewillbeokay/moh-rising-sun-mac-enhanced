@@ -47,6 +47,7 @@ game reads them while you play.
 | Move and look | **W A S D** and mouse. Click to capture, **Esc** to release |
 | Fire or aim | Left or right mouse button |
 | Change controls, graphics or saves | **F1** or **⌘,** |
+| Jump to resolution and display options | **View → Display Settings…** |
 | Quick save or quick load | **F5** or **F8** |
 | Toggle full screen | **⌃⌘F** |
 
@@ -66,6 +67,9 @@ mission transitions and multiplayer still need more testing.
   and split screen stay in 4:3. Try **Game timing → Performance** for
   demanding battles or **Movies & loading art → Bicubic** for smoother
   upscaling. Both are optional.
+- **Smooth Motion.** The experimental [60 FPS display mode](docs/SmoothMotion.md)
+  draws an extra 3D view between game updates in solo play. The game still
+  targets 29.97 updates per second. This option starts off.
 - **Campaign.** [Companions can step out of doorways](docs/Navigation.md).
   [AI fixes](docs/Behavior.md) also cover delayed sounds, mounted guns
   and backtracking through companion zones.

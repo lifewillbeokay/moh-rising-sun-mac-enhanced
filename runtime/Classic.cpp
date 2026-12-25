@@ -1,6 +1,7 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 #include "Classic.hpp"
 #include "Dispatch.hpp"
+#include "Native.hpp"
 #include "Presentation.hpp"
 #include "Worker.hpp"
 #include "Navigation.hpp"
@@ -59,6 +60,8 @@ void enhanced::pauseFor(Session &session, bool wanted) {
     if (action == PauseOwner::Resume)
         perf::resumed = true;
     if (action != PauseOwner::None)
+        ++session.motionEpoch;
+    if (action != PauseOwner::None)
         Core::SetState(system,
                        action == PauseOwner::Pause ? Core::State::Paused : Core::State::Running,
                        false);
@@ -90,6 +93,7 @@ bool enhanced::checkpoint(Session &session, int slot, bool load) {
             session.input.reset();
         }
         session.activity = true;
+        ++session.motionEpoch;
         State::LoadAsWithoutRetainingUndo(system, path.string());
     } else {
         State::SaveAs(system, path.string());
@@ -492,6 +496,7 @@ int run(const std::vector<fs::path> &discs, const Options &options) {
     fs::create_directories(options.support);
     enhanced::Session desktop;
     enhanced::dispatch::enabled = options.enhanced && !std::getenv("RISING_SUN_STATIC_ONLY");
+    enhanced::native::enabled = enhanced::dispatch::enabled && !std::getenv("RISING_SUN_NO_NATIVE_OPT");
     enhanced::perf::enabled = options.enhanced;
     desktop.testing = options.smoke_seconds != 0;
     desktop.benchmark = desktop.testing && std::getenv("RISING_SUN_BENCH");
