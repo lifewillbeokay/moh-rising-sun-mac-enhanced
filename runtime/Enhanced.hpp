@@ -135,6 +135,9 @@ struct PadRelease {
     std::array<bool, PadButtons> buttons{};
 
     void arm() { sample = true; }
+    bool waiting() const {
+        return sample || options || std::any_of(buttons.begin(), buttons.end(), [](bool b) { return b; });
+    }
     void filter(Pad &pad, bool &back, double deadzone) {
         auto suppress = [this](bool &blocked, bool held) {
             blocked = held && (sample || blocked);
@@ -173,6 +176,7 @@ struct Input {
         };
         return {-take(dx), (invert ? -1 : 1) * take(dy)};
     }
+    double lookGain = 1;
     double sensitivity = 1, deadzone = 0.14, dx = 0, dy = 0, mx = 0, my = 0, last = 0;
 
     void releaseMouse() {
@@ -218,16 +222,20 @@ struct Input {
             my = velocity(dy, my);
             last = now;
         }
-        auto stick = [&](double x, double y, double radius) {
+        auto stick = [&](double x, double y, double radius, double gain = 1) {
             const double length = std::hypot(x, y);
             if (length <= deadzone)
                 return std::array{0.0, 0.0};
-            const double scale =
-                radius * std::min(1.0, (length - deadzone) / (1 - deadzone)) / length;
+            // Apply sensitivity after the radial dead zone. Keep full throw,
+            // diagonal direction and the original linear response at 100%.
+            double r = std::min(1.0, (length - deadzone) / (1 - deadzone));
+            if (gain != 1 && r < 1)
+                r = gain * r / (1 + (gain - 1) * r);
+            const double scale = radius * r / length;
             return std::array{x * scale, y * scale};
         };
         auto move = stick(physical.x, physical.y, 0.75);
-        auto look = stick(physical.cx, physical.cy, 0.53);
+        auto look = stick(physical.cx, physical.cy, 0.53, lookGain);
         auto axis = [](double keys, double pad, double mouse = 0.0) {
             if (keys)
                 return keys * 0.79;
@@ -276,6 +284,17 @@ inline Pad replayPad(unsigned update, unsigned start) {
     return pad;
 }
 
+enum class Timing { Original, Enhanced, Performance };
+
+struct Budget {
+    float cpu, graphics;
+};
+constexpr Budget budget(Timing mode, bool soloView, bool accelerated) {
+    if (!soloView || !accelerated || mode == Timing::Original)
+        return {1, 1};
+    return mode == Timing::Performance ? Budget{2.25f, 2} : Budget{1.5f, 1};
+}
+
 struct Session {
     std::mutex mutex;
     Input input;
@@ -298,7 +317,8 @@ struct Session {
     std::atomic<unsigned> hitches{0}, features{0};
     std::atomic<bool> onFoot{false}, dynamicHUD{false}, wide{false}, single{false};
     std::atomic<int> requestedAspect{0}, activeAspect{0};
-    std::atomic<bool> boost{true}, ready{false};
+    std::atomic<Timing> timing{Timing::Enhanced};
+    std::atomic<bool> ready{false}, canSave{false}, filterMedia{false};
     std::atomic<bool> activity{false};
 };
 
@@ -307,5 +327,7 @@ void install(Session &session);
 void shutdown();
 void setDisplay(const Session &session);
 void pauseFor(Session &session, bool wanted);
+const char *checkpointError(const Session &session, int slot, bool load);
 bool checkpoint(Session &session, int slot, bool load);
+void testTermination();
 } // namespace enhanced

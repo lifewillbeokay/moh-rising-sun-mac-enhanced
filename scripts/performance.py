@@ -121,7 +121,7 @@ def records(log, tag, case):
 def measure(log, case):
     settings = case.get("settings", SETTINGS)
     values = smoke.measure_deck(log, settings["scale"], wide_samples=settings["samples"],
-                                original_budget=settings["budget"] == 100,
+                                original_budget=settings["budget"] == 100, performance=settings["budget"] == 225,
                                 window=(case["start"], case["end"]))
     game, frames = (records(log, tag, case) for tag in ("scenario", "timing"))
     for row in game:
@@ -206,6 +206,8 @@ def launch(case, directory, binary, state, discover=False, *, on_start=None):
         env["RISING_SUN_ACTION_START"] = str(case["start"])
     if case["settings"]["budget"] == 100:
         env["RISING_SUN_ORIGINAL_BUDGET"] = "1"
+    elif case["settings"]["budget"] == 225:
+        env["RISING_SUN_PERFORMANCE"] = "1"
     if case["disc"] == 2:
         env["RISING_SUN_SECOND_DISC"] = "1"
     discs = json.loads((BUILD / "discs.json").read_text())
@@ -291,7 +293,10 @@ def main():
     modes.add_parser("list")
     test = modes.add_parser("run")
     test.add_argument("names", nargs="*", help="Defaults to the complete local library")
-    test.add_argument("--original-budget", action="store_true",
+    timing = test.add_mutually_exclusive_group()
+    timing.add_argument("--performance", action="store_true",
+                        help="Check 225% CPU and 2× graphics command timing")
+    timing.add_argument("--original-budget", action="store_true",
                       help="Keep all checks and exercise the original CPU budget as a control")
     test.add_argument("--binary", type=Path, default=BINARY)
     test.add_argument("--compare", type=Path, help="Report from a previous run")
@@ -311,9 +316,9 @@ def main():
             return 0
         if args.repeat < 1:
             parser.error("--repeat must be positive")
-        if args.original_budget:
+        if args.original_budget or args.performance:
             for case in cases:
-                case["settings"] = dict(SETTINGS, budget=100)
+                case["settings"] = dict(SETTINGS, budget=100 if args.original_budget else 225)
         return run(args, cases)
     except (OSError, ValueError, KeyError, subprocess.SubprocessError) as error:
         parser.error(str(error))

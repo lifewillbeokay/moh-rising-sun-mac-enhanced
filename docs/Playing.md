@@ -26,7 +26,7 @@ viewport and the size of your Mac window. The highest setting renders
 and textures still use the original assets.
 
 For a 16:9 display on the M1 MacBook Air, start with **16:9, 3×, 100% field
-of view, anti-aliasing off and Enhanced CPU budget**. The wider camera
+of view, anti-aliasing off and Enhanced timing**. The wider camera
 already adds horizontal coverage. Try 2× MSAA if jagged edges bother you.
 The performance panel shows 1× AA when multisampling is off.
 
@@ -41,7 +41,19 @@ Open **F1 → Display** to cycle these settings.
 | Input hints | Briefly show your current key or mouse bindings in menus and on foot. Using the controller hides them. |
 | Performance | Show FPS, game speed, internal width, active samples, frame interval, CPU time on the game thread and the count of gameplay intervals of at least 50 ms. Pauses and state loads can add to that count. |
 | Pause on focus loss | Pause while another app has focus. Settings always pause play. |
-| GameCube CPU budget | Enhanced (150%) lets the game do more CPU work per frame in single player. Choose Original (100%) to compare timing or troubleshoot a mission. |
+| Game timing | Enhanced is the default. Try Performance if a solo mission drops to 20 FPS. Original restores GameCube timing. |
+| Movies & loading art | Choose Bicubic to smooth supported movie frames and loading art at the selected scale. Original keeps the standard filter. |
+
+**Performance** gives the game more time to finish CPU and graphics commands
+between video updates. It keeps the selected resolution and anti-aliasing.
+It can cost more CPU time on the Mac. If a mission behaves differently, try
+**Enhanced** or **Original**. The separate **Performance · F9** row toggles
+the on-screen measurements.
+
+**Bicubic** preserves the game's framing. Text, progress indicators and
+icons draw separately. Low-resolution footage still has the detail limits
+of the source. In-engine scenes use the ordinary 3D resolution setting.
+Stacked objective messages get extra room below the last row automatically.
 
 The FPS counter appears in the top right, including in full screen. It measures
 the frame rate of the game. Loading screens and movies can run at other rates.
@@ -83,7 +95,7 @@ Closing settings resumes a game paused by the overlay. Click to recapture.
 | Switch tabs | Left / Right or Tab | D-pad left / right or bumpers |
 | Select a row | Up / Down | D-pad up / down |
 | Change a setting | Return or Space | South |
-| Clear a binding | Delete | West |
+| Clear a binding | Delete or click Clear binding during controller capture | West on Keyboard & Mouse |
 | Cancel or back out | Esc | East outside controller capture |
 | Close settings | F1 or ⌘, | Back / Options |
 
@@ -96,13 +108,21 @@ When importing older settings, a custom key takes priority over a default
 mouse button. If both bindings were customized, the mouse button wins.
 The previous T, Q and F alternatives are available to assign.
 
-While assigning a controller button, East is a valid binding.
-Press Esc to cancel or Back to close.
+In **Controller**, select an action and press a fresh button on the
+controller named in the prompt. East and West are both valid bindings.
+If you switch apps, return to the game and release held buttons first.
+The prompt stays open. Use **Clear binding** to remove the assignment,
+Esc to cancel or Back to close.
 For an occupied input, **Swap** trades bindings and **Replace** clears
 the previous owner. An empty row can **Move** the input from another row.
 **Restore defaults** on Keyboard & Mouse resets both sets of bindings and
-mouse settings together. Controller bindings and stick dead zone have
-their own reset on **Controller**. Changes save automatically.
+mouse settings together. **Controller** resets its own bindings, stick
+dead zone and look sensitivity. Changes save automatically.
+
+**Controller → Look sensitivity** changes right-stick response from 50%
+to 200%. Start at 100%. Lower values help with small aiming adjustments.
+Higher values turn faster with less stick travel. Full deflection still
+reaches the same maximum turn rate. Movement and mouse aim are independent.
 
 Scroll below the bindings on **F1 → Keyboard & Mouse** for sensitivity,
 Y inversion and aiming options. Choose **Mouse aiming → Direct** for
@@ -133,6 +153,9 @@ in the app's user defaults.
 ### Quick saves and slots
 
 During a mission, press **F5** to replace the quick state. **F8** restores it.
+You can also save while the single-player **Start / Return** pause menu
+is on screen. A state made there restores to that same menu. Press Start
+or Return to resume. Finish any in-game profile or card operation first.
 **F1 → Saves** provides the same actions plus five independent numbered
 slots with local timestamps. The overlay asks before overwriting an occupied
 slot. New states show their disc number next to the timestamp. Use

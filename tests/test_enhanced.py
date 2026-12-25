@@ -6,7 +6,7 @@ import tempfile
 import unittest
 
 from scripts.smoke import (
-    check_budget_transition, check_features, measure_deck,
+    check_budget_transition, check_features, check_media, measure_deck,
     measure_speed, require_enhanced, require_pacing,
 )
 
@@ -21,12 +21,22 @@ class EnhancedTests(unittest.TestCase):
             with self.assertRaises(ValueError):
                 check_budget_transition(log)
 
+    def test_media_requires_all_planes_and_loading_art(self):
+        lines = ["[media] unit=0 160x112 -> 960x672", "[media] unit=1 160x112 -> 960x672",
+                 "[media] unit=2 320x224 -> 1920x1344", "[media] unit=0 640x448 -> 1920x1344"]
+        check_media("\n".join(lines), 3)
+        for line in lines:
+            with self.assertRaises(ValueError):
+                check_media("\n".join(item for item in lines if item != line), 3)
+        with self.assertRaises(ValueError):
+            check_media("\n".join(lines), 2)
+
     def test_feature_evidence(self):
         with tempfile.TemporaryDirectory() as temp:
             root = Path(temp)
             states = root / "StateSaves"
             states.mkdir()
-            for slot in ("quick", "slot-1"):
+            for slot in ("quick", "slot-1", "slot-2"):
                 (states / f"GR8E69-{slot}.sav").write_bytes(b"GR8E69" + bytes(6) + b"RSD1" + bytes(1024))
             captures = []
             for name, w, h in (("gameplay", 16, 9), ("16x10", 16, 10), ("21x9", 21, 9),
@@ -34,13 +44,17 @@ class EnhancedTests(unittest.TestCase):
                 path = root / f"enhanced-{name}.png"
                 path.write_bytes(bytes(16) + w.to_bytes(4, "big") + h.to_bytes(4, "big"))
                 captures.append(path)
-            log = "[galaxypad-checkpoint] released_undo_bytes=1\n" * 3
+            log = "[galaxypad-checkpoint] released_undo_bytes=1\n" * 4
             log += """[options] panel=1 prompts=1
 [options] paused=1
 [menu] paused=1 ratio=2 foot=0 playing=0
 [menu] paused=0 ratio=2 foot=1 playing=1
 [options] callback=1
 [options] focus_guard=1
+[options] popup=1
+[options] start_restore=1
+[options] orderly_quit=1
+[enhanced] stopped frames=100
 [options] quick_rewind=1
 [options] slot_rewind=1 resumed=1
 [features] flags=35 foot=1 wide=1 samples=2 ratio=2 yaw=-3.000
@@ -50,10 +64,13 @@ class EnhancedTests(unittest.TestCase):
 [features] flags=127 foot=1 wide=1 samples=2 ratio=3 yaw=-3.021"""
             check_features(log, root, captures)
             for marker in ("panel=1", "prompts=1", "callback=1", "focus_guard=1", "paused=1", "resumed=1",
-                           "quick_rewind=1", "slot_rewind=1", "flags=127", "samples=4",
+                           "quick_rewind=1", "slot_rewind=1", "popup=1",
+                           "start_restore=1", "orderly_quit=1", "flags=127", "samples=4",
                            "ratio=1", "ratio=3", "yaw=-3.014", "yaw=-3.021"):
                 with self.subTest(marker=marker), self.assertRaises(ValueError):
                     check_features(log.replace(marker, marker.split("=")[0] + "=0"), root, captures)
+            with self.assertRaises(ValueError):
+                check_features(log + "\n[options] termination timeout", root, captures)
             with self.assertRaises(ValueError):
                 check_features(log + "\n[pacing] update=2211 gap=1536ms cpu=41.3ms", root, captures)
             with self.assertRaises(ValueError):

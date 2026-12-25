@@ -96,6 +96,12 @@ inline PlayState readState(Memory mem) {
     return {logical, shell, state, level && !paused && !mem.word(0x802f8058), paused};
 }
 
+// Start suspends gameplay while leaving the mission loaded. The game's
+// own card/profile menus share the pause flag and must stay excluded.
+inline bool saveEligible(PlayState state, bool soloView, bool inMenu) {
+    return !inMenu && (state.mission || (state.paused && soloView));
+}
+
 struct Hud {
     unsigned last = 0;
     int rounds = -1;

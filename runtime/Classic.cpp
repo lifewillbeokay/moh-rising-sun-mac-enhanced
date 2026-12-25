@@ -1,6 +1,7 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 #include "Classic.hpp"
 #include "Dispatch.hpp"
+#include "Presentation.hpp"
 #include "Worker.hpp"
 #include "Navigation.hpp"
 #include "Behavior.hpp"
@@ -63,25 +64,27 @@ void enhanced::pauseFor(Session &session, bool wanted) {
                        false);
 }
 
+const char *enhanced::checkpointError(const Session &session, int slot, bool load) {
+    if (saves::slotName(slot).empty())
+        return "Invalid slot";
+    if (!session.ready || !Core::IsRunning(Core::System::GetInstance()))
+        return "Wait for the game to load";
+    if (!saves::mountedDisc)
+        return "Wait for disc insertion";
+    if (load)
+        return saves::loadError(saves::stateDisc(session.states / saves::slotName(slot)),
+                                saves::mountedDisc);
+    return session.canSave ? nullptr : "Save during play or from Start";
+}
+
 bool enhanced::checkpoint(Session &session, int slot, bool load) {
+    if (const char *error = checkpointError(session, slot, load)) {
+        Core::DisplayMessage(error, 3000);
+        return false;
+    }
     auto &system = Core::System::GetInstance();
-    const auto name = saves::slotName(slot);
-    if (!Core::IsRunning(system) || name.empty())
-        return false;
-    const auto path = session.states / name;
-    if (!session.ready || (!load && !session.logical)) {
-        Core::DisplayMessage("Wait for gameplay before saving or loading", 3000);
-        return false;
-    }
-    if (!saves::mountedDisc) {
-        Core::DisplayMessage("Wait for disc insertion before saving or loading", 3000);
-        return false;
-    }
+    const auto path = session.states / saves::slotName(slot);
     if (load) {
-        if (const char *error = saves::loadError(saves::stateDisc(path), saves::mountedDisc)) {
-            Core::DisplayMessage(error, 5000);
-            return false;
-        }
         {
             std::lock_guard lock(session.mutex);
             session.input.reset();
@@ -171,6 +174,10 @@ static void connect_input(enhanced::Session &session) {
                 pad = in.poll(std::chrono::duration<double>(now).count(), session.onFoot);
                 if (session.profiling)
                     pad = enhanced::replayPad(session.logical, session.actionStart);
+                // Cross the topside trigger in the private first-person
+                // fixture so the timed messages overlap on screen.
+                if (session.featureTest && session.logical >= 2073 && session.logical < 2113)
+                    pad.y = 0.75;
                 if (session.dynamicHUD &&
                     std::any_of(pad.buttons.begin(), pad.buttons.end(),
                                 [](double pressure) { return pressure > 0.15; }))
@@ -221,11 +228,12 @@ struct Probe {
         if (desktop && desktop->benchmark)
             std::fprintf(stderr,
                          "[enhanced] t=%lld width=%u counter=%d fps10=%d input=%u pad=%u cpu10=%d "
-                         "budget=%.2f\n",
+                         "budget=%.2f gx=%.2f\n",
                          static_cast<long long>(sec), desktop->width.load(),
                          desktop->counter.load(), desktop->fpsTenths.load(),
                          desktop->evidence.load(), desktop->gameInput.load(),
-                         desktop->cpuTenths.load(), system.GetCoreTiming().GetOverclock());
+                         desktop->cpuTenths.load(), system.GetCoreTiming().GetOverclock(),
+                         Config::Get(Config::MAIN_SYNC_GPU_OVERCLOCK));
         if (desktop && desktop->replay && mission &&
             (desktop->featureTest || desktop->requestedAspect)) {
             enhanced::play::Memory mem{system.GetMemory().GetRAM()};
@@ -338,6 +346,14 @@ struct Probe {
                         for (int i = 0; i < 15 && !finished.load(); ++i)
                             std::this_thread::sleep_for(100ms);
                     }
+                    if (!finished.load() && desktop && desktop->featureTest) {
+                        // Exercise AppKit's termination request with a loaded mission.
+                        enhanced::testTermination();
+                        for (int i = 0; i < 30 && !finished.load(); ++i)
+                            std::this_thread::sleep_for(100ms);
+                        if (!finished.load())
+                            std::fprintf(stderr, "[options] termination timeout\n");
+                    }
                     if (!finished.load())
                         runtime.RequestStop();
                     return;
@@ -350,9 +366,10 @@ struct Probe {
                 last = sec;
                 if (desktop && bench) {
                     if (desktop->replay) {
-                        if (desktop->featureTest && (sec == 25 || sec == 28 || sec == 34)) {
+                        if (desktop->featureTest && (sec == 15 || sec == 25 || sec == 28 || sec == 34)) {
                             Core::QueueHostJob([sec](Core::System &) {
-                                Core::SaveScreenShot(sec == 34   ? "enhanced-paused"
+                                Core::SaveScreenShot(sec == 15   ? "enhanced-objectives"
+                                                     : sec == 34 ? "enhanced-paused"
                                                      : sec == 25 ? "enhanced-16x10"
                                                                  : "enhanced-21x9");
                             });
@@ -549,6 +566,7 @@ int run(const std::vector<fs::path> &discs, const Options &options) {
         // do not make DoesConfigNeedRefresh invalidate both CPU caches.
         Config::SetBase(Config::MAIN_FASTMEM, false);
         Config::SetBase(Config::MAIN_PAGE_TABLE_FASTMEM, false);
+        Config::SetBase(Config::MAIN_SYNC_GPU_OVERCLOCK, 1.f);
         enhanced::setDisplay(desktop);
         connect_input(desktop);
         // On macOS the runtime draws and executes the game on the same
@@ -575,7 +593,7 @@ int run(const std::vector<fs::path> &discs, const Options &options) {
         // outside single-player missions, including the front end and movies.
         {
             field = GetVideoEvents().vi_end_field_event.Register([&desktop, aspect = 0,
-                                                                  boosted = false]() mutable {
+                                                                  current = enhanced::Budget{1, 1}]() mutable {
                 auto &system = Core::System::GetInstance();
                 desktop.ready = g_static_recomp_core && g_static_recomp_core->IsModuleActive();
                 auto play = desktop.ready ? play_state(system) : PlayState{};
@@ -585,17 +603,23 @@ int run(const std::vector<fs::path> &discs, const Options &options) {
                 const bool view = player && !mem.word(player + 0x1c28);
                 const bool wasPaused = desktop.pausedView;
                 desktop.pausedView = play.paused && view;
+                desktop.canSave = desktop.ready && mem.ram &&
+                    enhanced::play::saveEligible(play, view, mem.word(0x802f8058) != 0);
                 // A missed retrace costs the original game an extra 16.7 ms.
                 // Allow more guest work between retraces only in single player.
                 // Keep the video rate, real-time throttle and time base unchanged.
-                const bool boost = view && enhanced::dispatch::active && desktop.boost;
-                if (boost != boosted) {
-                    if (boost)
-                        Config::SetCurrent(Config::MAIN_OVERCLOCK, 1.5f);
-                    Config::SetCurrent(Config::MAIN_OVERCLOCK_ENABLE, boost);
-                    boosted = boost;
+                const auto target = enhanced::budget(desktop.timing, view, enhanced::dispatch::active);
+                if (target.graphics != current.graphics)
+                    Config::SetCurrent(Config::MAIN_SYNC_GPU_OVERCLOCK, target.graphics);
+                if (target.cpu != current.cpu) {
+                    if (target.cpu != 1)
+                        Config::SetCurrent(Config::MAIN_OVERCLOCK, target.cpu);
+                    Config::SetCurrent(Config::MAIN_OVERCLOCK_ENABLE, target.cpu != 1);
                 }
+                current = target;
                 desktop.single = play.mission && player;
+                enhanced::presentation::panel = desktop.single ? enhanced::presentation::popup(mem)
+                                                               : enhanced::presentation::Panel{};
                 const bool foot = play.mission && mem.onFoot(player);
                 if (desktop.onFoot.exchange(foot) != foot) {
                     std::lock_guard lock(desktop.mutex);

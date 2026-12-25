@@ -63,7 +63,9 @@ mission transitions and multiplayer still need more testing.
 
 - **Display.** The default is 3× resolution at 4:3. Choose **F1 → Display**
   for a wider solo view, up to 4× resolution and 4× MSAA. The front end
-  and split screen stay in 4:3.
+  and split screen stay in 4:3. Try **Game timing → Performance** for
+  demanding battles or **Movies & loading art → Bicubic** for smoother
+  upscaling. Both are optional.
 - **Campaign.** [Companions can step out of doorways](docs/Navigation.md).
   [AI fixes](docs/Behavior.md) also cover delayed sounds, mounted guns
   and backtracking through companion zones.
@@ -82,7 +84,8 @@ your Mac. Metal handles rendering.
 
 Yes. Connect a macOS extended gamepad or open **F1 → Keyboard & Mouse**
 and switch **Mouse aiming** to **Direct** for on-foot play. The default
-mouse setting emulates the C-stick.
+mouse setting emulates the C-stick. Adjust right-stick response with
+**F1 → Controller → Look sensitivity**.
 
 **How do I switch discs and keep my progress?**
 

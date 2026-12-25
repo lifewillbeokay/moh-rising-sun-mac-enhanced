@@ -93,6 +93,18 @@ class PerformanceTests(unittest.TestCase):
         self.assertEqual(metrics["draws_mean"], 1046.04)
         self.assertEqual(metrics["draws_max"], 1100)
 
+    def test_performance_requires_both_budgets(self):
+        case, log = fixture()
+        fast = dict(case, settings=dict(perf.SETTINGS, budget=225))
+        paired = log.replace("budget=1.50", "budget=2.25 gx=2.00")
+        self.assertEqual(perf.measure(paired, fast), perf.measure(log, case))
+        for bad in (log, paired.replace(" gx=2.00", ""), paired.replace("gx=2.00", "gx=1.00"),
+                    paired.replace("budget=2.25", "budget=1.50")):
+            with self.assertRaises(ValueError):
+                perf.measure(bad, fast)
+        with self.assertRaises(ValueError):
+            perf.measure(paired, case)
+
     def test_original_budget_control(self):
         case, log = fixture()
         original = dict(case, settings=dict(perf.SETTINGS, budget=100))

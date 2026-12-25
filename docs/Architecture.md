@@ -221,8 +221,12 @@ video field boundary. This lets more PowerPC work complete between video
 interrupts. One missed retrace takes a two-field update from about 33 ms
 to 50 ms. The video clock, time base, 1.0× wall-time target, internal
 resolution and sample count stay fixed. CPU timing can still affect game
-logic. Use **F1 → Display → GameCube CPU budget → Original** to isolate
-such differences. Front-end, movie and split-screen views use 100%.
+logic. The optional **Performance** mode pairs a 225% guest CPU budget
+with 2× FIFO graphics command throughput. The latter adjusts
+`MAIN_SYNC_GPU_OVERCLOCK` in the single-threaded runtime. Both settings
+change only at field boundaries when the target changes. The Mac hardware
+clocks are unaffected. Use **F1 → Display → Game timing → Original** to
+isolate timing differences. Front-end, movie and split-screen views use 100%.
 The `--original-budget` replay keeps the ARM64 ranges on for comparison.
 
 StaticRecomp forces both fast memory modes off in `JitBase::RefreshConfig`.
@@ -312,12 +316,34 @@ calls and relocatable modules. The translated library is shared with Classic.
 
 The Start/Return menu is a guest overlay. `CPauseMenu::paused` at
 `0x802f8050` keeps the single-player projection and aspect active while
-the gameplay flag, on-foot input, HUD suppression and checkpoint writes
-are off. The separate save-menu flag at `0x802f8058` alone cannot retain
-the view. The menu text and icons still use the centered orthographic
+the gameplay flag, on-foot input and HUD suppression are off. The CPU
+publishes a separate save eligibility flag for the verified solo pause
+view. The card/profile menu flag at `0x802f8058` blocks new checkpoints.
+The menu text and icons still use the centered orthographic
 transform. The dimmer shares that projection, so the host widens only
 its verified four-vertex 640 × 448 strip with color `0x6effffff` in the
 decoded draw buffer. An unexpected layout leaves the draw unchanged.
+
+[Presentation.hpp](../runtime/Presentation.hpp) reads the upper message
+slots via `0x80326390` and checks the original background bounds, vertex
+layout and color. A matching multiline strip grows to include the lowest
+row's position and size plus three units of padding. Memory stays unchanged.
+
+For the optional media pass, the renderer recognizes a four-vertex
+orthographic draw with the verified seven movie textures or a single
+640 × 448 loading image. It excludes framebuffer copies, custom textures
+and ordinary gameplay. [MediaMetal.hpp](../runtime/MediaMetal.hpp) enlarges
+the three movie planes or the loading image using clamped Catmull–Rom
+sampling before the draw. Each movie tap addresses the correct 8 × 4
+tile. The filtered planes use ordinary image coordinates for one draw,
+then the host restores the indirect lookups. If any plane fails, the
+renderer binds all three originals. The image cache and the four
+auxiliary textures stay intact. The compute encoder uses the current
+command buffer. No CPU readback or synchronous GPU wait is needed.
+
+The native quit request now uses the same platform stop path as Command-Q.
+AppKit returns control to the runtime loop so it can finish state writes,
+release audio and return from main before process exit.
 
 Direct mouse input uses 0.002 radians per point at 100% sensitivity. The
 player's current aiming bit selects the zoom multiplier. PAD polls leave the

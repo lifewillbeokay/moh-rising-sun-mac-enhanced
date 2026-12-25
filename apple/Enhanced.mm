@@ -242,7 +242,8 @@ Pad readPad(GCExtendedGamepad *p) {
     RisingOverlay *overlay;
     Options options;
     Pad previous;
-    bool optionsHeld;
+    bool optionsHeld, waitingForFocus;
+    NSString *saveNotice;
     PadRelease releaseGate;
     NSTimer *timer;
     id monitor;
@@ -295,7 +296,9 @@ Pad readPad(GCExtendedGamepad *p) {
     [NSUserDefaults.standardUserDefaults setObject:@{
         @"scale" : @(session->scale),
         @"autoPause" : @(session->autoPause),
-        @"boost" : @(session->boost.load()),
+        @"timing" : @(int(session->timing.load())),
+        @"filterMedia" : @(session->filterMedia.load()),
+        @"lookGain" : @(in.lookGain),
         @"panel" : @(session->panel),
         @"prompts" : @(session->prompts),
         @"aspect" : @(session->aspect),
@@ -362,6 +365,7 @@ Pad readPad(GCExtendedGamepad *p) {
 
 - (void)bindings:(id)sender {
     [self clear:nil];
+    saveNotice = nil;
     if (overlay) {
         [overlay removeFromSuperview];
         overlay = nil;
@@ -436,10 +440,13 @@ Pad readPad(GCExtendedGamepad *p) {
             @[ @"Input hints", session->prompts ? @"On" : @"Off" ],
             @[ @"Performance   ·   F9", session->panel ? @"On" : @"Off" ],
             @[ @"Pause on focus loss", session->autoPause ? @"On" : @"Off" ],
-            @[ @"GameCube CPU budget", session->boost ? @"Enhanced (150%)" : @"Original (100%)" ]
+            @[ @"Game timing", @[ @"Original", @"Enhanced", @"Performance" ][int(session->timing.load())] ],
+            @[ @"Movies & loading art", session->filterMedia ? @"Bicubic" : @"Original" ]
         ][row];
     if (row == options.rows() - 1)
         return @[ @"Restore defaults", @"This tab only" ];
+    if (row == Buttons + 1 && options.page == Controller)
+        return @[ @"Look sensitivity", [NSString stringWithFormat:@"%.0f%%", in.lookGain * 100] ];
     if (row == Buttons && options.page == Controller)
         return @[ @"Stick dead zone", [NSString stringWithFormat:@"%.0f%%", in.deadzone * 100] ];
     if (options.page == KeyboardMouse) {
@@ -539,10 +546,20 @@ Pad readPad(GCExtendedGamepad *p) {
         const bool reset = mode == ConfirmReset;
         const bool listen = mode == Listening;
         NSString *heading = reset ? @"Restore this tab’s defaults?" : [self row:options.row][0];
+        const CGFloat y = std::max(96., h / 2 - 33);
         NSString *prompt;
-        if (listen)
-            prompt = options.page == Controller ? @"Press a controller button"
-                                                : @"Press a key or click a mouse button";
+        if (options.capturingPad()) {
+            if (!controller)
+                prompt = @"Connect a controller";
+            else if (waitingForFocus)
+                prompt = @"Return to the game window";
+            else if (releaseGate.waiting())
+                prompt = @"Release held buttons";
+            else
+                prompt = @"Press a controller button";
+            label(device.title, 12, y - 30, w - 24, 13, muted, NSTextAlignmentCenter);
+        } else if (listen)
+            prompt = @"Press a key or click a mouse button";
         else if (overwrite)
             prompt = @"Replace the state saved in this slot?";
         else if (reset)
@@ -551,7 +568,6 @@ Pad readPad(GCExtendedGamepad *p) {
             prompt = [NSString stringWithFormat:@"%@ is assigned to %@.",
                                                 [self bindingName:options.pending],
                                                 keyNames()[options.occupied]];
-        const CGFloat y = std::max(96., h / 2 - 33);
         label(heading, 12, y, w - 24, 18, white, NSTextAlignmentCenter);
         label(prompt, 12, y + 31, w - 24, 15, gold, NSTextAlignmentCenter);
         if (!listen) {
@@ -564,14 +580,18 @@ Pad readPad(GCExtendedGamepad *p) {
                 button(choices[i], 100 + i, NSMakeRect(w / 2 - 145 + 150 * i, y + 68, 140, 36),
                        options.choice == i);
         }
-        button(@"Cancel   ·   Esc", -10, NSMakeRect(w / 2 - 70, h - 46, 140, 30), false);
+        if (options.capturingPad())
+            button(@"Clear binding", -11, NSMakeRect(w / 2 - 145, h - 46, 140, 30), false);
+        const CGFloat cancelX = options.capturingPad() ? w / 2 + 5 : w / 2 - 70;
+        button(@"Cancel   ·   Esc", -10, NSMakeRect(cancelX, h - 46, 140, 30), false);
         return;
     }
     options.scroll(visible);
     const bool combined = options.page == KeyboardMouse;
     NSString *hint = @[
         @"GAMECUBE   /   INPUT", device.title ?: @"GAMECUBE   /   CONTROLLER",
-        @"VIDEO   /   METAL", @"LOCAL STATES   /   SAVE DURING PLAY"
+        @"VIDEO   /   METAL", saveNotice ?: (session->canSave ? @"LOCAL STATES"
+                                                              : @"SAVE DURING PLAY OR FROM START")
     ][options.page];
     label(hint, 24, 106, w - 135, 12, muted, NSTextAlignmentLeft);
     label([NSString stringWithFormat:@"%d / %d", options.row + 1, options.rows()], w - 106, 106, 82,
@@ -625,6 +645,14 @@ Pad readPad(GCExtendedGamepad *p) {
     } else if (options.page == Saves) {
         const int slot = options.row / 2;
         const bool load = options.row % 2;
+        if (options.mode != ConfirmSave || !options.choice) {
+            if (const auto *reason = checkpointError(*session, slot, load)) {
+                saveNotice = @(reason);
+                options.cancel();
+                [self drawOptions];
+                return;
+            }
+        }
         if (!load && options.mode != ConfirmSave &&
             saves::regular(session->states / saves::slotName(slot))) {
             options.mode = ConfirmSave;
@@ -676,7 +704,10 @@ Pad readPad(GCExtendedGamepad *p) {
             session->autoPause = !session->autoPause;
             break;
         case 10:
-            session->boost = !session->boost;
+            session->timing = Timing((int(session->timing.load()) + 1) % 3);
+            break;
+        case 11:
+            session->filterMedia = !session->filterMedia;
             break;
         }
         [self save];
@@ -685,6 +716,15 @@ Pad readPad(GCExtendedGamepad *p) {
     } else if (options.row == options.rows() - 1) {
         options.mode = ConfirmReset;
         options.choice = 1;
+    } else if (options.page == Controller && options.row == Buttons + 1) {
+        {
+            std::lock_guard lock(session->mutex);
+            auto &gain = session->input.lookGain;
+            constexpr double gains[] = {0.5, 0.75, 1, 1.25, 1.5, 2};
+            const auto next = std::upper_bound(std::begin(gains), std::end(gains), gain);
+            gain = next == std::end(gains) ? gains[0] : *next;
+        }
+        [self save];
     } else if (options.page == KeyboardMouse && options.row >= Options::Aiming) {
         {
             std::lock_guard lock(session->mutex);
@@ -712,8 +752,13 @@ Pad readPad(GCExtendedGamepad *p) {
 
 - (void)activate:(NSButton *)button {
     const int tag = (int)button.tag;
+    saveNotice = nil;
     if (tag == -1) {
         [self bindings:nil];
+        return;
+    }
+    if (tag == -11 && options.capturingPad()) {
+        [self assign:Unbound];
         return;
     }
     if (tag < 0) {
@@ -742,6 +787,7 @@ Pad readPad(GCExtendedGamepad *p) {
 }
 
 - (void)navigate:(int)code {
+    saveNotice = nil;
     if (code == 53) {
         if (options.mode == Browse) {
             [self bindings:nil];
@@ -773,7 +819,13 @@ Pad readPad(GCExtendedGamepad *p) {
 
 - (void)pad:(const Pad &)raw back:(bool)back {
     auto state = raw;
+    const bool waiting = releaseGate.waiting();
     releaseGate.filter(state, back, session->input.deadzone);
+    if (overlay && options.capturingPad() &&
+        (waitingForFocus || waiting != releaseGate.waiting())) {
+        waitingForFocus = false;
+        [self drawOptions];
+    }
     if (back || std::abs(state.x) > 0.2 || std::abs(state.y) > 0.2 || std::abs(state.cx) > 0.2 ||
         std::abs(state.cy) > 0.2 ||
         std::any_of(state.buttons.begin(), state.buttons.end(), [](double v) { return v > 0.2; }))
@@ -788,7 +840,7 @@ Pad readPad(GCExtendedGamepad *p) {
         return;
     }
     if (overlay) {
-        if (options.mode == Listening && options.page == Controller) {
+        if (options.capturingPad()) {
             for (int i = 0; i < PadButtons; ++i) {
                 if (rising(i)) {
                     [self assign:i];
@@ -808,7 +860,7 @@ Pad readPad(GCExtendedGamepad *p) {
                 [self navigate:123];
             else if (rising(Right) || rising(Z))
                 [self navigate:124];
-            else if (rising(X))
+            else if (rising(X) && options.page != Controller)
                 [self navigate:51];
         }
         return;
@@ -893,7 +945,8 @@ Pad readPad(GCExtendedGamepad *p) {
     if (note)
         releaseGate.arm();
     if (overlay && note) {
-        options.cancel();
+        options.loseFocus();
+        waitingForFocus = options.capturingPad();
         [self drawOptions];
     }
     std::lock_guard lock(session->mutex);
@@ -1094,6 +1147,43 @@ Pad readPad(GCExtendedGamepad *p) {
         state.buttons[Right] = 1;
         [self pad:state back:false];
         ok &= options.page == Controller && session->input.physical.buttons[Right] == 0;
+        [self pad:Pad{} back:false];
+        [self choose];
+        for (NSString *name in @[NSWindowDidResignKeyNotification,
+                                  NSApplicationDidResignActiveNotification])
+            [self clear:[NSNotification notificationWithName:name object:window]];
+        Pad west;
+        west.buttons[X] = 1;
+        [self pad:west back:false];
+        ok &= options.capturingPad() && session->input.mapping == DefaultPad;
+        [self pad:Pad{} back:false];
+        [self pad:west back:false];
+        ok &= options.mode == Conflict && options.pending == X;
+        [self pad:Pad{} back:false];
+        [self choose];
+        ok &= session->input.mapping[A] == X && session->input.mapping[X] == A;
+        options.row = Buttons + 1;
+        [self choose];
+        ok &= session->input.lookGain == 1.25;
+        options.row = options.rows() - 1;
+        [self choose];
+        options.choice = 0;
+        [self choose];
+        ok &= session->input.mapping == DefaultPad && session->input.lookGain == 1;
+        options.select(Display);
+        options.row = 10;
+        [self choose];
+        ok &= session->timing == Timing::Performance;
+        [self choose];
+        ok &= session->timing == Timing::Original;
+        [self choose];
+        ok &= session->timing == Timing::Enhanced;
+        options.row = 11;
+        const bool before = session->filterMedia;
+        [self choose];
+        ok &= session->filterMedia != before;
+        [self choose];
+        ok &= session->filterMedia == before;
         [self pad:state back:true];
         [self pad:Pad {} back:false];
         ok &= !overlay && !captured && session->input.bindings == DefaultBindings;
@@ -1344,15 +1434,53 @@ Pad readPad(GCExtendedGamepad *p) {
         ++testStep;
         break;
     case 14:
-        if (t < 35.5)
+        if (t < 34.5 || n || !session->canSave)
+            return;
+        [self key:122 down:true];
+        [self key:123 down:true];
+        options.row = 4; // Empty slot 2, while Start is still up.
+        [self choose];
+        if (!overlay)
+            ++testStep;
+        break;
+    case 15:
+        if (t < 35.5 || !saves::regular(session->states / saves::slotName(2)))
             return;
         [self key:DefaultBindings[Start] down:true];
         ++testStep;
         break;
-    case 15:
+    case 16:
         if (t < 36)
             return;
         [self key:DefaultBindings[Start] down:false];
+        ++testStep;
+        break;
+    case 17:
+        if (!n || t < 36.5)
+            return;
+        [self key:122 down:true];
+        [self key:123 down:true];
+        options.row = 5;
+        [self choose];
+        if (!overlay)
+            ++testStep;
+        break;
+    case 18:
+        if (n || !session->canSave || t < 37)
+            return;
+        [controller.extendedGamepad.buttonMenu setValue:1];
+        ++testStep;
+        break;
+    case 19:
+        if (t < 37.5)
+            return;
+        [controller.extendedGamepad.buttonMenu setValue:0];
+        ++testStep;
+        break;
+    case 20:
+        if (!n)
+            return;
+        std::fprintf(stderr, "[options] start_restore=1\n");
         ++testStep;
         break;
     }
@@ -1505,7 +1633,11 @@ void configure(Session &session) {
             session.requestedAspect = session.aspect = 2;
             session.panel = true;
         }
-        session.boost = !std::getenv("RISING_SUN_ORIGINAL_BUDGET");
+        if (std::getenv("RISING_SUN_ORIGINAL_BUDGET"))
+            session.timing = Timing::Original;
+        else if (std::getenv("RISING_SUN_PERFORMANCE"))
+            session.timing = Timing::Performance;
+        session.filterMedia = std::getenv("RISING_SUN_FILTER_MEDIA") != nullptr;
         if (session.replay && std::getenv("RISING_SUN_WIDE")) {
             session.aspect = 2;
             session.requestedAspect = 2;
@@ -1534,8 +1666,13 @@ void configure(Session &session) {
     if (!prefs)
         return;
     auto &in = session.input;
-    if (prefs[@"boost"])
-        session.boost = [prefs[@"boost"] boolValue];
+    if (prefs[@"timing"])
+        session.timing = Timing(std::clamp([prefs[@"timing"] intValue], 0, 2));
+    else if (prefs[@"boost"] && ![prefs[@"boost"] boolValue])
+        session.timing = Timing::Original;
+    session.filterMedia = [prefs[@"filterMedia"] boolValue];
+    if (prefs[@"lookGain"])
+        in.lookGain = std::clamp([prefs[@"lookGain"] doubleValue], 0.5, 2.0);
     if (prefs[@"autoPause"])
         session.autoPause = [prefs[@"autoPause"] boolValue];
     if (prefs[@"prompts"])
@@ -1568,6 +1705,12 @@ void install(Session &session) {
     controls = [RisingControls new];
     controls->session = &session;
     [controls start];
+}
+void testTermination() {
+    dispatch_async(dispatch_get_main_queue(), ^{
+        if (controls)
+            [NSApp terminate:nil];
+    });
 }
 void shutdown() {
     [controls stop];
