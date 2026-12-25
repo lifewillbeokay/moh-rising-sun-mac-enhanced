@@ -342,7 +342,15 @@ transform. The dimmer shares that projection, so the host widens only
 its verified four-vertex 640 × 448 strip with color `0x6effffff` in the
 decoded draw buffer. An unexpected layout leaves the draw unchanged.
 
-[Presentation.hpp](../runtime/Presentation.hpp) reads the upper message
+The compass and ammunition share one widescreen offset, half the extra
+width in the original 640 × 448 HUD coordinates. The compass moves left.
+The two 48-unit icon strips, three ammunition counts and weapon label move
+right. [Presentation.hpp](../runtime/Presentation.hpp) checks each decoded
+draw before shifting only its X coordinates. The font can submit two empty
+quads before the reserve and grenade counts. Those vertices stay untouched.
+The guard requires a live, unpaused solo view and a supported wide aspect.
+
+The same file reads the upper message
 slots via `0x80326390` and checks the original background bounds, vertex
 layout and color. On a match it moves the strip's top to six units above
 the first row and the bottom to three units below the last row. The separate

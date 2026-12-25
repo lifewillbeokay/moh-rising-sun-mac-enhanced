@@ -1070,6 +1070,81 @@ void testCompass() {
     check(fan, 24, false);
 }
 
+void testAmmoHud() {
+    using namespace enhanced::presentation;
+    using Draw = std::vector<HudVertex>;
+    auto icon = [](float x) -> Draw {
+        return {{x, 380, 0, 0x80808080, 0, 0}, {x, 428, 0, 0x80808080, 0, 1},
+                {x + 48, 380, 0, 0x80808080, 1, 0}, {x + 48, 428, 0, 0x80808080, 1, 1}};
+    };
+    auto text = [](float x, unsigned n, bool padded, bool name = false) {
+        Draw draw(padded ? 8 : 0);
+        const float y = name ? 353.5f : 396.5f, h = name ? 16 : 24, w = name ? 11 : 18;
+        for (unsigned i = 0; i < n; ++i, x += w) {
+            draw.insert(draw.end(), {{x, y, 0, 0x7fffffff, .1f, .2f},
+                                     {x + w, y, 0, 0x7fffffff, .3f, .2f},
+                                     {x + w, y + h, 0, 0x7fffffff, .3f, .4f},
+                                     {x, y + h, 0, 0x7fffffff, .1f, .4f}});
+        }
+        return draw;
+    };
+    Session s;
+    s.single = s.wide = true;
+    s.logical = 1;
+    auto check = [&](Draw draw, bool move) {
+        const Draw before = draw;
+        auto *data = reinterpret_cast<unsigned char *>(draw.data());
+        assert(anchorAmmo(s, data, draw.size()) == move);
+        const float right = 320 + 320 * play::widthFactor(s.activeAspect);
+        for (unsigned i = 0; i < draw.size(); ++i) {
+            if (move && before[i].x != 0) {
+                assert(std::abs((right - draw[i].x) - (640 - before[i].x)) < .001f);
+                draw[i].x = before[i].x;
+            }
+        }
+        assert(!std::memcmp(data, before.data(), draw.size() * sizeof(HudVertex)));
+    };
+    const auto reserve = text(554.5f, 3, true);
+    for (int ratio : {1, 2, 3}) {
+        s.activeAspect = ratio;
+        check(icon(360), true);
+        check(icon(506), true);
+        check(text(470.5f, 2, false), true);
+        check(reserve, true);
+        check(text(407.5f, 1, true), true);
+        check(text(408.5f, 2, true), true);
+        check(text(497.5f, 8, false, true), true);
+    }
+    auto broken = reserve;
+    broken.back().v = .9f;
+    check(broken, false);
+    broken = reserve;
+    broken.front().x = 1;
+    check(broken, false);
+    broken = icon(506);
+    broken.back().color ^= 1;
+    check(broken, false);
+    broken.pop_back();
+    check(broken, false);
+    check(icon(304), false);
+    check(text(320.5f, 3, true), false);
+    check(text(408.5f, 8, false, true), false);
+    s.pausedView = true;
+    check(reserve, false);
+    s.pausedView = false;
+    s.logical = 0;
+    check(icon(506), false);
+    s.logical = 1;
+    s.single = false;
+    check(icon(360), false);
+    s.single = true;
+    s.wide = false;
+    check(reserve, false);
+    s.wide = true;
+    s.activeAspect = 0;
+    check(reserve, false);
+}
+
 void testFullScreenFlash() {
     using namespace enhanced::presentation;
     struct Vertex { float x, y, z; uint32_t color; };
@@ -1198,6 +1273,7 @@ int main() {
     testLookGain();
     testFullScreenFlash();
     testCompass();
+    testAmmoHud();
     testPanels();
     testMedia();
     testGather();

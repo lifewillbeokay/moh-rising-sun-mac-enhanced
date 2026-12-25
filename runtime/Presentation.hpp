@@ -68,18 +68,36 @@ inline bool expandPanel(Panel panel, unsigned char *data, int colorOffset) {
 }
 inline Panel panel; // Enhanced runs the CPU and FIFO on the same thread.
 
+struct HudVertex { float x, y, z; uint32_t color; float u, v; };
+static_assert(sizeof(HudVertex) == 24);
+
+inline float hudMarginShift(const Session &s) {
+    const int ratio = s.activeAspect;
+    if (!s.single || !s.wide || !s.logical || s.pausedView || ratio < 1 || ratio > 3)
+        return 0;
+    return 320.f * (play::widthFactor(ratio) - 1.f);
+}
+
+inline void shiftHud(unsigned char *data, unsigned count, float offset) {
+    for (unsigned i = 0; i < count; ++i) {
+        float x;
+        std::memcpy(&x, data + i * sizeof(HudVertex), sizeof(x));
+        x += offset;
+        std::memcpy(data + i * sizeof(HudVertex), &x, sizeof(x));
+    }
+}
+
 // The dial, rim and health arc each submit eight textured triangles.
 // Damage wedges can share a draw. All pivot on the same 640x448 HUD point.
 // Validate the complete fan before moving any vertex in the decoded buffer.
 inline bool anchorCompass(const Session &s, unsigned char *data, unsigned count) {
-    const int ratio = s.activeAspect;
-    if (!s.single || !s.wide || !s.logical || s.pausedView || ratio < 1 || ratio > 3 ||
-        (count != 24 && (!count || count > 12 || count % 3)))
+    if (count != 24 && (!count || count > 12 || count % 3))
         return false;
-    struct Vertex { float x, y, z; uint32_t color; float u, v; };
-    static_assert(sizeof(Vertex) == 24);
+    const float offset = hudMarginShift(s);
+    if (!offset)
+        return false;
     for (unsigned i = 0; i < count; ++i) {
-        Vertex p;
+        HudVertex p;
         std::memcpy(&p, data + i * sizeof(p), sizeof(p));
         if (p.z != 0)
             return false;
@@ -98,13 +116,75 @@ inline bool anchorCompass(const Session &s, unsigned char *data, unsigned count)
             return false;
         }
     }
-    const float offset = 320.f * (1.f - play::widthFactor(ratio));
-    for (unsigned i = 0; i < count; ++i) {
-        float x;
-        std::memcpy(&x, data + i * sizeof(Vertex), sizeof(x));
-        x += offset;
-        std::memcpy(data + i * sizeof(Vertex), &x, sizeof(x));
+    shiftHud(data, count, -offset);
+    return true;
+}
+
+// DrawBulletStats uses two 48-unit strips and separate runs for the clip,
+// reserve and grenades. DrawWeaponName is right-justified above them.
+// Match whole draws in 640x448 space before touching the decoded buffer.
+inline bool ammoIcon(const HudVertex *v) {
+    const float left = v[0].x;
+    if (left != 360 && left != 506)
+        return false;
+    for (unsigned i = 0; i < 4; ++i) {
+        const float u = i / 2, t = i % 2;
+        if (v[i].x != left + 48 * u || v[i].y != 380 + 48 * t || v[i].z != 0 ||
+            v[i].u != u || v[i].v != t || (v[i].color & 0xffffff) != 0x808080)
+            return false;
     }
+    return true;
+}
+
+inline bool anchorAmmo(const Session &s, unsigned char *data, unsigned count) {
+    if (!count || count % 4 || count > 4 * 40)
+        return false;
+    const float offset = hudMarginShift(s);
+    if (!offset)
+        return false;
+    HudVertex quad[4];
+    std::memcpy(quad, data, sizeof(quad));
+    if (count == 4 && ammoIcon(quad)) {
+        shiftHud(data, count, offset);
+        return true;
+    }
+
+    // The font sometimes prefixes a run with two empty quads. Keep those
+    // vertices intact. Visible glyphs use half-pixel positions and winding
+    // different from the icon strips.
+    const HudVertex empty[8]{};
+    const unsigned first = count > 8 && !std::memcmp(data, empty, sizeof(empty)) ? 8 : 0;
+    float left = 0, right = 0;
+    bool digits = false;
+    for (unsigned i = first; i < count; i += 4) {
+        std::memcpy(quad, data + i * sizeof(HudVertex), sizeof(quad));
+        const auto &[a, b, c, d] = quad;
+        if (i == first) {
+            left = a.x;
+            digits = a.y == 396.5f;
+        }
+        if (!(a.x >= 200 && a.x < b.x && b.x <= 640 && a.x > right - 4 &&
+              a.y < d.y && a.x == d.x && b.x == c.x && a.y == b.y && d.y == c.y &&
+              a.u >= 0 && a.u < b.u && b.u <= 1 && a.u == d.u && b.u == c.u &&
+              a.v >= 0 && a.v < d.v && d.v <= 1 && a.v == b.v && d.v == c.v))
+            return false;
+        if (digits ? (a.y != 396.5f || d.y != 420.5f || b.x - a.x > 20)
+                   : (a.y < 350.5f || d.y > 375.5f))
+            return false;
+        for (const auto &v : quad)
+            if (v.z != 0 || (v.color & 0xffffff) != 0xffffff ||
+                v.x - std::floor(v.x) != .5f || v.y - std::floor(v.y) != .5f)
+                return false;
+        right = b.x;
+    }
+    if (digits) {
+        if (count - first > 20 || !(std::abs(right - 506) <= 3 || std::abs(left - 554) <= 3 ||
+                                    std::abs(left - 408) <= 3))
+            return false;
+    } else if (std::abs(right - 584) > 3) {
+        return false;
+    }
+    shiftHud(data + first * sizeof(HudVertex), count - first, offset);
     return true;
 }
 

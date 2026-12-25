@@ -206,6 +206,19 @@ pause and unrelated draws. In a neutral 16:9 Pearl Harbor boat replay
 at 3× and 2× MSAA, RGB differences at updates 5960, 6015, 6100, 6310
 and 6400 stayed within the old and new compass area.
 
+For the right edge, compare the grenade and ammo icons, counts and
+weapon label against 4:3 at equal HUD scale. Change weapons and fire to
+check shorter numbers and fading text. The C++ fixtures check both icon
+strips, padded and unpadded glyph runs, the weapon label and rejection of
+malformed draws, paused views and non-solo sessions. A neutral Fall of the
+Philippines replay at update 134, 3× and 2× MSAA produced identical 4:3
+RGB captures before and after the change. At 16:10, 16:9 and 21:9 the only
+differences were in the original and shifted ammo and grenade areas.
+A second 16:9 replay used Z, the right trigger and X. At update 268 the
+M1911 label, 19 grenades, seven rounds and 92 in reserve moved together.
+The recorded shot, timer and clip values matched the baseline. A 16:9
+Pistol Pete replay also checked single-digit counts while firing.
+
 The 42-second Enhanced replay restored all three test states, including
 the Start menu, and exited through AppKit. The three-line topside capture
 kept the descenders on the last row inside the background. The fresh
