@@ -297,6 +297,19 @@ cmake_language(DEFER CALL enhanced_hud)
 function(enhanced_pause_title)
     enhanced_source(moderngekko DolphinNoGUI/PlatformMacos.mm
         ad5d4a156f737cdca1d3fca3935ead6b991469e1df30de3319a0b4f97b271fa9 Play.hpp
+        [=[@implementation AppDelegate]=]
+        [=[@implementation AppDelegate
+// The runtime owns the event loop. Let it drain audio and state writes
+// before returning from main, including on a Dock or Apple-event quit.
+- (NSApplicationTerminateReply)applicationShouldTerminate:(NSApplication*)sender
+{
+  if (!enhanced::play::session)
+    return NSTerminateNow;
+  if (enhanced::play::session->featureTest)
+    std::fprintf(stderr, "[options] orderly_quit=1\n");
+  [(Application*)sender shutdown];
+  return NSTerminateCancel;
+}]=]
         [=[@"Paused — Misc > Toggle pause to resume"]=]
         [=[(enhanced::play::session ? @"Paused" : @"Paused — Misc > Toggle pause to resume")]=]
         [=[[m_window makeKeyAndOrderFront:NSApp];
@@ -328,10 +341,52 @@ cmake_language(DEFER CALL enhanced_input)
 
 function(enhanced_menu_quad)
     enhanced_source(videocommon VideoCommon/VertexManagerBase.cpp
-        11d6fda5df32082bf08cbc008ff9a2adfdeffcc0331aec4b6c5d7a18dcb1a477 Play.hpp
+        11d6fda5df32082bf08cbc008ff9a2adfdeffcc0331aec4b6c5d7a18dcb1a477 Presentation.hpp
+        [=[const auto used_textures = UsedTextures();]=]
+        [=[const auto used_textures = UsedTextures();
+  enhanced::presentation::Planes media;
+  const bool check_media = enhanced::play::session && !enhanced::play::session->single &&
+      !enhanced::play::session->pausedView && enhanced::play::session->filterMedia &&
+      !g_ActiveConfig.bGraphicMods && xfmem.projection.type == ProjectionType::Orthographic &&
+      m_index_generator.GetNumVerts() == 4;]=]
+        [=[if (!cache_entry)
+          continue;
+        const float custom_tex_scale]=]
+        [=[if (!cache_entry)
+          continue;
+        if (check_media && i < media.source.size() && !cache_entry->IsCopy() && !cache_entry->is_custom_tex &&
+            cache_entry->GetWidth() == cache_entry->native_width &&
+            cache_entry->GetHeight() == cache_entry->native_height)
+          media.source[i] = {cache_entry->native_width, cache_entry->native_height};
+        const float custom_tex_scale]=]
+        [=[g_texture_cache->BindTextures(used_textures, samplers);]=]
+        [=[using enhanced::presentation::Media;
+    auto pass = check_media ? media.classify(used_textures.m_val) : Media::None;
+    if (pass == Media::Movie &&
+        (bpmem.genMode.numtevstages != 4 || bpmem.genMode.numindstages != 4))
+      pass = Media::None;
+    if (pass != Media::None)
+    {
+      enhanced::presentation::filtered = 0;
+      enhanced::presentation::binding = pass;
+    }
+    g_texture_cache->BindTextures(used_textures, samplers);
+    if (pass != Media::None)
+    {
+      enhanced::presentation::binding = Media::None;
+      if (pass == Media::Movie && enhanced::presentation::filtered != 7)
+      {
+        // A partial allocation must fall back to all three original planes.
+        g_texture_cache->BindTextures(used_textures, samplers);
+        pass = Media::None;
+      }
+    }
+    enhanced::presentation::MovieCoordinates coords(bpmem.tevind, pixel_shader_manager,
+                                                   pass == Media::Movie);]=]
         "vertex_shader_manager.SetConstants(texture_names, xf_state_manager);"
         [=[vertex_shader_manager.SetConstants(texture_names, xf_state_manager);
-  if (enhanced::play::session && enhanced::play::session->pausedView &&
+  if (enhanced::play::session &&
+      (enhanced::play::session->pausedView || enhanced::presentation::panel.bottom > 0) &&
       xfmem.projection.type == ProjectionType::Orthographic &&
       m_index_generator.GetNumVerts() == 4)
   {
@@ -339,8 +394,15 @@ function(enhanced_menu_quad)
     if (decl.stride == 24 && decl.position.enable && decl.position.type == ComponentFormat::Float &&
         decl.position.offset == 0 && decl.position.components >= 2 && decl.colors[0].enable &&
         decl.texcoords[0].enable && m_cur_buffer_pointer - m_base_buffer_pointer == 4 * decl.stride)
-      enhanced::play::widenPauseShade(*enhanced::play::session, m_base_buffer_pointer,
-                                      decl.colors[0].offset);
+    {
+      if (enhanced::play::session->pausedView)
+        enhanced::play::widenPauseShade(*enhanced::play::session, m_base_buffer_pointer,
+                                        decl.colors[0].offset);
+      else if (enhanced::presentation::expandPanel(enhanced::presentation::panel,
+                                                  m_base_buffer_pointer, decl.colors[0].offset) &&
+               enhanced::play::session->featureTest)
+        std::fprintf(stderr, "[options] popup=1 bottom=%.0f\n", enhanced::presentation::panel.bottom);
+    }
   }]=])
 endfunction()
 cmake_language(DEFER CALL enhanced_menu_quad)
@@ -426,6 +488,30 @@ function(enhanced_metal_timing)
       MTLRenderPipelineReflection* reflection = nullptr;]=])
     enhanced_source(videometal VideoBackends/Metal/MTLStateTracker.mm
         79f8f187dd10b4776090b0b7bf9c1d727f0a9657bcd46c126c93aaeb87d44040 MetalTiming.hpp
+        [=[#include "VideoBackends/Metal/MTLStateTracker.h"]=]
+        [=[#include "VideoBackends/Metal/MTLStateTracker.h"
+#include "MediaMetal.hpp"]=]
+        [=[Metal::StateTracker::~StateTracker()
+{
+  FlushEncoders();]=]
+        [=[Metal::StateTracker::~StateTracker()
+{
+  FlushEncoders();
+  enhanced::presentation::filter = {};]=]
+        [=[  if (m_state.textures[idx] != texture)]=]
+        [=[  if (enhanced::presentation::binding != enhanced::presentation::Media::None)
+  {
+    auto& filter = enhanced::presentation::filter;
+    if (auto dst = filter.prepare(texture, idx, g_ActiveConfig.iEFBScale))
+    {
+      BeginComputePass();
+      filter.encode(m_current_compute_encoder, texture, dst);
+      EndRenderPass();
+      texture = dst;
+      enhanced::presentation::filtered |= 1u << idx;
+    }
+  }
+  if (m_state.textures[idx] != texture)]=]
         [=[[m_last_render_cmdbuf waitUntilCompleted];]=]
         [=[{ enhanced::perf::Timer timer(enhanced::perf::local.waits); [m_last_render_cmdbuf waitUntilCompleted]; }]=]
         [=[if ([buf status] == MTLCommandBufferStatusError)]=]

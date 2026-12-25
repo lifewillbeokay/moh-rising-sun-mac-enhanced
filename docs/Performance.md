@@ -89,12 +89,16 @@ when other scenes pass. `--all-missions` makes missing coverage an error.
 python3 scripts/performance.py run --binary "/path/to/previous.app/Contents/MacOS/RisingSun" boat
 python3 scripts/performance.py run --compare .build/perf-EXAMPLE/report.json boat
 python3 scripts/performance.py run --original-budget boat carrier
+python3 scripts/performance.py run --performance --all-missions
 python3 scripts/performance.py run --repeat 3
 ```
 
 Both binaries need the same replay probes. The fixed configuration is
 3× (1,920 pixels wide), 16:9, 100% field width, 2× MSAA and a 150% guest
-CPU budget. `--original-budget` measures a 100% control with the same
+CPU budget. `--performance` requires 225% guest CPU and 2× graphics
+command timing in every measured update. It overrides settings in the
+report for that run and leaves registered checkpoints unchanged.
+`--original-budget` measures a 100% control with the same
 checks, so a slow control exits nonzero. It is a separate experiment.
 The comparison command requires identical manifests, including the
 checkpoint digest, window, input script, settings and repetition number.
@@ -136,6 +140,30 @@ Repeated launches measure reproducibility. For a thermal test, use one
 uninterrupted 30-minute play session on the target machine and review the
 local reports. Include mission transitions, heavy action, native mouse
 input, pause/resume and a disc swap. Short replays do not cover that test.
+
+## Optional Performance timing
+
+In the second Pearl Harbor boat replay (updates 2757–2997), the original
+Enhanced setting needed three fields per update at both 3× and 1×. That
+produced 19.98 FPS at a real-time game clock. In the timing experiments,
+225% CPU alone reached 28.32 updates/s and doubling graphics command
+throughput alone stayed at 19.98. Combining them reached 29.97 FPS at
+3×, 16:9, 2× MSAA and 100% field width. The level timer advanced 480
+ticks across those 240 updates, down from 720 with the slower cadence.
+
+The integrated Performance option passed 12 short replays on the M1
+MacBook Air. The test covered the opening deck explosion, combat and gun,
+two Pearl Harbor boat scenes and one checkpoint in each remaining solo
+mission. All 12 windows measured 29.97 FPS, with no audio underruns or
+late guest updates in 3,240 frames. One host interval in Midnight Raid
+reached 50 ms. None reached 100 ms.
+
+The 11 other scenes matched their earlier Enhanced runs on inputs, shots,
+ammunition, frames and timer deltas. Their CPU p95 increased by 0.2 to
+3.8 ms. The new boat scene reached 32.42 ms CPU p95, close to the
+33.37 ms budget. Performance stays optional. These checks sample short
+parts of each mission. Full mission scripting and long sessions still
+need coverage.
 
 ## Common routines on Apple silicon
 

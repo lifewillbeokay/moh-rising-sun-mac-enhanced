@@ -26,6 +26,7 @@ app=".build/Rising Sun Enhanced.app"
 codesign --verify --deep --strict "$app"
 "$app/Contents/MacOS/RisingSun" --verify "$RISING_SUN_DISC1" "$RISING_SUN_DISC2"
 python3 scripts/smoke.py --benchmark --seconds 145
+python3 scripts/smoke.py --benchmark --filter-media --seconds 145
 ```
 
 Omit the `RISING_SUN_REBUILT` export for a disc-only test. The app's
@@ -66,6 +67,13 @@ python3 scripts/smoke.py --benchmark --scale 2 --seconds 130
 python3 scripts/smoke.py --benchmark --scale 4 --seconds 130
 ```
 
+The optional `--filter-media` check requires allocations for all three
+movie planes and the full loading image at the requested scale. The 1×
+loading image needs no extra pass. The Metal unit test uses synthetic
+color ramps to check individual pixels, edge clamping and texture reuse.
+It also compares tiled and linear inputs across both axes. Inspect the
+opening movie for stripes along the top and bottom of the picture.
+
 The benchmark takes screenshots in the front end and one last screenshot
 after the timing hook disconnects. The runtime can wait for the PNG encoder
 before shutting down the frame dumper. Taking these screenshots inside
@@ -77,8 +85,11 @@ Before the first confirmation the test opens settings with F1, checks the
 view belongs to the game window, and saves a local view capture in
 `settings.png`. It checks legacy defaults, key and mouse conflicts,
 cancellation, rebinding Fire to T, a preferences round trip, clearing
-the same row and restoring left click. It also checks controller navigation,
-neutral pad state and closing with Back. Inspect the capture for clipped
+the same row and restoring left click. The controller check opens capture,
+simulates both focus notifications and verifies a held West is ignored.
+A fresh West must propose a swap. It confirms the swap, changes look
+sensitivity and restores the controller tab. It cycles timing and filtering
+before checking for a neutral pad and closing with Back. Inspect the capture for clipped
 labels. This view capture alone cannot show a compositor issue over Metal.
 On a Mac, check F1 in full screen too.
 
@@ -161,8 +172,12 @@ checkpoints remained usable. The card recovery test truncates the same
 synthetic card twice and checks that both damaged copies survive.
 
 The feature run also presses Menu on the virtual controller to enter the
-game's pause menu and Return to resume. Both transitions must preserve
-16:9, and the paused capture must keep that ratio. Check for continuous
+game's pause menu and saves slot 2 there. It resumes with Return, reloads
+the paused state and resumes again. During the earlier walk across the
+topside trigger it checks that the host expanded a stacked message
+background. Inspect `enhanced-objectives.png` for the last row. Finally it
+issues an AppKit termination request and requires normal runtime shutdown.
+The pause and resume transitions must preserve 16:9, and the paused capture must keep that ratio. Check for continuous
 dimming at the edges, centered text and an unchanged world camera.
 The packaged test captured 2389 × 1344 both during pause and after
 resuming. The full shade and centered labels were visible on the deck.
@@ -173,6 +188,14 @@ counts and PNG dimensions for 16:10, 21:9 and 16:9. Inspect the local
 captures for full-width geometry, aligned digits and a circular compass.
 State I/O, screenshots and changing sample counts deliberately interrupt
 the feature run. Keep it separate from timing comparisons.
+
+The 42-second Enhanced replay restored all three test states, including
+the Start menu, and exited through AppKit. The three-line topside capture
+kept the descenders on the last row inside the background. The fresh
+boot test exercised the remap prompt with synthetic input. A Bluetooth
+DualSense previously reproduced focus loss in an isolated settings
+window. A physical retest of the integrated change and a DualShock 4
+test remain outstanding.
 
 Both timed widescreen replays on the 16 GB M1 MacBook Air used 3× resolution,
 16:9, 110% field width and 2× MSAA. Each measured 29.97 FPS, 29.97 logical

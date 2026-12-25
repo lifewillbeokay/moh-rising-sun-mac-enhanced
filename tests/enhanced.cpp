@@ -3,6 +3,7 @@
 #include "../runtime/Options.hpp"
 #include "../runtime/Dispatch.hpp"
 #include "../runtime/Play.hpp"
+#include "../runtime/Presentation.hpp"
 #include "../runtime/Saves.hpp"
 #include "../runtime/Performance.hpp"
 #include "../runtime/CodeRanges.hpp"
@@ -148,7 +149,7 @@ void testOptions() {
     assert(in.poll(3).buttons[A]);
     assert(menu.assign(in, Unbound) && !in.poll(4).buttons[A]);
     menu.select(Display);
-    assert(menu.rows() == 11 && !menu.assign(in, 2));
+    assert(menu.rows() == 12 && !menu.assign(in, 2));
     menu.move(-1);
     assert(menu.row == menu.rows() - 1);
 }
@@ -361,7 +362,7 @@ void testPauseAndOptions() {
 void testPauseShade() {
     using namespace enhanced::play;
     Session desktop;
-    assert(desktop.boost);
+    assert(desktop.timing == Timing::Enhanced && !desktop.filterMedia && !desktop.canSave);
     std::array<unsigned char, 4 * 24> vertices{};
     for (int i = 0; i < 4; ++i) {
         const float xy[2] = {i % 2 ? 640.f : 0.f, i > 1 ? 448.f : 0.f};
@@ -441,6 +442,10 @@ void testPlay() {
     assert(readState(mem).mission && !readState(mem).paused);
     setWord(0x802f8050, 1);
     assert(!readState(mem).mission && readState(mem).paused);
+    assert(saveEligible(readState(mem), true, false));
+    assert(!saveEligible(readState(mem), false, false));
+    assert(!saveEligible(readState(mem), true, true));
+    assert(!saveEligible({}, true, false));
     for (auto address : {0x802c51f0u, 0x802f9ce4u}) {
         setWord(address, 1);
         assert(!readState(mem).mission && !readState(mem).paused);
@@ -754,7 +759,184 @@ void testCacheLines() {
     dispatch::active = false;
 }
 
+void testBudget() {
+    for (auto mode : {Timing::Original, Timing::Enhanced, Timing::Performance}) {
+        for (bool view : {true, false}) {
+            for (bool accelerated : {true, false}) {
+                auto b = budget(mode, view, accelerated);
+                if (!view || !accelerated || mode == Timing::Original)
+                    assert(b.cpu == 1 && b.graphics == 1);
+                else if (mode == Timing::Enhanced)
+                    assert(b.cpu == 1.5 && b.graphics == 1);
+                else
+                    assert(b.cpu == 2.25 && b.graphics == 2);
+            }
+        }
+    }
+}
+
+void testControllerCapture() {
+    Options options;
+    options.select(Controller);
+    assert(options.rows() == Buttons + 3);
+    Input in;
+    options.mode = Listening;
+    options.loseFocus();
+    options.loseFocus();
+    assert(options.capturingPad());
+    PadRelease gate;
+    gate.arm();
+    bool back = false;
+    Pad west;
+    west.buttons[X] = 1;
+    gate.filter(west, back, in.deadzone);
+    assert(!west.buttons[X] && gate.waiting());
+    gate.filter(west, back, in.deadzone);
+    assert(!gate.waiting());
+    west.buttons[X] = 1;
+    gate.filter(west, back, in.deadzone);
+    assert(west.buttons[X] && !options.assign(in, X) && options.mode == Conflict);
+    options.loseFocus();
+    assert(options.mode == Browse && in.mapping == DefaultPad);
+    options.mode = Listening;
+    assert(!options.assign(in, X) && options.assign(in, options.pending));
+    in.physical = west;
+    assert(in.poll(1).buttons[A] && !in.poll(2).buttons[X]);
+    in.lookGain = 2;
+    in.sensitivity = 0.75;
+    options.restore(in);
+    assert(in.mapping == DefaultPad && in.lookGain == 1 && in.sensitivity == 0.75);
+    options.select(KeyboardMouse);
+    options.mode = Listening;
+    options.loseFocus();
+    assert(options.mode == Browse);
+}
+
+void testLookGain() {
+    for (double dz : {0.05, 0.10, 0.14, 0.20, 0.25}) {
+        for (double gain : {0.5, 0.75, 1., 1.25, 1.5, 2.}) {
+            for (double angle : {0., 0.25, 0.75, 1.5, 2.2, 3.9, 5.1}) {
+                Input in;
+                in.deadzone = dz;
+                in.lookGain = gain;
+                double last = 0;
+                for (int i = 0; i <= 1250; ++i) {
+                    auto &pad = in.physical;
+                    pad.cx = pad.x = i * 0.001 * std::cos(angle);
+                    pad.cy = pad.y = i * 0.001 * std::sin(angle);
+                    const auto r = in.poll(i + 1, true);
+                    const auto length = std::hypot(r.cx, r.cy);
+                    const auto t = std::hypot(pad.x, pad.y);
+                    const auto n = std::clamp((t - dz) / (1 - dz), 0., 1.);
+                    assert(length >= last - 1e-12 && length <= 0.53000001);
+                    assert(std::abs(r.cx * pad.cy - r.cy * pad.cx) < 1e-12);
+                    assert(std::abs(length - 0.53 * gain * n / (1 + (gain - 1) * n)) < 1e-12);
+                    assert(std::abs(std::hypot(r.x, r.y) - 0.75 * n) < 1e-12);
+                    last = length;
+                }
+                in.held[DefaultBindings[LookRight]] = true;
+                assert(in.poll(2000).cx == 0.79);
+                in.reset();
+                in.dx = 6;
+                auto mouse = in.poll(2010);
+                in.reset();
+                in.dx = 6;
+                in.lookGain = 1;
+                assert(mouse.cx == in.poll(2010).cx);
+            }
+        }
+    }
+}
+
+void testPanels() {
+    using namespace enhanced::presentation;
+    std::vector<unsigned char> bytes(0x1800000);
+    play::Memory mem{bytes.data()};
+    const unsigned base = 0x80010000;
+    assert(!popup(mem).bottom);
+    mem.putWord(0x80326390, base);
+    mem.put(base + 0x6c4, 17.85f);
+    mem.put(0x802c1b94, 0.85f);
+    mem.put(0x802c1b9c, 33.f);
+    mem.put(0x80452580, 1);
+    for (int i = 0; i < 4; ++i) {
+        const auto slot = base + 0x500 + 80 * i;
+        mem.putWord(slot + 4, ((3 + 22 * i) << 16) | 0x100);
+        mem.putWord(slot + 12, 22 << 16);
+        const auto p = popup(mem);
+        if (!i)
+            assert(!p.bottom);
+        if (i == 2)
+            assert(p.original == 86 && p.bottom == 95);
+    }
+    auto p = popup(mem);
+    assert(p.original == 101 && p.bottom == 113);
+    std::array<unsigned char, 4 * 24> strip{};
+    for (int i = 0; i < 4; ++i) {
+        const float xy[] = {i < 2 ? 0.f : 640.f, i % 2 ? p.original : 0};
+        const uint32_t color = 0xc0808080;
+        std::memcpy(strip.data() + i * 24, xy, sizeof(xy));
+        std::memcpy(strip.data() + i * 24 + 12, &color, 4);
+    }
+    const auto original = strip;
+    strip[3 * 24 + 12] = 0;
+    auto bad = strip;
+    assert(!expandPanel(p, strip.data(), 12) && strip == bad);
+    strip = original;
+    assert(!expandPanel({448, 460}, strip.data(), 12));
+    assert(!expandPanel(p, strip.data(), 21) && strip == original);
+    assert(expandPanel(p, strip.data(), 12));
+    auto wanted = original;
+    for (int i : {1, 3})
+        std::memcpy(wanted.data() + i * 24 + 4, &p.bottom, 4);
+    assert(strip == wanted);
+    mem.putWord(base + 0x500 + 3 * 80 + 24, 0x01000000);
+    assert(popup(mem).original == 86);
+    mem.put(0x802c1b94, NAN);
+    assert(!popup(mem).bottom);
+}
+
+void testMedia() {
+    using namespace enhanced::presentation;
+    struct Stage { uint32_t hex; } stages[] = {{1}, {2}, {3}, {4}, {5}, {6}};
+    struct Manager {
+        int changes = 0;
+        void SetTevIndirectChanged() { ++changes; }
+    } manager;
+    for (bool enable : {false, true}) {
+        {
+            MovieCoordinates coords(stages, manager, enable);
+            for (unsigned i = 0; i < 6; ++i)
+                assert(stages[i].hex == (enable && i < 5 ? 0 : i + 1));
+        }
+        for (unsigned i = 0; i < 6; ++i)
+            assert(stages[i].hex == i + 1);
+        assert(manager.changes == (enable ? 2 : 0));
+    }
+    Planes planes;
+    planes.source = {{{160,112}, {160,112}, {320,224}, {160,4}, {160,4}, {320,4}, {320,4}}};
+    assert(planes.classify(127) == Media::Movie);
+    assert(planes.classify(7) == Media::None);
+    for (unsigned i = 0; i < planes.source.size(); ++i) {
+        auto different = planes;
+        ++different.source[i].h;
+        assert(different.classify(127) == Media::None);
+        assert(multiplier(Media::Movie, i, 3) == (i < 3 ? 6u : 1u));
+    }
+    planes.source[0] = {640, 448};
+    assert(planes.classify(1) == Media::Loading && planes.classify(3) == Media::None);
+    assert(multiplier(Media::Loading, 0, 3) == 3 && multiplier(Media::Loading, 1, 3) == 1);
+    assert(multiplier(Media::None, 0, 4) == 1 && multiplier(Media::Movie, 0, 5) == 1);
+    planes.source[0] = {554, 408};
+    assert(planes.classify(1) == Media::None);
+}
+
 int main() {
+    testBudget();
+    testControllerCapture();
+    testLookGain();
+    testPanels();
+    testMedia();
     testGather();
     testInterrupts();
     testCacheLines();

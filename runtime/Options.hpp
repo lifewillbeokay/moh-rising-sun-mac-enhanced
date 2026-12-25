@@ -23,10 +23,10 @@ struct Options {
         if (page == KeyboardMouse)
             return Restore + 1;
         if (page == Display)
-            return 11;
+            return 12;
         if (page == Saves)
             return 12;
-        return Buttons + 2; // Stick dead zone and restore
+        return Buttons + 3; // Dead zone, look sensitivity and restore
     }
     void select(Page next) {
         *this = Options{};
@@ -41,6 +41,12 @@ struct Options {
     void scroll(int visible) {
         first = std::clamp(first, std::max(0, row - visible + 1), row);
         first = std::min(first, std::max(0, rows() - visible));
+    }
+    bool capturingPad() const { return page == Controller && mode == Listening; }
+    void loseFocus() {
+        // A pending capture has no side effects. Dismiss destructive prompts.
+        if (!capturingPad())
+            cancel();
     }
     void cancel() {
         mode = Browse;
@@ -81,6 +87,7 @@ struct Options {
         case Controller:
             in.mapping = DefaultPad;
             in.deadzone = Input{}.deadzone;
+            in.lookGain = Input{}.lookGain;
             break;
         default:
             break;

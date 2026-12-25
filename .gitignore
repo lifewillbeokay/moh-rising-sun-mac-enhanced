@@ -26,3 +26,4 @@
 !/tests/navigation.cpp
 !/tests/behavior.cpp
 !/tests/scoring.cpp
+!/tests/media.mm

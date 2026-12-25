@@ -46,20 +46,35 @@ def check_profile(session):
     raise ValueError("No intact Rising Sun profile on the disposable card")
 
 
+def check_media(log, scale):
+    """Match actual Metal allocations during movie and transition draws."""
+    expected = [(0, 160, 112, 2), (1, 160, 112, 2), (2, 320, 224, 2)]
+    if scale > 1:
+        expected.append((0, 640, 448, 1))
+    for unit, w, h, factor in expected:
+        marker = f"[media] unit={unit} {w}x{h} -> {w*factor*scale}x{h*factor*scale}"
+        if marker not in log.splitlines():
+            raise ValueError(f"Missing bicubic pass {marker}")
+
+
 def check_features(log, session, captures):
-    """Check real guest effects and two independent state round trips."""
+    """Check real guest effects, paused and live state restores and shutdown."""
     if any(int(gap) >= 1000 for gap in re.findall(r"\[pacing\] update=\d+ gap=(\d+)ms", log)):
         raise ValueError("One-second gameplay stall or host pause counted as a frame")
     for marker in (
         "panel=1 prompts=1", "quick_rewind=1", "paused=1",
         "slot_rewind=1 resumed=1", "callback=1", "focus_guard=1",
+        "popup=1", "start_restore=1", "orderly_quit=1",
     ):
         if f"[options] {marker}" not in log:
             raise ValueError(f"Missing settings evidence {marker}")
+    if ("[options] termination timeout" in log or
+            "[enhanced] stopped frames=" not in log.split("[options] orderly_quit=1")[-1]):
+        raise ValueError("AppKit quit failed to stop the runtime cleanly")
     paused = log.find("[menu] paused=1 ratio=2 foot=0 playing=0")
     if paused < 0 or "[menu] paused=0 ratio=2 foot=1 playing=1" not in log[paused:]:
         raise ValueError("Start/Return changed the view or failed to resume")
-    for slot in ("quick", "slot-1"):
+    for slot in ("quick", "slot-1", "slot-2"):
         path = session / "StateSaves" / f"GR8E69-{slot}.sav"
         if not path.is_file() or path.stat().st_size < 1024:
             raise ValueError(f"Missing state {slot}")
@@ -67,7 +82,7 @@ def check_features(log, session, captures):
             header = state.read(16)
             if header[:6] != b"GR8E69" or header[12:16] != b"RSD1":
                 raise ValueError(f"Incorrect state or disc for {slot}")
-    if log.count("[galaxypad-checkpoint] released_undo_bytes=") < 3:
+    if log.count("[galaxypad-checkpoint] released_undo_bytes=") < 4:
         raise ValueError("Incomplete state restores")
     yaw = {}
     modes = set()
@@ -189,25 +204,27 @@ def require_pacing(metrics):
 
 
 def measure_deck(log, scale, static_only=False, original_budget=False, wide_samples=None,
-                 window=None):
+                 window=None, performance=False):
     """Replay a private checkpoint, comparing exactly the same game updates."""
     if ("[enhanced] ARM64 rendering ranges active" in log) == static_only:
         raise ValueError("Unexpected deck dispatch mode")
     rows = []
-    width = budget = display = None
+    width = budget = display = gx = None
     for line in log.splitlines():
         if line.startswith("[enhanced] t="):
             match = re.search(r"\bwidth=(\d+)", line)
             width = int(match[1]) if match else None
             match = re.search(r"\bbudget=(\d+\.\d+)\b", line)
             budget = float(match[1]) if match else None
+            match = re.search(r"\bgx=(\d+\.\d+)\b", line)
+            gx = float(match[1]) if match else None
         if line.startswith("[features] "):
             display = dict(re.findall(r"(wide|ratio|samples)=(\d+)\b", line))
         if line.startswith("[probe] "):
             row = {k: int(v) for k, v in re.findall(r"(\w+)=(\d+)\b", line)}
-            row["width"], row["budget"], row["display"] = width, budget, display
+            row["width"], row["budget"], row["display"], row["gx"] = width, budget, display, gx
             rows.append(row)
-            width = budget = display = None
+            width = budget = display = gx = None
     # The first VI after a restore can see either the saved update or the
     # next one. Keep the measurement endpoints identical in both cases.
     windows = {
@@ -231,10 +248,11 @@ def measure_deck(log, scale, static_only=False, original_budget=False, wide_samp
             row.get("logical") != i or row.get("active") != 1 or row.get("mission") != 1
             or row.get("shell") != 0 or row.get("hz") != 486000000
             or row["width"] != 640 * scale
-            or row["budget"] != (1.0 if static_only or original_budget else 1.5)
+            or row["budget"] != (1.0 if static_only or original_budget else 2.25 if performance else 1.5)
+            or (row["gx"] != 2.0 if performance else row["gx"] not in (None, 1.0))
             or not {"us", "frames", "ticks", "underruns", "gaps50", "gaps100"} <= row.keys()
         ):
-            raise ValueError("Discontinuous replay, wrong resolution or wrong CPU budget")
+            raise ValueError("Discontinuous replay, wrong resolution or wrong CPU or graphics budget")
     first, last = rows[0], rows[-1]
     delta = {k: last[k] - first[k] for k in ("frames", "ticks", "underruns", "gaps50", "gaps100")}
     duration = (last["us"] - first["us"]) / 1e6
@@ -331,6 +349,8 @@ def main():
                          help="Replay at 16:9, 100 percent field width and MSAA off")
     display.add_argument("--wide", action="store_true",
                          help="Benchmark the deck in 16:9 at 110 percent field width with 2x MSAA")
+    parser.add_argument("--filter-media", action="store_true",
+                        help="Require the optional movie and loading-art filter during fresh boot")
     parser.add_argument("--features", action="store_true",
                         help="Exercise options and state slots with the first-person combat checkpoint")
     args = parser.parse_args()
@@ -338,6 +358,8 @@ def main():
         parser.error("Allow at least six seconds for a capture")
     if not args.classic and not args.enhanced:
         args.enhanced = not (args.press or args.baseline)
+    if args.filter_media and not args.benchmark:
+        parser.error("--filter-media requires a fresh --benchmark")
     if args.scale and not args.enhanced:
         parser.error("--scale requires --enhanced")
     if args.deck_state and (not args.enhanced or not args.deck_state.is_file() or args.seconds < 32):
@@ -370,6 +392,8 @@ def main():
         "RISING_SUN_WIDE",
         "RISING_SUN_16_9",
         "RISING_SUN_ORIGINAL_BUDGET",
+        "RISING_SUN_PERFORMANCE",
+        "RISING_SUN_FILTER_MEDIA",
         "RISING_SUN_PROFILE",
         "RISING_SUN_PROFILE_END",
         "RISING_SUN_SECOND_DISC",
@@ -377,6 +401,8 @@ def main():
     ):
         env.pop(variable, None)
     env.pop("RISING_SUN_SCALE", None)
+    if args.filter_media:
+        env["RISING_SUN_FILTER_MEDIA"] = "1"
     if args.scale:
         env["RISING_SUN_SCALE"] = str(args.scale)
     if args.deck_state:
@@ -465,6 +491,8 @@ def main():
                 require_full_speed(metrics)
                 if args.enhanced:
                     scale = args.scale or DEFAULT_SCALE
+                    if args.filter_media:
+                        check_media(text, scale)
                     check_budget_transition(text)
                     require_enhanced(text, metrics, scale)
                     print(
