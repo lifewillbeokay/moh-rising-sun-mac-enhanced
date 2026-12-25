@@ -29,6 +29,9 @@ class ProgressionTests(unittest.TestCase):
     def test_kitchen_restore_rotation_interaction_and_locks(self):
         subprocess.run([self.binary, "doors"], check=True)
 
+    def test_cook_handoff_queue_drain_partial_cleanup_and_reload(self):
+        subprocess.run([self.binary, "fire"], check=True)
+
     def test_translated_continuations(self):
         src = Path(__file__).resolve().with_name("progression.cpp")
         build = src.parents[1] / ".build"

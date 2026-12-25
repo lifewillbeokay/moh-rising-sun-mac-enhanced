@@ -98,3 +98,46 @@ for the corresponding intervention. For gameplay checks, bump a companion
 near Supercarrier LD06, backtrack through the Pistol Pete caves and watch
 Bromley around the River Kwai obstacles. Check both approach directions,
 a locked gate and checkpoint reloads for unexpected mission progression.
+
+## Follow companions and sustained aim
+
+[Companions.hpp](../runtime/Companions.hpp) runs in the six solo missions
+with the BuddyFollow script (1_3, 1_4, 1_5, 1_7, 1_8 and 1_9). Only
+friendly soldiers with the expected behavior and a live script qualify.
+
+- Contact while follow is disabled no longer leaves a pending retreat.
+  A new bump checks expiry before the original timer can be extended.
+  After 1.25 seconds of repeated contact with less than 0.35 units of
+  progress, try up to two short steps per stall. An active retreat uses
+  BuddyFollow event 297 only in its two retreat states (cookies 7 and 8).
+  An idle soldier gets the ordinary reconsideration event 268. The game's
+  path failure cooldown still applies.
+- While aiming on foot, an idle companion across the near part of the
+  camera ray can request a step after 0.4 seconds of obstruction. A nearer
+  soldier takes precedence. The original environment visibility test checks
+  the line from the camera to the companion's torso. The screen test uses
+  an approximate standing body, so crouching and partial cover can affect
+  the result. This feature leaves weapon spread and damage unchanged.
+- The candidate must lie in the current walkable polygon or a linked neighbor.
+  The search considers both sides, ground height, nearby actors and destinations
+  already reserved by other companions. The game retains control of movement.
+  If there is no safe point, Enhanced declines to issue the new request.
+  Ordinary follow briefly waits at a successful aim sidestep while the player
+  keeps aiming. Combat and other active behaviors take priority.
+- Observations and reservations are temporary. A load or pause generation
+  change, a recycled actor or a clock rewind discards the relevant history.
+  The original movement flags and routes travel with the guest state.
+
+For separate comparisons launch with `RISING_SUN_ORIGINAL_BUMP=1` or
+`RISING_SUN_ORIGINAL_AIM_YIELD=1`. Run
+`python3 -m unittest discover -s tests -p test_navigation.py -v` for the
+contact, obstruction, visibility return, destination and session tests.
+A built game module also checks the translated distance return.
+
+In controlled copies of the Pistol Pete checkpoint, aiming the camera at
+Brooks for half a second raised his follow priority from 0 to 90. Starting
+the original behavior consumed the reserved destination and issued a walk.
+Thomason had an occupied side and an out-of-bounds side, so no step was
+issued. Simulated repeated contact during a stalled retreat reissued Brooks'
+move after 1.25 seconds. These checks exercise the original translated logic
+and real geometry. They do not establish arrival in every doorway.

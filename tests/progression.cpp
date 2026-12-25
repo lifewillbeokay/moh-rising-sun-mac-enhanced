@@ -159,6 +159,102 @@ struct Fixture {
     }
 };
 
+void fire() {
+    Fixture f;
+    auto m = f.m;
+    auto &cpu = f.cpu;
+    assert(boundary(Send) && !dispatch::routed(Send));
+    m.putWord(Profile + 0x31664, 0x01010000);
+    m.putWord(TriggerCount, 1103);
+    Address actor = Node;
+    for (auto ref : {CookStart, HandOff, ClearFirst, DisableDamage, ClearSecond, CookDone}) {
+        f.actor(actor, ref, "Action_Message", 1);
+        actor += 0x1000;
+    }
+    f.actor(Left, Fires[0], "FireTrigger", 0, true);
+    f.actor(Right, Fires[1], "FireTrigger", 0, true);
+    f.actor(Sensor, Damage, "DirectDamageTrigger", 0);
+    auto listen = [&](Address obj, unsigned index, unsigned id, unsigned active) {
+        f.listen(obj, id, 1);
+        const auto thread = obj + 0x100 + 32 * index;
+        m.putWord(obj + 0x118, 0);
+        m.putWord(thread + 24, obj + 0x300);
+        m.putWord(thread + 28, active << 16);
+        m.putWord(obj + 0x34c, index << 24);
+    };
+    listen(Left, 2, 43, 1);
+    listen(Right, 2, 43, 1);
+    listen(Sensor, 1, 52, 2);
+    auto send = [&](TriggerRef ref, unsigned id) {
+        cpu.pc = Send;
+        cpu.lr = 0x800feac4;
+        cpu.gpr[3] = id;
+        cpu.gpr[4] = m.word(ref.address + 4);
+        cpu.gpr[5] = ref.address;
+        assert(!intercept(cpu));
+    };
+    auto check = [&](unsigned row, Address receiver, unsigned index, unsigned id) {
+        const auto q = Queue + 36 * row;
+        assert(m.word(q + 8) == receiver && m.word(q + 12) == receiver + 0x100 + 32 * index);
+        assert(m.word(m.word(q + 28) + 8) >> 16 == id);
+    };
+    send(CookDone, 327);
+    f.frame();
+    assert(!m.word(Tail)); // missing handoff
+    send(HandOff, 391);
+    f.frame();
+    assert(!m.word(Tail)); // wait for the cook's animation and timers
+    send(ClearFirst, 43);
+    m.putWord(Tail, 1);
+    f.frame();
+    assert(m.word(Tail) == 1); // stock pump still draining
+    m.putWord(Head, 1);
+    f.frame();
+    assert(m.word(Tail) == 2);
+    check(1, Left, 2, 43);
+    m.putWord(Head, 2);
+    f.frame();
+    assert(m.word(Tail) == 2); // one repair per receipt
+    m.putWord(Left + 0x15c, 3 << 16);
+    send(ClearSecond, 43);
+    const auto midSequence = f.ram;
+    m.putWord(Mode, 2);
+    f.frame();
+    m.putWord(Mode, 0);
+    fireEnabled = false;
+    f.frame();
+    fireEnabled = true;
+    assert(m.word(Tail) == 2);
+    f.frame();
+    check(2, Right, 2, 43);
+    check(3, Sensor, 1, 52);
+    assert(m.word(Tail) == 4 && counters.hazards == 3);
+    std::copy(midSequence.begin(), midSequence.end(), f.ram.begin());
+    m.putWord(Right + 0x34c, 0); // wrong thread, wait for registration
+    m.putWord(Sensor + 0x13c, 1 << 16);
+    f.frame();
+    assert(m.word(Tail) == 2);
+    m.putWord(Right + 0x34c, 2 << 24);
+    f.frame();
+    check(2, Right, 2, 43);
+    assert(m.word(Tail) == 3);
+    m.putWord(Head, 3);
+    m.putWord(Right + 0x15c, 3 << 16);
+    send(CookDone, 327);
+    f.frame();
+    assert(m.word(Tail) == 3); // a finished sequence stays finished
+    m.putWord(Right + 0x15c, 1 << 16);
+    send(CookStart, 390);
+    send(ClearSecond, 43);
+    f.frame();
+    assert(m.word(Tail) == 3);
+    send(HandOff, 391);
+    send(ClearSecond, 43);
+    m.putWord(action(m, HandOff) + 36, 123);
+    f.frame();
+    assert(m.word(Tail) == 3); // recycled owner
+}
+
 void gates() {
     Fixture f;
     auto m = f.m;
@@ -406,7 +502,8 @@ void translated(const char *path) {
 int main(int argc, char **argv) {
     assert(argc == 2);
     const std::string_view arg(argv[1]);
-    if (arg == "gates") gates();
+    if (arg == "fire") fire();
+    else if (arg == "gates") gates();
     else if (arg == "escort") escort();
     else if (arg == "contact") contact();
     else if (arg == "doors") doors();

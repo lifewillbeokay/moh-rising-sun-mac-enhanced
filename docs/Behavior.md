@@ -191,3 +191,31 @@ travel, stopping and track changes. The hotel test passed closed, open and
 partly rotated doors through the in-game serializer, then activated the
 restored closed doors. These checks isolate failure conditions. They do not
 establish how often a normal playthrough encounters them.
+
+### Day of Infamy kitchen fires
+
+The two fires by the cook start with 999 health and ignore extinguisher
+hits during his scripted sequence. The cook takes the tool, releases the
+protection at action 18 and later clears two fires and a separate damage
+volume. Losing the unlock alone does not prevent the scripted removals.
+
+[Progression.hpp](../runtime/Progression.hpp) observes the cook's actual
+handoff message and subsequent cleanup actions. Only after the normal
+message queue drains can Enhanced send a missing removal to the corresponding
+active fire (thread 2, message 43) or disable the remaining damage volume
+(thread 1, message 52). The original script executes the handler. Other
+fires, optional rescues and the cook's approach and animation waits stay intact.
+
+A receipt keyed to the handoff script and its queue identity occupies unused
+padding after the Action_Message class name. An instant state carries it with
+the guest queue. Recovery requires an observed handoff and a matching cleanup
+stage. It cannot infer missing progress in older snapshots or advance a cook
+who never reaches cleanup. Set `RISING_SUN_ORIGINAL_COOK=1` to compare.
+
+The progression tests cover partial completion, queue draining, thread
+registration, reset and instant-state rewind. In an isolated copy of the
+ship checkpoint, the original script handlers accepted two targeted repairs
+after we withheld the first removal and damage shutdown. The remaining
+fire entered its removal state, damage became inactive and the ordinary
+fire retained its health. Particle, sound and destruction effects were
+stubbed. A spontaneous soft lock was not reproduced in a full playthrough.

@@ -1,6 +1,6 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 #include "../runtime/Dispatch.hpp"
-#include "../runtime/Navigation.hpp"
+#include "../runtime/Companions.hpp"
 #include <cassert>
 #include <string_view>
 #ifdef CHECK_GAME_MODULE
@@ -89,6 +89,204 @@ struct Fixture {
         return intercept(cpu);
     }
 };
+
+namespace buddies = enhanced::companions;
+constexpr Address Ally = Base + 0x5000, Soldier = Base + 0x7000, Script = Base + 0x9000,
+                  Buddy = Ally + buddies::Offset, Follow = Base + 0x9400, Profile = Base + 0x10000;
+struct BuddyFixture : Fixture {
+    BuddyFixture() {
+        buddies::squad = {};
+        buddies::counters = {};
+        m.putWord(0x802f80c8, Profile);
+        m.putWord(Profile + 0x31664, 0x01040000);
+        m.putWord(0x803e6d90, Base);
+        m.putWord(buddies::FirstAI, Ally);
+        m.putWord(buddies::Follow, Follow);
+        m.putWord(Follow, Follow + 64);
+        std::memcpy(ram.data() + (Follow - 0x80000000) + 72, "BuddyFollow", 12);
+        m.putWord(Ally + 8, Soldier);
+        m.putWord(Ally + 12, Script);
+        m.putWord(Ally + 16, 3);
+        m.putWord(Ally + 0x598, 0x01040000);
+        m.putWord(Ally + 0x244, A);
+        m.putWord(Ally + 0x258, 1);
+        m.putWord(Buddy, Ally);
+        m.putWord(Buddy + 8, 1);
+        m.putWord(Buddy + 12, 0x802e7d28);
+        m.putWord(Player + 0xd4c, 0x80000000);
+        m.putWord(Player + 0xd44, 0x08000000);
+        write(m, Player + 0x80, {0, 0, 10});
+        write(m, Player + 0x11d0, {0, 0, 11.2f});
+        write(m, Player + 0x11b0, {0, 1, 0});
+        write(m, Ally + 0x30, {0, 2, 10});
+        write(m, Soldier + 0x1040, {0, 2, 11});
+        m.putWord(Stack + 0x14, 0x800e52e0);
+        cpu.gpr[1] = Stack;
+    }
+    bool bump(float now, Address pc = buddies::Bump) {
+        m.put(buddies::Clock, now);
+        cpu.pc = pc;
+        cpu.lr = 0x800be9cc;
+        cpu.gpr[3] = Buddy;
+        return buddies::intercept(cpu);
+    }
+    bool aim(float now) {
+        m.put(buddies::Clock, now);
+        cpu.gpr[31] = Buddy;
+        cpu.fpr[1] = 2.25;
+        cpu.pc = cpu.lr = buddies::ScoredDistance;
+        return buddies::intercept(cpu);
+    }
+    void visibility(bool blocked) {
+        assert(cpu.pc == buddies::Vision && cpu.gpr[3] == Player + 0x11d0);
+        assert(cpu.gpr[4] == Soldier + 0x1040 && cpu.gpr[6] == Soldier);
+        cpu.gpr[3] = blocked;
+        cpu.pc = cpu.lr;
+        cpu.fpr[1] = -25;
+        assert(!buddies::intercept(cpu));
+        assert(cpu.fpr[1] == 2.25 && cpu.gpr[28] == 0);
+    }
+    bool move() {
+        cpu.pc = Retreat;
+        cpu.lr = 0x800dcbc8;
+        cpu.gpr[31] = Player;
+        cpu.gpr[3] = Ally + 0x230;
+        cpu.gpr[5] = 0;
+        cpu.gpr[26] = Result;
+        cpu.fpr[1] = 6;
+        m.putWord(Stack + 0x44, 0x800fbd00);
+        return buddies::intercept(cpu);
+    }
+};
+
+void contact() {
+    BuddyFixture f;
+    auto m = f.m;
+    m.putWord(Buddy + 0x40, 1);
+    m.put(Buddy + 0x44, 5);
+    assert(!f.bump(5) && m.word(Buddy + 0x40));
+    assert(!f.bump(5.01f) && !m.word(Buddy + 0x40));
+    m.putWord(Buddy + 8, 0);
+    m.putWord(Buddy + 0x40, 1);
+    assert(f.bump(6) && f.cpu.pc == f.cpu.lr && !m.word(Buddy + 0x40));
+    m.putWord(Buddy + 0x40, 1);
+    assert(!f.bump(6, buddies::Enable) && !m.word(Buddy + 0x40));
+    m.putWord(Buddy + 8, 1);
+    m.putWord(Buddy + 0x40, 1);
+    m.put(Buddy + 0x44, 20);
+    write(m, Ally + 0x30, {0, 1, 10});
+    m.putWord(Ally + 0x378, Buddy);
+    m.putWord(Ally + 0x594, 8);
+    for (int i = 0; i < 5; ++i)
+        assert(!f.bump(7 + i * 0.25f));
+    assert(f.bump(8.25f) && f.cpu.pc == progression::Trigger && f.cpu.gpr[4] == 297);
+    assert(f.cpu.gpr[3] == Follow && f.cpu.gpr[6] == Script && f.move());
+    float first = m.number(Result);
+    for (int i = 1; i < 5; ++i)
+        assert(!f.bump(8.25f + i * 0.25f));
+    assert(f.bump(9.5f) && f.move() && m.number(Result) * first < 0);
+    for (int i = 1; i <= 8; ++i)
+        assert(!f.bump(9.5f + i * 0.25f)); // bounded
+    assert(buddies::counters.retries == 2);
+    m.putWord(Buddy + 0x28, 1);
+    for (int i = 0; i < 7; ++i)
+        assert(!f.bump(13 + i * 0.25f)); // original CantReachTarget cooldown
+    m.putWord(Buddy + 0x28, 0);
+    m.putWord(Ally + 0x594, 4);
+    assert(!f.bump(14.75f)); // normal follow
+    m.putWord(Ally + 0x378, 0);
+    assert(f.bump(15) && f.cpu.gpr[4] == 268 && f.cpu.gpr[3] == Script);
+    assert(!f.bump(15, buddies::Disable) && !m.word(Buddy + 0x40));
+}
+
+void yield() {
+    BuddyFixture f;
+    auto m = f.m;
+    assert(!f.aim(1) && !f.aim(1.25f));
+    m.putWord(Player + 0xd44, 0);
+    assert(!f.aim(1.5f));
+    m.putWord(Player + 0xd44, 0x08000000);
+    assert(!f.aim(2) && f.aim(2.5f));
+    f.visibility(true);
+    assert(!m.word(Buddy + 0x40) && !f.move());
+    assert(!f.aim(3));
+    ++f.session.motionEpoch;
+    assert(!f.aim(3.5f) && f.aim(4));
+    f.visibility(false);
+    assert(m.word(Buddy + 0x40) && f.move() && f.cpu.pc == 0x800dcbfc);
+    assert(std::abs(m.number(Result)) >= 1 && m.number(Result + 8) == 10);
+    m.putWord(Buddy + 0x40, 0);
+    write(m, Ally + 0x30, read(m, Result));
+    assert(!f.aim(4.5f) && f.cpu.fpr[1] == 0); // do not immediately follow back
+    write(m, Ally + 0x30, {0, 2, 10});
+    assert(!f.aim(5) && f.cpu.fpr[1] == 2.25);
+    m.putWord(Ally + 16, 4);
+    assert(!f.aim(7) && !f.aim(7.5f));
+    m.putWord(Ally + 16, 3);
+    m.putWord(Ally + 0x378, Script);
+    assert(!f.aim(8) && !f.aim(8.5f));
+    m.putWord(Ally + 0x378, 0);
+    write(m, Ally + 0x30, {1, 2, 10});
+    assert(!f.aim(9) && !f.aim(9.5f));
+    write(m, Ally + 0x30, {0, 2, 10});
+    m.putWord(Ally, Script);
+    m.putWord(Script + 0x598, 0x02040000);
+    write(m, Script + 0x30, {0, 1, 10});
+    assert(!f.aim(10) && !f.aim(10.5f)); // enemy is nearer
+    m.putWord(Ally, 0);
+    m.putWord(A + 4, 0x04000000);
+    assert(!f.aim(11) && f.aim(11.5f));
+    f.visibility(false);
+    assert(!m.word(Buddy + 0x40)); // no safe route
+    m.putWord(A + 4, 0x04000100);
+    buddies::squad.members[1].ai = Script;
+    buddies::squad.members[1].destination = {-1.35f, 2.3f, 10};
+    buddies::squad.members[1].until = 14;
+    assert(!f.aim(12) && f.aim(12.5f));
+    f.visibility(false);
+    assert(f.move() && m.number(Result) > 0); // reserved side
+    ++f.session.motionEpoch;
+    assert(!f.move());
+    f.polygon(0, 10, 0.4f);
+    Point sloped{0, 1, 10};
+    assert(buddies::floorHeight(Mesh{m}, A, sloped) && std::abs(sloped.z - 10.2f) < 0.001f);
+    for (auto pc : {buddies::ScoredDistance, buddies::Bump, buddies::Enable, buddies::Disable})
+        assert(buddies::boundary(pc) && !dispatch::routed(pc));
+}
+
+void buddyGuards() {
+    BuddyFixture f;
+    auto m = f.m;
+    m.putWord(Buddy + 8, 0);
+    m.putWord(Buddy + 0x40, 1);
+    m.putWord(0x802c1b30, 1);
+    assert(!f.bump(1));
+    m.putWord(0x802c1b30, 0);
+    m.putWord(0x802c1b3c, 2);
+    assert(!f.bump(2));
+    m.putWord(0x802c1b3c, 1);
+    m.putWord(Ally + 0x598, 0x02040000);
+    assert(!f.bump(3));
+    m.putWord(Ally + 0x598, 0x01040000);
+    buddies::retryEnabled = false;
+    assert(!f.bump(4));
+    buddies::retryEnabled = true;
+    play::session = nullptr;
+    assert(!f.bump(5) && m.word(Buddy + 0x40));
+    play::session = &f.session;
+    m.putWord(Buddy + 8, 1);
+    m.putWord(Buddy + 0x40, 0);
+    buddies::yieldEnabled = false;
+    assert(!f.aim(6) && !f.aim(6.5f));
+    buddies::yieldEnabled = true;
+    m.putWord(Stack + 0x14, 0);
+    assert(!f.aim(7) && !f.aim(7.5f));
+    m.putWord(Stack + 0x14, 0x800e52e0);
+    assert(!f.aim(8));
+    m.putWord(Script + 36, 10);
+    assert(!f.aim(8.5f)); // recycled NPC
+    assert(!f.aim(1)); // clock rewind
+}
 
 void retreat() {
     Fixture f;
@@ -352,6 +550,18 @@ void moduleReturns(const char *file) {
         assert(cpu.pc == until && cpu.lr == until);
     };
     {
+        // The inner distance return is a dispatch boundary. The outer
+        // same-chunk call can be linked directly by the translator.
+        CPUState cpu{};
+        begin(cpu, 0x800e55e8);
+        cpu.gpr[3] = Player;
+        cpu.gpr[30] = Ally;
+        cpu.gpr[31] = Buddy;
+        write(m, Ally + 0x30, {3, 4, 0});
+        run(cpu, buddies::ScoredDistance);
+        assert(cpu.gpr[31] == Buddy && cpu.fpr[1] == 5);
+    }
+    {
         CPUState cpu{};
         begin(cpu, 0x800dcbb4); // FindRunAwayPoint, after source and distance checks
         cpu.gpr[26] = Result;
@@ -406,7 +616,13 @@ void moduleReturns(const char *file) {
 int main(int argc, char **argv) {
     assert(argc == 2);
     std::string_view test(argv[1]);
-    if (test == "retreat")
+    if (test == "contact")
+        contact();
+    else if (test == "yield")
+        yield();
+    else if (test == "buddy-guards")
+        buddyGuards();
+    else if (test == "retreat")
         retreat();
     else if (test == "recovery")
         recovery();
