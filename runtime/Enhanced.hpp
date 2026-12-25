@@ -321,7 +321,7 @@ struct Session {
     std::atomic<unsigned> motionEpoch{0};
     std::atomic<Timing> timing{Timing::Enhanced};
     std::atomic<bool> ready{false}, canSave{false}, filterMedia{false};
-    std::atomic<bool> activity{false};
+    std::atomic<bool> activity{false}, gateHint{false};
 };
 
 void configure(Session &session);
