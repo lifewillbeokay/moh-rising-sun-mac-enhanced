@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Replay registered checkpoints at 225% CPU and 2× GX timing, adding one change per stage."""
+"""Replay registered checkpoints at Performance timing, adding one change per stage."""
 
 import argparse
 import json
@@ -121,7 +121,7 @@ def run(args, cases):
     print("Report", output, flush=True)
     for repeat in range(1, args.repeat + 1):
         for original in cases:
-            case = dict(original, settings=dict(original["settings"], budget=225))
+            case = dict(original, settings=dict(original["settings"], budget=perf.smoke.PERFORMANCE_CPU))
             group = []
             for stage in (stages if repeat % 2 else reversed(stages)):
                 name = f"{case['name']}-{repeat}-{stage}-{STAGES[stage]}"

@@ -75,7 +75,12 @@ struct Display {
         // give the real game frame priority before a queue builds up.
         auto queued = waiting.fetch_add(1);
         [frame addCompletedHandler:^(id<MTLCommandBuffer>) { --waiting; }];
-        cooldown = queued ? 1 : 0;
+        // Wait for a short run of clear frames after queue pressure. Retrying
+        // every other frame can alternate expensive warmups and discarded pairs.
+        if (queued)
+            cooldown = 6;
+        else if (cooldown)
+            --cooldown;
     }
     MTLPixelFormat format = MTLPixelFormatInvalid;
 

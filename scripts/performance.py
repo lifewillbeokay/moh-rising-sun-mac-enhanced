@@ -121,7 +121,8 @@ def records(log, tag, case):
 def measure(log, case):
     settings = case.get("settings", SETTINGS)
     values = smoke.measure_deck(log, settings["scale"], wide_samples=settings["samples"],
-                                original_budget=settings["budget"] == 100, performance=settings["budget"] == 225,
+                                original_budget=settings["budget"] == 100,
+                                performance=settings["budget"] == smoke.PERFORMANCE_CPU,
                                 window=(case["start"], case["end"]))
     game, frames = (records(log, tag, case) for tag in ("scenario", "timing"))
     for row in game:
@@ -212,7 +213,7 @@ def launch(case, directory, binary, state, discover=False, *, on_start=None, ext
         env["RISING_SUN_ACTION_START"] = str(case["start"])
     if case["settings"]["budget"] == 100:
         env["RISING_SUN_ORIGINAL_BUDGET"] = "1"
-    elif case["settings"]["budget"] == 225:
+    elif case["settings"]["budget"] == smoke.PERFORMANCE_CPU:
         env["RISING_SUN_PERFORMANCE"] = "1"
     if case["disc"] == 2:
         env["RISING_SUN_SECOND_DISC"] = "1"
@@ -301,7 +302,7 @@ def main():
     test.add_argument("names", nargs="*", help="Defaults to the complete local library")
     timing = test.add_mutually_exclusive_group()
     timing.add_argument("--performance", action="store_true",
-                        help="Check 225% CPU and 2× graphics command timing")
+                        help="Check Performance CPU and graphics command timing")
     timing.add_argument("--original-budget", action="store_true",
                       help="Keep all checks and exercise the original CPU budget as a control")
     test.add_argument("--binary", type=Path, default=BINARY)
@@ -324,7 +325,7 @@ def main():
             parser.error("--repeat must be positive")
         if args.original_budget or args.performance:
             for case in cases:
-                case["settings"] = dict(SETTINGS, budget=100 if args.original_budget else 225)
+                case["settings"] = dict(SETTINGS, budget=100 if args.original_budget else smoke.PERFORMANCE_CPU)
         return run(args, cases)
     except (OSError, ValueError, KeyError, subprocess.SubprocessError) as error:
         parser.error(str(error))

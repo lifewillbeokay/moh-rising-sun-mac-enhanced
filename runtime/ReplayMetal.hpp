@@ -80,8 +80,7 @@ struct Draw {
 };
 
 struct Surface {
-    Texture image;
-    id<MTLTexture> source = nil;
+    Texture image, source;
     bool match(id<MTLTexture> src) {
         if (!src || src.arrayLength != 1 || src.mipmapLevelCount != 1)
             return false;
@@ -91,9 +90,24 @@ struct Surface {
             t.sampleCount != src.sampleCount)
             image = target(src.device, src.pixelFormat, src.width, src.height, src.sampleCount,
                            src.textureType);
-        source = src;
+        if (source.Get() != src)
+            source = MRCRetain(src);
         return image.Get() != nil;
     }
 };
+
+// Seed private targets once at the display-copy boundary. Preserve the
+// completed frame for subsequent load actions without drawing it twice.
+inline bool seedHistory(id<MTLCommandBuffer> cmd, const Surface &color, const Surface &depth) {
+    if (!color.image || !color.source || !depth.image || !depth.source)
+        return false;
+    auto blit = [cmd blitCommandEncoder];
+    if (!blit)
+        return false;
+    [blit copyFromTexture:color.source toTexture:color.image];
+    [blit copyFromTexture:depth.source toTexture:depth.image];
+    [blit endEncoding];
+    return true;
+}
 
 } // namespace enhanced::motion

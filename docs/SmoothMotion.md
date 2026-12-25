@@ -13,7 +13,7 @@ remain separate settings. Neither mode lowers image quality to catch up.
 | 0 | Direct presentation with all three new CPU and draw changes disabled | Same executable, checkpoint, controls and timing as the other stages |
 | 1 | [Group adjacent GX draws](../runtime/BatchGX.hpp) that differ only in their position matrix. Use up to ten entries in the vertex shader's matrix table. | [Batch fixture](../tests/batch.cpp) checks vertex strides, matrix and normal rows, shader state restoration, flushes and state boundaries. |
 | 2 | [Calculate verified chunk indices](../runtime/Dispatch.hpp) after checking the complete table. [Transfer paired registers](../runtime/DispatchMemory.hpp) with ARM64 zip and unzip operations. | [Dispatch fixture](../tests/dispatch.cpp) compares routing and invalidation with the original table, including holes. Register tests compare the raw bits of both lanes. |
-| 3 | [Use native code](../runtime/Native.hpp) for selected system time, camera vector and aligned memory fill operations. | [Native fixture](../tests/native.cpp) checks registers, RAM, cycle accounting, yields and rejected calls against the locally built module. |
+| 3 | [Use native code](../runtime/Native.hpp) for selected system time, camera vector and aligned memory fill operations. Specialize one [particle program](../runtime/ParticlesMetal.hpp) on Metal. | [Native fixture](../tests/native.cpp) checks registers, RAM, cycle accounting, yields and rejected calls against the locally built module. The [Metal test](../tests/motion.mm) checks the color and alpha outputs and original-pipeline retry. |
 | 4 | [Present from a serial Metal worker](../runtime/DisplayMetal.hpp). Keep the game thread responsible for the guest and GX commands. | [Metal fixture](../tests/motion.mm) verifies all 4,096 pixels of a test pattern, backpressure and worker teardown. |
 | 5 | [Draw an intermediate view](../runtime/SceneMetal.hpp) with interpolated camera and object transforms. | The same fixture checks instancing, visibility, camera cuts, cadence and a solid triangle moving through an empty region between its endpoints. |
 
@@ -36,13 +36,18 @@ render pass and replays them into separate color and depth targets.
 consecutive updates using the pipeline, material, vertex layout and lens.
 The world camera helps place newly visible tiles. Each intermediate view
 uses the current HUD, colors and effects. The game only sees its original
-framebuffer, including for readbacks and saves.
+framebuffer, including for readbacks and saves. On the first update after
+a reset, the renderer collects poses and initializes its private color and
+depth targets from the completed frame. This avoids replaying the entire
+scene before a second set of poses exists. An unpaired scene skips the
+extra display copy.
 
 This is experimental. Some skinned models, particles, texture animations
 and UI still move at game speed. Repeated objects can be mismatched.
 Intermediate views can add latency and use more GPU time. Expect gaps in
 the extra views after loads, at camera cuts, when too few poses match or
-when the previous producer is still waiting on the GPU. A late worker
+when the previous producer is still waiting on the GPU. After a backlog,
+the renderer waits for six clear submissions before trying again. A late worker
 can skip an extra view. Choose **Off** for the lowest overhead.
 
 ## Reproduce the measurements
@@ -97,7 +102,7 @@ CPU state and affected memory on each call, then all RAM after each group.
 
 ### Matched gameplay windows
 
-Both scenes use US Disc 1, Performance timing (225% guest CPU and 2× GX),
+Both scenes used US Disc 1 and the earlier Performance timing (225% CPU, 2× GX),
 3× internal resolution, 16:9, 100% field width and 2× MSAA. The first
 scene covers 350 updates on the California deck (2,140–2,490), with
 scripted input. The second covers 240 updates on the Pearl Harbor boat

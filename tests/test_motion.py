@@ -1,4 +1,4 @@
-"""Exercise scene matching, pacing and both Metal passes without game content."""
+"""Exercise scene matching, pacing, framebuffer history and Metal shaders without game content."""
 
 from pathlib import Path
 import subprocess
@@ -13,7 +13,7 @@ CORE = ROOT / ".build/deps/ModernGekko/vendor/dolphin/Source/Core"
 class MotionTests(unittest.TestCase):
     @unittest.skipUnless(sys.platform == "darwin" and (CORE / "VideoBackends/Metal/MRCHelpers.h").exists(),
                          "Requires macOS and the bootstrapped Metal headers")
-    def test_scene_interpolation_and_independent_display(self):
+    def test_scene_interpolation_display_and_particle_shader(self):
         with tempfile.TemporaryDirectory() as temp:
             binary = Path(temp) / "motion"
             subprocess.run(["c++", "-std=c++20", "-Wall", "-Wextra", "-Werror",

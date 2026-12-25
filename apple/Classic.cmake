@@ -556,9 +556,35 @@ function(enhanced_metal_timing)
       auto lib = MRCTransfer([g_device newLibraryWithSource:]=])
     enhanced_source(videometal VideoBackends/Metal/MTLObjectCache.mm
         cf2fd49ebfcbe0699c086e7078bb5b98ad777bd1c00a26f16896e6feab6043c7 MetalTiming.hpp
-        [=[MTLRenderPipelineReflection* reflection = nullptr;]=]
-        [=[enhanced::perf::Timer timer(enhanced::perf::local.compile);
-      MTLRenderPipelineReflection* reflection = nullptr;]=])
+        [=[#include "VideoBackends/Metal/MTLObjectCache.h"]=]
+        [=[#include "VideoBackends/Metal/MTLObjectCache.h"
+#include "ParticlesMetal.hpp"
+#include "Play.hpp"]=]
+        [=[  std::array<u32, 3> m_pipeline_counter;]=]
+        [=[  enhanced::particles::Library particles;
+  std::array<u32, 3> m_pipeline_counter;]=]
+        [=[      MTLRenderPipelineReflection* reflection = nullptr;
+      id<MTLRenderPipelineState> pipe =
+          [g_device newRenderPipelineStateWithDescriptor:desc
+                                                 options:MTLPipelineOptionArgumentInfo
+                                              reflection:&reflection
+                                                   error:&err];]=]
+        [=[      enhanced::perf::Timer timer(enhanced::perf::local.compile);
+      MTLRenderPipelineReflection* reflection = nullptr;
+      id<MTLFunction> fast = nil;
+      if (enhanced::play::session && config.usage == AbstractPipelineUsage::GX &&
+          config.pixel_shader && !std::getenv("RISING_SUN_NO_NATIVE_OPT") &&
+          enhanced::particles::match(static_cast<const Shader*>(config.pixel_shader)->GetMSL()))
+        fast = particles.compile(g_device);
+      auto pipe = enhanced::particles::pipeline(desc, fast, reflection, err, [&] {
+        auto result = [g_device newRenderPipelineStateWithDescriptor:desc
+                                                            options:MTLPipelineOptionArgumentInfo
+                                                         reflection:&reflection
+                                                              error:&err];
+        if (fast && enhanced::play::session->profiling)
+          std::fprintf(stderr, "[particles] native=%d\n", desc.Get().fragmentFunction == fast && result && !err);
+        return result;
+      });]=])
     enhanced_source(videometal VideoBackends/Metal/MTLStateTracker.mm
         79f8f187dd10b4776090b0b7bf9c1d727f0a9657bcd46c126c93aaeb87d44040 MetalTiming.hpp
         [=[#include "VideoBackends/Metal/MTLStateTracker.h"]=]

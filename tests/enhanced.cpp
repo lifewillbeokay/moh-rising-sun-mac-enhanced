@@ -801,7 +801,7 @@ void testBudget() {
                 else if (mode == Timing::Enhanced)
                     assert(b.cpu == 1.5 && b.graphics == 1);
                 else
-                    assert(b.cpu == 2.25 && b.graphics == 2);
+                    assert(b.cpu == 3.5 && b.graphics == 3);
             }
         }
     }

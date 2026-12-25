@@ -1,5 +1,6 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 #include "ReplayMetal.hpp"
+#include "ParticlesMetal.hpp"
 #include <cassert>
 #include <iostream>
 
@@ -119,6 +120,28 @@ void independent(id<MTLDevice> device, id<MTLCommandQueue> queue) {
         input[i] = (i * 0x1f398fu) ^ 0xc016ef55;
     const auto span = MTLRegionMake2D(0,0,size,size);
     [src replaceRegion:span mipmapLevel:0 withBytes:input.data() bytesPerRow:size*4];
+    // A warmup preserves the real attachment and seeds a private copy.
+    Surface depth;
+    auto warm = [queue commandBuffer];
+    assert(!seedHistory(warm, s, depth));
+    auto z = target(device, MTLPixelFormatDepth32Float, size, size);
+    assert(s.match(src) && depth.match(z) && seedHistory(warm, s, depth));
+    auto blit = [warm blitCommandEncoder];
+    [blit copyFromTexture:s.image toTexture:dst];
+    [blit endEncoding];
+    check(warm);
+    [dst getBytes:output.data() bytesPerRow:size*4 fromRegion:span mipmapLevel:0];
+    assert(input == output);
+    output.fill(0);
+    if ([device supportsTextureSampleCount:2]) {
+        Surface msaa, msaaDepth;
+        auto multi = [queue commandBuffer];
+        assert(msaa.match(target(device, format, size, size, 2, MTLTextureType2DMultisample)));
+        assert(msaaDepth.match(target(device, MTLPixelFormatDepth32Float, size, size, 2,
+                                      MTLTextureType2DMultisample)));
+        assert(seedHistory(multi, msaa, msaaDepth));
+        check(multi);
+    }
     Display local;
     local.prepare(device, format);
     assert(local.worker && local.pipeline);
@@ -133,7 +156,13 @@ void independent(id<MTLDevice> device, id<MTLCommandQueue> queue) {
     assert(local.waiting == 2 && local.cooldown);
     check(first);
     check(second);
-    assert(!local.waiting);
+    assert(!local.waiting && local.cooldown == 6);
+    for (unsigned remaining = 5; remaining; --remaining) {
+        auto recovery = [queue commandBuffer];
+        local.submitted(recovery);
+        check(recovery);
+        assert(local.cooldown == remaining);
+    }
     auto *renderer = &local;
     dispatch_async(local.worker, ^{
         @autoreleasepool {
@@ -212,6 +241,116 @@ void midpoint(id<MTLDevice> device, id<MTLCommandQueue> queue) {
     }
 }
 
+void particlePixels(id<MTLDevice> device, id<MTLCommandQueue> queue) {
+    using namespace enhanced::particles;
+    assert(!match("") && !match(std::string(8381, 'x')));
+    Library library;
+    auto fragment = library.compile(device);
+    assert(fragment && fragment == library.compile(device));
+
+    // Each row encodes one vertex tint and each column one texture value.
+    auto vertexLibrary = MRCTransfer([device newLibraryWithSource:[NSString stringWithUTF8String:R"metal(
+        #include <metal_stdlib>
+        using namespace metal;
+        struct V {
+            float4 position [[position]];
+            float4 tint [[user(locn0)]];
+            float3 uv [[user(locn2)]];
+        };
+        vertex V grid(uint i [[vertex_id]]) {
+            float2 q = float2((i << 1) & 2, i & 2);
+            return {float4(q * float2(2, -2) + float2(-1, 1), 0, 1),
+                    float4((q.y * 256 - .5f) / 255.f), float3(q.x, .5f, 1)};
+        }
+    )metal"] options:nil error:nullptr]);
+    auto desc = MRCTransfer([MTLRenderPipelineDescriptor new]);
+    auto vertex = MRCTransfer([vertexLibrary newFunctionWithName:@"grid"]);
+    desc.Get().vertexFunction = vertex;
+    auto attachment = desc.Get().colorAttachments[0];
+    attachment.pixelFormat = format;
+    auto texture = [MTLTextureDescriptor texture2DDescriptorWithPixelFormat:format
+                                     width:256 height:1 mipmapped:NO];
+    texture.storageMode = MTLStorageModeShared;
+    texture.usage = MTLTextureUsageShaderRead;
+    texture.textureType = MTLTextureType2DArray;
+    auto input = MRCTransfer([device newTextureWithDescriptor:texture]);
+    std::array<uint32_t, 256> ramp{};
+    for (unsigned i = 0; i < 256; ++i)
+        ramp[i] = 0x01010101u * i;
+    [input replaceRegion:MTLRegionMake2D(0,0,256,1) mipmapLevel:0 slice:0 withBytes:ramp.data()
+             bytesPerRow:1024 bytesPerImage:1024];
+    texture.height = 256;
+    texture.textureType = MTLTextureType2D;
+    texture.usage = MTLTextureUsageRenderTarget;
+    auto dst = MRCTransfer([device newTextureWithDescriptor:texture]);
+    auto sampling = MRCTransfer([MTLSamplerDescriptor new]);
+    auto sampler = MRCTransfer([device newSamplerStateWithDescriptor:sampling]);
+    PixelShaderConstants constants{};
+    constants.texdims[0] = {256, 1, 256, 1};
+    auto buffer = MRCTransfer([device newBufferWithBytes:&constants length:sizeof(constants)
+                                                options:MTLResourceStorageModeShared]);
+
+    for (bool blend : {false, true}) {
+        attachment.blendingEnabled = blend;
+        attachment.sourceRGBBlendFactor = MTLBlendFactorZero;
+        attachment.destinationRGBBlendFactor = MTLBlendFactorSource1Alpha;
+        MTLRenderPipelineReflection *reflection = nil;
+        NSError *error = nil;
+        int tries = 0;
+        auto state = MRCTransfer(pipeline(desc, fragment, reflection, error, [&] {
+            ++tries;
+            return [device newRenderPipelineStateWithDescriptor:desc error:&error];
+        }));
+        assert(state && !error && tries == 1 && !desc.Get().fragmentFunction);
+        auto pass = [MTLRenderPassDescriptor renderPassDescriptor];
+        pass.colorAttachments[0].texture = dst;
+        pass.colorAttachments[0].loadAction = MTLLoadActionClear;
+        pass.colorAttachments[0].clearColor = MTLClearColorMake(1,1,1,1);
+        pass.colorAttachments[0].storeAction = MTLStoreActionStore;
+        auto cmd = [queue commandBuffer];
+        auto enc = [cmd renderCommandEncoderWithDescriptor:pass];
+        [enc setRenderPipelineState:state];
+        [enc setFragmentTexture:input atIndex:0];
+        [enc setFragmentSamplerState:sampler atIndex:0];
+        [enc setFragmentBuffer:buffer offset:0 atIndex:0];
+        [enc drawPrimitives:MTLPrimitiveTypeTriangle vertexStart:0 vertexCount:3];
+        [enc endEncoding];
+        check(cmd);
+        std::array<uint32_t, 256*256> pixels{};
+        [dst getBytes:pixels.data() bytesPerRow:1024 fromRegion:MTLRegionMake2D(0,0,256,256)
+           mipmapLevel:0];
+        for (unsigned y = 0; y < 256; ++y) {
+            for (unsigned x = 0; x < 256; ++x) {
+                unsigned rgb = std::min(255u, (2*y*(x + (x >> 7)) + 128) >> 8);
+                unsigned alpha = rgb == 1 ? 0 : rgb;
+                unsigned actual = pixels[y * 256 + x];
+                assert((actual & 0xffffff) == (blend ? alpha : rgb) * 0x010101u);
+                assert((actual >> 24) == ((alpha >> 2) * 255 + 31) / 63);
+            }
+        }
+    }
+    // Simulate a rejected optional function. The retry must receive a clean
+    // descriptor, reflection and error pointer.
+    desc.Get().fragmentFunction = fragment;
+    Library alternate;
+    auto optional = alternate.compile(device);
+    for (bool enabled : {false, true}) {
+        MTLRenderPipelineReflection *reflection = nil;
+        NSError *error = nil;
+        unsigned calls = 0;
+        auto state = MRCTransfer(pipeline(desc, enabled ? optional : nil, reflection, error, [&] {
+            ++calls;
+            if (enabled && calls == 1) {
+                error = [NSError errorWithDomain:@"test" code:1 userInfo:nil];
+                return (id<MTLRenderPipelineState>)nil;
+            }
+            assert(!error && !reflection && desc.Get().fragmentFunction == fragment);
+            return [device newRenderPipelineStateWithDescriptor:desc error:&error];
+        }));
+        assert(state && !error && calls == (enabled ? 2u : 1u));
+    }
+}
+
 int main() {
     @autoreleasepool {
         geometry();
@@ -222,5 +361,6 @@ int main() {
         auto queue = MRCTransfer([device newCommandQueue]);
         independent(device, queue);
         midpoint(device, queue);
+        particlePixels(device, queue);
     }
 }

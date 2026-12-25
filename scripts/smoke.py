@@ -11,6 +11,8 @@ import tempfile
 
 ROOT = Path(__file__).resolve().parents[1]
 DEFAULT_SCALE = 3
+PERFORMANCE_CPU = 350
+PERFORMANCE_GX = 3
 
 
 def check(log, captures):
@@ -241,6 +243,9 @@ def measure_deck(log, scale, static_only=False, original_budget=False, wide_samp
     rows = rows[start - rows[0]["logical"] : end - rows[0]["logical"] + 1]
     if len(rows) != end - start + 1:
         raise ValueError("Incomplete deck replay")
+    expected_cpu = PERFORMANCE_CPU / 100 if performance else 1.5
+    if static_only or original_budget:
+        expected_cpu = 1.0
     for i, row in enumerate(rows, start):
         if wide_samples and row["display"] != {"wide": "1", "ratio": "2", "samples": str(wide_samples)}:
             raise ValueError("Incorrect aspect or sample count during replay")
@@ -248,8 +253,8 @@ def measure_deck(log, scale, static_only=False, original_budget=False, wide_samp
             row.get("logical") != i or row.get("active") != 1 or row.get("mission") != 1
             or row.get("shell") != 0 or row.get("hz") != 486000000
             or row["width"] != 640 * scale
-            or row["budget"] != (1.0 if static_only or original_budget else 2.25 if performance else 1.5)
-            or (row["gx"] != 2.0 if performance else row["gx"] not in (None, 1.0))
+            or row["budget"] != expected_cpu
+            or (row["gx"] != PERFORMANCE_GX if performance else row["gx"] not in (None, 1.0))
             or not {"us", "frames", "ticks", "underruns", "gaps50", "gaps100"} <= row.keys()
         ):
             raise ValueError("Discontinuous replay, wrong resolution or wrong CPU or graphics budget")

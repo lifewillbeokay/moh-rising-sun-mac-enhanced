@@ -237,7 +237,10 @@ struct Scene {
             return;
         if (kind == Screen && !consumed)
             return;
-        // Prewarm one full scene before allowing an intermediate to escape.
+        // A warmup cannot produce a visible pair. Keep collecting poses,
+        // but defer GPU work until we can seed both attachments in one blit.
+        if (!valid && !(kind == Copy && consumed))
+            return;
         const unsigned tick = play::session->logical;
         if (kind == Copy && consumed) {
             ready = valid && history.continuous(tick);
@@ -245,7 +248,10 @@ struct Scene {
                 std::fprintf(stderr, "[motion] update=%u accepted=%u poses=%u changed=%u pair=%d\n",
                              tick, history.accepted, history.attempted, history.changed, ready);
             history.advance(tick);
-            valid = true;
+            valid = valid || seedHistory(cmd, color, depth);
+            // A rejected pair has no screen pass to consume a display copy.
+            if (!ready)
+                return;
         }
         if (kind == Screen) {
             display.pair = ready;
