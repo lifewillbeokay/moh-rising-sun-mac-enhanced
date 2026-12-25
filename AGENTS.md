@@ -1,7 +1,10 @@
-# Working on Rising Sun Classic
+# Working on Rising Sun Enhanced
 
-Use this repository for the Mac port. Maintain the matching decompilation
-in its own checkout. A local reconstructed DOL is an optional read-only input.
+Enhanced is the default Mac app. See the [build guide](docs/BUILD_YOUR_OWN.md)
+for setup and the [player guide](docs/Playing.md) for controls.
+
+Maintain the matching decompilation in its own checkout. A local reconstructed
+DOL is an optional read-only input.
 
 - Preserve the original gameplay in Classic. Keep experimental gameplay changes
   out of the baseline.
