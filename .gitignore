@@ -26,6 +26,7 @@
 !/tests/enhanced.cpp
 !/tests/navigation.cpp
 !/tests/behavior.cpp
+!/tests/progression.cpp
 !/tests/scoring.cpp
 !/tests/media.mm
 !/tests/batch.cpp

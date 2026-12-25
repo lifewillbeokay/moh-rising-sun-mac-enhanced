@@ -1,0 +1,419 @@
+// SPDX-License-Identifier: GPL-3.0-or-later
+#include "../runtime/Progression.hpp"
+#include "../runtime/Dispatch.hpp"
+#include <cassert>
+#include <string_view>
+#include <vector>
+#ifdef CHECK_GAME_MODULE
+#include "StaticRecompABI.h"
+#include <dlfcn.h>
+#endif
+
+using namespace enhanced;
+using namespace enhanced::progression;
+namespace {
+constexpr Address Stack = 0x81700000, Player = 0x81100000, Profile = 0x80400000;
+constexpr Address Goal = 0x80600000, Left = 0x80602000, Right = 0x80604000;
+constexpr Address Buddy = 0x80606000, Sensor = 0x80608000, Door = 0x8060a000;
+constexpr Address Node = 0x80a00000, Reg = 0x80b00000;
+#ifdef CHECK_GAME_MODULE
+using Guest = CPUState;
+#else
+struct Guest {
+    Address pc{}, lr{}, gpr[32]{};
+    double fpr[32]{};
+    unsigned char *ram{};
+    unsigned ram_size{}, exception{};
+};
+#endif
+
+struct Fixture {
+    std::vector<unsigned char> ram = std::vector<unsigned char>(0x1800000);
+    Memory m{ram.data()};
+    Session session;
+    Guest cpu{};
+    Fixture() {
+        play::session = &session;
+        session.logical = 3;
+        counters = {};
+        cpu.ram = ram.data();
+        cpu.ram_size = ram.size();
+        cpu.gpr[1] = Stack;
+        m.putWord(0x802c1b3c, 1);
+        m.putWord(0x803e6d98, Player);
+        m.putWord(0x802f80c8, Profile);
+        m.putWord(Profile + 0x31664, 0x01020000);
+        m.putWord(TriggerCount, 1361);
+    }
+    ~Fixture() { play::session = nullptr; }
+
+    void string(Address p, const char *s) { std::strcpy(reinterpret_cast<char *>(ram.data() + p - 0x80000000), s); }
+    Address prop(TriggerRef ref) {
+        const auto p = 0x80c00000 + 16 * (ref.address - Triggers);
+        m.putWord(ref.address, 0x40000000);
+        m.putWord(ref.address + 8, p);
+        m.putWord(p, p + 109);
+        string(p + 109, ref.name);
+        return p;
+    }
+    void set(Address obj, unsigned s) { m.putWord(obj + 0x11c, s << 16); }
+    void actor(Address obj, TriggerRef ref, const char *type, unsigned s, bool spawn = false) {
+        prop(ref);
+        m.putWord(ref.address + 4, obj);
+        m.putWord(obj, obj + 0x80);
+        string(obj + 0x88, type);
+        m.putWord(obj + 4, obj + 0x100);
+        m.putWord(obj + 8, ref.address);
+        m.putWord(obj + 36, obj / 48);
+        m.putWord(obj + 0x108, obj + 0x200);
+        set(obj, s);
+        if (spawn) {
+            actor(obj + 0x800, ref, obj == Buddy ? "StartHierObjOnInitialize" : "StartByIdObject", 4);
+            m.putWord(obj + 0xa24, obj);
+        }
+    }
+    void listen(Address obj, unsigned id, unsigned s) {
+        m.putWord(obj + 0x118, obj + 0x300);
+        m.putWord(obj + 0x300, obj + 0x340);
+        m.putWord(obj + 0x30c, 0x10000 | s);
+        m.putWord(obj + 0x344, s);
+        m.putWord(obj + 0x348, obj + 0x380);
+        m.putWord(obj + 0x388, id << 16);
+    }
+    void square() {
+        actor(Goal, Square, "Objective_OnGroupDeath", 1);
+        m.putWord(Goal + 0x200, Goal);
+        m.putWord(Goal + 0x204, 7);
+        for (auto e : Enemies)
+            prop(e);
+    }
+    bool message(Address obj, unsigned id, TriggerRef source) {
+        cpu.pc = cpu.lr = Deliver;
+        cpu.gpr[29] = Reg;
+        cpu.gpr[30] = obj;
+        cpu.gpr[25] = source.address;
+        cpu.gpr[3] = obj + 0x100;
+        m.putWord(Reg + 8, Reg + 64);
+        m.putWord(Reg + 72, id << 16);
+        return intercept(cpu);
+    }
+    void frame() {
+        cpu.pc = Process;
+        cpu.lr = 0x800f8a68;
+        cpu.gpr[3] = 1024;
+        assert(!intercept(cpu));
+    }
+    void tank(unsigned s) {
+        actor(Buddy, Tank, "TankVehicle", s, true);
+        m.putWord(Buddy + 32, Buddy + 0x400);
+        m.putWord(Buddy + 0x400, 0x802e82b0);
+        m.putWord(Buddy + 0x4f8, Node);
+        m.putWord(Node, 0x802e58b0);
+        m.putWord(Node + 0x140, Buddy);
+        m.putWord(Node + 0x12c, 2);
+        m.putWord(Buddy + 0x114, Buddy + 0x500);
+        m.putWord(Buddy + 0x194, Buddy + 0x570);
+        m.putWord(Buddy + 0x204, Buddy + 0x414);
+        m.putWord(Buddy + 0x418, Buddy);
+        m.putWord(Buddy + 0x428, 1);
+        listen(Buddy, 374, 7);
+    }
+    void contact(float side) {
+        cpu.pc = cpu.lr = PathContact;
+        cpu.gpr[27] = Reg;
+        cpu.gpr[28] = Node;
+        cpu.gpr[29] = Player;
+        cpu.fpr[1] = 0.03;
+        m.putWord(Reg + 28, Reg + 64);
+        m.put(Stack + 0x18, 0);
+        m.put(Stack + 0x1c, side);
+        m.put(Stack + 0x28, 0);
+        m.put(Stack + 0x2c, -1);
+        m.put(Stack + 0x38, 0.0299f);
+        m.put(Stack + 0x3c, 0.0025f);
+    }
+    void kitchenDoor(unsigned index, unsigned s) {
+        m.putWord(Profile + 0x31664, 0x01050000);
+        m.putWord(TriggerCount, 1688);
+        actor(Door, Kitchen[index], "Door", s, true);
+        const auto p = prop(Kitchen[index]);
+        m.put(p + 12, index ? 1 : 0);
+        m.put(p + 16, index ? 0 : 1);
+        m.put(p + 24, index ? 0 : -1);
+        m.put(p + 28, index ? 1 : 0);
+        m.put(p + 44, 1);
+        m.put(p + 48, 42);
+        m.put(Door + 0x200, -5);
+        m.put(Door + 0x204, -90);
+        m.putWord(Door + 0x208, s);
+        m.putWord(Node + 0x140, Door);
+        m.putWord(Node + 0x218, 0xa8000000);
+        m.put(Node + 0x1ec, 6);
+        m.putWord(Mode, 2);
+        cpu.pc = MatrixDelta;
+        cpu.lr = AfterDelta;
+        cpu.gpr[3] = 0x802f80c8;
+        cpu.gpr[4] = Stack + 8;
+        cpu.gpr[5] = cpu.gpr[29] = Node + 0x50;
+        cpu.gpr[31] = Node;
+    }
+};
+
+void gates() {
+    Fixture f;
+    auto m = f.m;
+    f.square();
+    f.actor(Left, Gates[0], "Door", 2, true);
+    f.listen(Left, 32, 2);
+    auto use = [&] {
+        f.cpu.pc = Trigger;
+        f.cpu.gpr[3] = Left;
+        f.cpu.gpr[4] = 264;
+        assert(!intercept(f.cpu));
+        return f.session.gateHint.exchange(false);
+    };
+    assert(use());
+    for (unsigned i = 0; i < 7; ++i) {
+        f.frame();
+        assert(!m.word(Tail));
+        assert(!f.message(Goal, 28, Enemies[i]));
+        assert(f.message(Goal, 392, Enemies[i]) && f.cpu.pc == HandlerReturn);
+        m.putWord(Goal + 0x204, 6 - i);
+    }
+    f.frame();
+    assert(!m.word(Tail)); // still not in completed state
+    f.set(Goal, 3);
+    assert(!use());
+    f.set(Left, 5);
+    f.frame();
+    assert(!m.word(Tail));
+    f.actor(Right, Gates[1], "Door", 2, true);
+    f.listen(Right, 32, 2);
+    m.putWord(Head, 1023);
+    f.frame();
+    assert(counters.gates == 0); // a queued message still has priority
+    m.putWord(Tail, 1023);
+    f.frame();
+    const auto row = Queue + 36 * 1023;
+    assert(!m.word(Tail) && m.word(row) == Goal && m.word(row + 8) == Right);
+    assert(m.word(row + 24) == m.word(Right + 36) && m.word(row + 28) == Right + 0x380);
+    assert(m.word(row + 32) == 2 << 16 && counters.gates == 1 && counters.duplicates == 7);
+    f.set(Right, 5);
+    assert(!f.message(Right, 278, Square));
+    f.set(Left, 2);
+    f.set(Right, 2);
+    m.putWord(Head, 0);
+    f.frame();
+    assert(!m.word(Tail)); // don't reopen an intentional relock
+    f.set(Goal, 1);
+    m.putWord(Goal + 0x204, 7);
+    m.putWord(Goal + 36, 42);
+    assert(!f.message(Goal, 28, Enemies[0])); // new object identity
+    assert(!f.message(Goal, 52, Enemies[0]));
+    gatesEnabled = false;
+    assert(!f.message(Goal, 28, Enemies[0]));
+}
+
+void escort() {
+    Fixture f;
+    auto m = f.m;
+    f.tank(9);
+    f.actor(Sensor, Crossings[3], "VehiclePathCheckpoint", 1);
+    m.putWord(f.prop(Crossings[3]) + 92, 5);
+    m.putWord(Buddy + 0x218, 5);
+    f.frame();
+    assert(!m.word(Tail));
+    f.set(Sensor, 2);
+    m.putWord(Buddy + 0x218, 9);
+    f.frame();
+    assert(!m.word(Tail));
+    m.putWord(Buddy + 0x218, 5);
+    m.putWord(Buddy + 0x428, 0);
+    f.frame();
+    assert(!m.word(Tail));
+    m.putWord(Buddy + 0x428, 1);
+    f.set(Buddy, 8);
+    f.frame();
+    assert(!m.word(Tail));
+    f.set(Buddy, 9);
+    f.frame();
+    f.frame();
+    assert(m.word(Tail) == 1 && counters.resumes == 1);
+    assert(m.word(Queue) == Sensor && m.word(Queue + 8) == Buddy);
+    assert(m.word(Queue + 20) == 5 && m.word(Queue + 32) == 7 << 16);
+    assert(m.word(m.word(Queue + 28) + 8) == 374 << 16);
+}
+
+void contact() {
+    Fixture f;
+    f.tank(8);
+    auto m = f.m;
+    f.contact(1.75f);
+    assert(!intercept(f.cpu) && m.number(Stack + 0x2c) == 0);
+    f.contact(0.4f);
+    assert(!intercept(f.cpu) && m.number(Stack + 0x2c) == -1);
+    f.contact(1.75f);
+    m.putWord(Reg + 64 + 44, Reg);
+    assert(!intercept(f.cpu) && m.number(Stack + 0x2c) == -1);
+    f.contact(0);
+    m.put(Stack + 0x18, 1.75f);
+    m.put(Stack + 0x28, -1);
+    m.put(Stack + 0x2c, 0);
+    assert(!intercept(f.cpu) && m.number(Stack + 0x28) == -1 && counters.grazes == 1);
+    m.putWord(Stack + 20, 0x800f443c);
+    for (bool moving : {false, true}) {
+        f.cpu.pc = f.cpu.lr = ScriptEnd;
+        f.cpu.gpr[1] = Stack;
+        m.putWord(Buddy + 0x19c, (moving ? 2 : 1) << 16);
+        m.put(Node + 0x230, moving ? 0.03f : 0);
+        assert(intercept(f.cpu) && f.cpu.pc == Trigger && f.cpu.gpr[3] == Buddy);
+        assert(f.cpu.gpr[4] == (moving ? 462u : 463u));
+        assert(f.cpu.lr == 0x800f443c && f.cpu.gpr[1] == Stack + 16);
+    }
+    assert(counters.tracks == 2);
+}
+
+void doors() {
+    Fixture f;
+    auto m = f.m;
+    f.kitchenDoor(1, 5);
+    m.put(Node + 0x54, -1); // already open on the fresh level
+    assert(!intercept(f.cpu));
+    assert(m.number(Node + 0x50) == 1 && m.number(Node + 0x54) == 0 && m.number(Node + 0x80) == 42);
+    f.cpu.pc = AfterDelta; // unchanged elements must come from the authored closed pose
+    assert(intercept(f.cpu) && f.cpu.pc == Trigger);
+    assert(f.cpu.gpr[3] == Door && f.cpu.gpr[4] == 41 && f.cpu.gpr[5] == 3);
+    assert(f.cpu.gpr[6] == Door + 0x800 && f.cpu.gpr[7] == 1);
+    assert(m.word(Node + 0x218) == 0x88000000 && !m.word(Node + 0x1ec));
+    f.cpu.pc = AfterDelta;
+    assert(!intercept(f.cpu)); // no recursive initialization
+    for (float angle : {0.2f, 1.3f}) {
+        f.kitchenDoor(0, 4);
+        assert(!intercept(f.cpu));
+        m.put(Node + 0x50, std::sin(angle));
+        m.put(Node + 0x54, std::cos(angle));
+        f.cpu.pc = AfterDelta;
+        assert(intercept(f.cpu));
+        assert(f.cpu.gpr[5] == (angle > 1 ? 5u : 3u));
+        const auto det = m.number(Node + 0x50) * m.number(Node + 0x64) -
+                         m.number(Node + 0x54) * m.number(Node + 0x60);
+        assert(det == 1 && m.number(Node + 0x50) == (angle > 1 ? 1 : 0));
+    }
+    for (unsigned s : {2u, 7u}) {
+        f.kitchenDoor(1, s);
+        m.put(Node + 0x54, -1);
+        assert(!intercept(f.cpu) && m.number(Node + 0x54) == -1);
+    }
+    f.kitchenDoor(1, 5);
+    m.putWord(Mode, 1);
+    assert(!intercept(f.cpu) && m.number(Node + 0x54) == -1);
+    m.putWord(Mode, 2);
+    doorsEnabled = false;
+    assert(!intercept(f.cpu) && m.number(Node + 0x54) == -1);
+    assert(counters.doors == 3);
+}
+
+void guards() {
+    for (auto pc : {Deliver, Trigger, Process, ScriptEnd, PathContact, MatrixDelta, AfterDelta}) {
+        assert(boundary(pc) && !dispatch::routed(pc));
+        assert(dispatch::NeedsYieldCheck.at((pc - dispatch::FirstChunk) >> 12));
+    }
+    Fixture f;
+    f.square();
+    auto m = f.m;
+    auto test = [&] {
+        assert(!f.message(Goal, 28, Enemies[0]));
+        assert(!m.word(Goal + 0x80 + 60));
+    };
+    f.session.logical = 0;
+    test();
+    f.session.logical = 3;
+    m.putWord(0x802c1b3c, 2);
+    test();
+    m.putWord(0x802c1b3c, 1);
+    m.putWord(0x802c1b30, 1);
+    test();
+    m.putWord(0x802c1b30, 0);
+    f.cpu.exception = 1;
+    test();
+    f.cpu.exception = 0;
+    m.putWord(Profile + 0x31664, 0x01030000);
+    test();
+    m.putWord(Profile + 0x31664, 0x01020000);
+    m.putWord(Enemies[0].address + 8, 0xfffffff0);
+    test();
+    f.prop(Enemies[0]);
+    m.putWord(Goal + 0x80 + 68, 1);
+    test(); // occupied class tail
+    m.putWord(Goal + 0x80 + 68, 0);
+    play::session = nullptr;
+    test();
+}
+
+#ifdef CHECK_GAME_MODULE
+void translated(const char *path) {
+    auto lib = dlopen(path, RTLD_NOW | RTLD_LOCAL);
+    assert(lib);
+    auto get = reinterpret_cast<StaticRecompGetModuleFn>(dlsym(lib, "staticrecomp_get_module"));
+    assert(get);
+    const auto module = get();
+    assert(module && module->abi_version == STATICRECOMP_ABI_VERSION);
+    assert(module->cpu_abi_version == GXRUNTIME_CPU_ABI_VERSION && module->cpu_state_size == sizeof(Guest));
+    assert(!std::strcmp(module->game_id, "GR8E69"));
+    Fixture f;
+    auto &cpu = f.cpu;
+    auto m = f.m;
+    constexpr Address Stop = 0x800f443c;
+    cpu.msr = 0x2000;
+    cpu.downcount = 100000;
+    cpu.gpr[13] = 0x80459220;
+    cpu.gpr[2] = 0x80469220;
+    f.square();
+    assert(!f.message(Goal, 28, Enemies[0]));
+    assert(f.message(Goal, 28, Enemies[0]));
+    m.putWord(Stack + 0x2c, Stop);
+    assert(module->dispatch(&cpu, cpu.pc));
+    assert(cpu.pc == Stop && cpu.gpr[1] == Stack + 0x28 && !cpu.exception);
+
+    // Run the original path dot-product, collision exit and register restores.
+    f.tank(8);
+    f.contact(1.75f);
+    cpu.gpr[1] = Stack;
+    cpu.fpr[30] = 0;
+    cpu.fpr[31] = 1;
+    m.putWord(Stack + 0xe4, Stop);
+    m.putWord(Node + 0x988, 0x30000000);
+    assert(!intercept(cpu) && counters.grazes == 1);
+    for (int i = 0; i < 8 && cpu.pc != Stop; ++i)
+        assert(module->dispatch(&cpu, cpu.pc) && !cpu.exception);
+    assert(cpu.pc == Stop && m.word(Node + 0x988) == 0x20000000);
+
+    // The post-load return must still enter the stock quaternion/bounds path.
+    cpu.gpr[1] = Stack;
+    f.kitchenDoor(0, 3);
+    assert(!intercept(cpu));
+    cpu.pc = AfterDelta;
+    cpu.gpr[30] = 0x80300000;
+    assert(!intercept(cpu));
+    for (int i = 0; i < 6 && cpu.pc != 0x800aaac0; ++i)
+        assert(module->dispatch(&cpu, cpu.pc) && !cpu.exception);
+    assert(cpu.pc == 0x800aaac0 && cpu.gpr[3] == 1);
+    dlclose(lib);
+}
+#endif
+} // namespace
+
+int main(int argc, char **argv) {
+    assert(argc == 2);
+    const std::string_view arg(argv[1]);
+    if (arg == "gates") gates();
+    else if (arg == "escort") escort();
+    else if (arg == "contact") contact();
+    else if (arg == "doors") doors();
+    else if (arg == "guards") guards();
+#ifdef CHECK_GAME_MODULE
+    else translated(argv[1]);
+#else
+    else return 1;
+#endif
+}

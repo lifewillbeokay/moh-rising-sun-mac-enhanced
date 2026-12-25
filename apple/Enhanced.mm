@@ -248,7 +248,7 @@ Pad readPad(GCExtendedGamepad *p) {
     NSTimer *timer;
     id monitor;
     bool captured, overlayChecked, enteredMission;
-    double started, refreshed, promptUntil;
+    double started, refreshed, promptUntil, gateHintUntil;
     NSTextField *stats, *hintBar;
     bool padActive, wasPlaying, hadFocus;
     int testStep;
@@ -1312,10 +1312,15 @@ Pad readPad(GCExtendedGamepad *p) {
         stats.frame = NSMakeRect(14, window.contentView.isFlipped ? 14 : size.height - 56,
                                  std::min(400., size.width - 28), 42);
     }
-    hintBar.hidden = overlay || !session->prompts || padActive || now > promptUntil ||
+    if (session->gateHint.exchange(false))
+        gateHintUntil = now + 3;
+    if (!session->single || !session->onFoot || !session->prompts)
+        gateHintUntil = 0;
+    const bool gateHint = now < gateHintUntil;
+    hintBar.hidden = overlay || !session->prompts || (!gateHint && (padActive || now > promptUntil)) ||
                      (session->single && !session->onFoot);
     if (!hintBar.hidden) {
-        hintBar.stringValue = [self prompt];
+        hintBar.stringValue = gateHint ? @"  Clear the town square from the rooftop.  " : [self prompt];
         const auto width = std::min(size.width - 32, hintBar.intrinsicContentSize.width + 12);
         hintBar.frame = NSMakeRect(std::round((size.width - width) / 2),
                                    window.contentView.isFlipped ? size.height - 40 : 18, width, 22);

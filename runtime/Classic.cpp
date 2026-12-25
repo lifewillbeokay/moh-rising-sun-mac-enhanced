@@ -6,6 +6,7 @@
 #include "Worker.hpp"
 #include "Navigation.hpp"
 #include "Behavior.hpp"
+#include "Progression.hpp"
 #include "Scoring.hpp"
 #include "Performance.hpp"
 #include "Saves.hpp"
@@ -523,6 +524,10 @@ int run(const std::vector<fs::path> &discs, const Options &options) {
         enhanced::behavior::gunnerEnabled = !std::getenv("RISING_SUN_ORIGINAL_GUNNER");
         enhanced::behavior::zonesEnabled = !std::getenv("RISING_SUN_ORIGINAL_ZONES");
         enhanced::behavior::tankAimEnabled = !std::getenv("RISING_SUN_ORIGINAL_TANK_AIM");
+        enhanced::progression::counters = {};
+        enhanced::progression::gatesEnabled = !std::getenv("RISING_SUN_ORIGINAL_GATES");
+        enhanced::progression::escortEnabled = !std::getenv("RISING_SUN_ORIGINAL_ESCORT");
+        enhanced::progression::doorsEnabled = !std::getenv("RISING_SUN_ORIGINAL_KITCHEN");
         enhanced::navigation::counters = {};
         enhanced::navigation::retreatEnabled = !std::getenv("RISING_SUN_ORIGINAL_RETREAT");
         enhanced::navigation::recoveryEnabled = !std::getenv("RISING_SUN_ORIGINAL_RECOVERY");
@@ -744,6 +749,10 @@ int run(const std::vector<fs::path> &discs, const Options &options) {
             std::fprintf(stderr, "[behavior] snapshots=%u fallbacks=%u staleSources=%u distances=%u overlaps=%u tankAims=%u\n",
                          behavior.snapshots, behavior.fallbacks, behavior.staleSources,
                          behavior.distances, behavior.overlaps, behavior.tankAims);
+            const auto &mission = enhanced::progression::counters;
+            std::fprintf(stderr, "[progression] duplicates=%u gates=%u resumes=%u grazes=%u tracks=%u doors=%u\n",
+                         mission.duplicates, mission.gates, mission.resumes, mission.grazes,
+                         mission.tracks, mission.doors);
             const auto &ai = enhanced::navigation::counters;
             std::fprintf(stderr, "[navigation] walks=%u retreats=%u retries=%u crossings=%u\n",
                          ai.walks, ai.retreats, ai.retries, ai.crossings);

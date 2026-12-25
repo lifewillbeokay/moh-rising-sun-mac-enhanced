@@ -1,0 +1,430 @@
+// SPDX-License-Identifier: GPL-3.0-or-later
+#pragma once
+
+#include "Play.hpp"
+
+namespace enhanced::progression {
+using play::Memory;
+using Address = std::uint32_t;
+
+// US GR8E69 revision 0. These are dispatch boundaries in the translated game.
+constexpr Address Deliver = 0x800f7ee4, HandlerReturn = 0x800f7f54, Trigger = 0x800f6d90,
+                  Process = 0x800f7b50, ScriptEnd = 0x800f8a7c, PathContact = 0x800d20c8,
+                  MatrixDelta = 0x80170dc8, AfterDelta = 0x800aaab8;
+constexpr bool boundary(Address pc) {
+    return pc == Deliver || pc == Trigger || pc == Process || pc == ScriptEnd ||
+           pc == PathContact || pc == MatrixDelta || pc == AfterDelta;
+}
+inline bool gatesEnabled = true, escortEnabled = true, doorsEnabled = true;
+struct Counters {
+    unsigned duplicates = 0, gates = 0, resumes = 0, grazes = 0, tracks = 0, doors = 0;
+};
+inline Counters counters;
+
+constexpr Address TriggerCount = 0x80326d64, Triggers = 0x80326d68, Mode = 0x802f8184;
+constexpr Address Head = 0x802c3508, Tail = 0x802c350c, Queue = 0x8031d164;
+struct TriggerRef {
+    Address address;
+    const char *name;
+};
+constexpr TriggerRef Square{0x803286a0, "AO_Objective_On_Group_Death_Town_Square"};
+constexpr TriggerRef Gates[] = {{0x80327bd8, "AO_Gate_Hotel_Left"}, {0x80327bcc, "AO_Gate_Hotel_Right"}};
+constexpr TriggerRef Enemies[] = {
+    {0x80326e64, "AO_Enemy_LMG_Town_Square_21_03"},
+    {0x80327020, "AO_Enemy_Rifleman_Town_Square_21_01"},
+    {0x8032702c, "AO_Enemy_Rifleman_Town_Square_21_02"},
+    {0x80327038, "AO_Enemy_Rifleman_Town_Square_21_04"},
+    {0x80327044, "AO_Enemy_Rifleman_Town_Square_21_05"},
+    {0x80327050, "AO_Enemy_Rifleman_Town_Square_21_06"},
+    {0x80328e5c, "AO_Mech_JPN_Tank_Church"},
+};
+constexpr TriggerRef Tank{0x8032708c, "AO_Mech_Buddy_Tank"};
+constexpr TriggerRef Kitchen[] = {{0x80328460, "SB_Door_Hotel_01"}, {0x80328478, "SB_Door_Hotel_02"}};
+
+inline bool named(Memory m, Address p, const char *name) {
+    const auto size = std::strlen(name) + 1;
+    return p >= 0x80000000 && p <= 0x81800000 - size &&
+           !std::memcmp(m.ram + (p - 0x80000000), name, size);
+}
+inline Address properties(Memory m, TriggerRef ref) {
+    const auto a = ref.address;
+    if ((a - Triggers) / 12 >= m.word(TriggerCount) || !(m.word(a) & 0x40000000))
+        return 0;
+    const auto p = m.word(a + 8);
+    return Memory::contains(p, 60) && named(m, m.word(p), ref.name) ? p : 0;
+}
+inline bool script(Memory m, Address obj, Address trigger, const char *name) {
+    if (!Memory::contains(obj, 48) || m.word(obj + 8) != trigger || m.word(obj + 36) == ~0u)
+        return false;
+    const auto c = m.word(obj);
+    return Memory::contains(c, 72) && named(m, c + 8, name) && Memory::contains(m.word(obj + 4), 32);
+}
+inline unsigned state(Memory m, Address obj) { return m.word(m.word(obj + 4) + 28) >> 16; }
+inline Address globals(Memory m, Address obj) { return m.word(m.word(obj + 4) + 8); }
+inline Address child(Memory m, TriggerRef ref, const char *type) {
+    const auto parent = m.word(ref.address + 4);
+    const auto *factory = ref.address == Tank.address ? "StartHierObjOnInitialize" : "StartByIdObject";
+    if (!properties(m, ref) || !script(m, parent, ref.address, factory) || state(m, parent) != 4)
+        return 0;
+    const auto vars = globals(m, parent);
+    if (!Memory::contains(vars, 40))
+        return 0;
+    const auto obj = m.word(vars + 36);
+    return script(m, obj, ref.address, type) ? obj : 0;
+}
+
+// Mirror one BSMessageQueueMessage for a currently registered listener. The
+// guest still checks receiver lifetime and executes the original handler.
+// Never rebroadcast group messages (which can spawn or retire other actors).
+inline bool enqueue(Memory m, Address sender, Address receiver, unsigned id, unsigned context) {
+    const auto thread = m.word(receiver + 4);
+    auto link = m.word(thread + 24);
+    for (int i = 0; i < 32 && Memory::contains(link, 16); ++i, link = m.word(link + 8)) {
+        const auto reg = m.word(link);
+        if (!Memory::contains(reg, 16))
+            return false;
+        const auto message = m.word(reg + 8);
+        if (!Memory::contains(message, 12) || (m.word(message + 8) >> 16) != id)
+            continue;
+        const auto tail = m.word(Tail), next = (tail + 1) % 1024;
+        if (tail >= 1024 || m.word(Head) >= 1024 || next == m.word(Head) ||
+            m.word(reg + 12) >> 24 || (m.word(reg + 4) & 0xffff) != (m.word(link + 12) & 0xffff))
+            return false;
+        const auto row = Queue + 36 * tail;
+        const Address words[] = {sender, sender, receiver, thread, m.word(sender + 8), context,
+                                 m.word(receiver + 36), message, m.word(reg + 4) << 16};
+        for (unsigned j = 0; j < 9; ++j)
+            m.putWord(row + 4 * j, words[j]);
+        m.putWord(Tail, next);
+        return true;
+    }
+    return false;
+}
+
+inline Address objective(Memory m) {
+    const auto obj = m.word(Square.address + 4);
+    if (!properties(m, Square) || !script(m, obj, Square.address, "Objective_OnGroupDeath"))
+        return 0;
+    const auto vars = globals(m, obj);
+    return Memory::contains(vars, 8) && m.word(vars) == obj ? obj : 0;
+}
+
+// The final 12 bytes of this class's fixed 64-byte name buffer are zero
+// padding, after the terminator. Keep a single tagged record for the named
+// objective only. It follows instant states without a host cache or a larger
+// memory-card record. Never claim occupied storage.
+constexpr unsigned Tag = 0x52530000, Completed = 1 << 7, Relocked = 1 << 8;
+inline Address record(Memory m, Address obj, bool reset = false) {
+    const auto p = m.word(obj) + 60;
+    const auto tag = m.word(p), serial = m.word(obj + 36);
+    if ((tag & 0xffff0000) != Tag && (tag || m.word(p + 4) || m.word(p + 8)))
+        return 0;
+    if (reset || tag == 0 || m.word(p + 4) != obj || m.word(p + 8) != serial) {
+        m.putWord(p, Tag);
+        m.putWord(p + 4, obj);
+        m.putWord(p + 8, serial);
+    }
+    return p;
+}
+
+// After BSGetThreadByIndex, before BSMessageExecuteHandler installs the
+// frame. The queue has already checked the receiver and the registration.
+template <class Guest> bool delivery(Guest &cpu, Memory m) {
+    const auto reg = cpu.gpr[29], target = cpu.gpr[30];
+    if (cpu.lr != Deliver || !Memory::contains(reg, 16) || !Memory::contains(target, 48) ||
+        cpu.gpr[3] != m.word(target + 4) || !Memory::contains(m.word(reg + 8), 12))
+        return false;
+    const auto id = m.word(m.word(reg + 8) + 8) >> 16;
+    if (id == 278 || id == 32) {
+        const auto obj = objective(m);
+        if (!obj || state(m, obj) != 3)
+            return false;
+        for (auto gate : Gates) {
+            if (target != child(m, gate, "Door") || (id == 278 && state(m, target) != 5))
+                continue;
+            if (auto p = record(m, obj))
+                m.putWord(p, m.word(p) | (id == 278 ? Relocked : Completed));
+        }
+        return false;
+    }
+    if ((id != 28 && id != 392) || target != objective(m) || state(m, target) != 1)
+        return false;
+    const auto remaining = m.word(globals(m, target) + 4);
+    if (remaining < 1 || remaining > 7)
+        return false;
+    for (unsigned i = 0; i < 7; ++i) {
+        if (cpu.gpr[25] != Enemies[i].address || !properties(m, Enemies[i]))
+            continue;
+        if (auto p = record(m, target)) {
+            const auto mask = 1u << i;
+            if (m.word(p) & mask) {
+                cpu.pc = HandlerReturn;
+                ++counters.duplicates;
+                return true;
+            }
+            m.putWord(p, m.word(p) | mask | (remaining == 1 ? Completed : 0));
+        }
+        break;
+    }
+    return false;
+}
+
+inline void recoverGates(Memory m) {
+    const auto obj = objective(m);
+    if (!obj || state(m, obj) != 3 || m.word(globals(m, obj) + 4))
+        return;
+    const auto p = record(m, obj);
+    // A legacy instant state with both leaves already closed is ambiguous.
+    // Require evidence of this completion or a new gate initialization.
+    if (!p || (m.word(p) & (Completed | Relocked)) != Completed)
+        return;
+    for (unsigned i = 0; i < 2; ++i) {
+        const auto door = child(m, Gates[i], "Door");
+        const auto seen = 1u << (9 + i);
+        if (!door || (m.word(p) & seen))
+            continue;
+        const auto s = state(m, door);
+        if (s == 4 || s == 5 || s == 6 || s == 7) {
+            m.putWord(p, m.word(p) | seen);
+        } else if ((s == 2 || s == 3) && enqueue(m, obj, door, 32, 0)) {
+            ++counters.gates;
+        }
+    }
+}
+
+inline Address escortNode(Memory m, Address tank) {
+    const auto game = m.word(tank + 32);
+    if (!Memory::contains(game, 0xfc) || m.word(game) != 0x802e82b0)
+        return 0;
+    const auto n = m.word(game + 0xf8);
+    return Memory::contains(n, 0x234) && m.word(n) == 0x802e58b0 && m.word(n + 0x140) == tank ? n : 0;
+}
+
+// Player checkpoints consume themselves on entry or on a later crossing.
+// This is the game's own monotonic progress record, including after rewinds.
+// The misleadingly named _01 is a second checkpoint 8. There is no player 9.
+constexpr TriggerRef Crossings[] = {
+    {0x80327170, "AO_Player_Checkpoint_Tank_Path_02"},
+    {0x8032717c, "AO_Player_Checkpoint_Tank_Path_03"},
+    {0x80327188, "AO_Player_Checkpoint_Tank_Path_04"},
+    {0x80327194, "AO_Player_Checkpoint_Tank_Path_05"},
+    {0x803271a0, "AO_Player_Checkpoint_Tank_Path_06"},
+    {0x803271ac, "AO_Player_Checkpoint_Tank_Path_07"},
+    {0x80329210, "AO_Player_Checkpoint_Tank_Path_08"},
+    {0x803299a8, "AO_Player_Checkpoint_Tank_Path_01"},
+};
+inline void recoverEscort(Memory m) {
+    const auto tank = child(m, Tank, "TankVehicle");
+    if (!tank || state(m, tank) != 9 || !escortNode(m, tank))
+        return;
+    const auto vars = globals(m, tank);
+    if (!Memory::contains(vars, 28) || m.word(vars + 20))
+        return;
+    const auto status = m.word(vars + 4), waiting = m.word(vars + 24);
+    if (!Memory::contains(status, 24) || m.word(status + 4) != tank || !m.word(status + 20) ||
+        waiting < 2 || waiting > 8)
+        return;
+    for (auto ref : Crossings) {
+        const auto p = properties(m, ref), sensor = m.word(ref.address + 4);
+        if (!p || !Memory::contains(p, 104) || m.word(p + 92) != waiting ||
+            !script(m, sensor, ref.address, "VehiclePathCheckpoint") || state(m, sensor) != 2)
+            continue;
+        if (enqueue(m, sensor, tank, 374, waiting))
+            ++counters.resumes;
+        return;
+    }
+}
+
+// CHierObject::OnCollision, after sqrtf for the proposed path step. Ignore
+// only a single, nearly tangent contact alongside the moving allied hull.
+// Zero the local dot product input so the game runs its normal nonblocking exit.
+template <class Guest> void graze(Guest &cpu, Memory m) {
+    const auto sp = cpu.gpr[1], n = cpu.gpr[28], collision = cpu.gpr[27];
+    if (cpu.lr != PathContact || cpu.gpr[29] != m.player() || !Memory::contains(sp, 0x58) ||
+        !Memory::contains(collision, 32) || !Memory::contains(n, 0x234) || m.word(n + 0x12c) != 2)
+        return;
+    const auto tank = child(m, Tank, "TankVehicle"), contact = m.word(collision + 28);
+    if (!tank || state(m, tank) != 8 || escortNode(m, tank) != n ||
+        !Memory::contains(contact, 48) || m.word(contact + 44))
+        return;
+    const float length = cpu.fpr[1];
+    if (!(length > 0 && length < 1))
+        return;
+    const float x = m.number(sp + 0x38) / length, y = m.number(sp + 0x3c) / length;
+    const float dx = m.number(sp + 0x18) - m.number(n + 0x1a0);
+    const float dy = m.number(sp + 0x1c) - m.number(n + 0x1a4);
+    const float nx = m.number(sp + 0x28), ny = m.number(sp + 0x2c);
+    const float dot = nx * x + ny * y + m.number(sp + 0x30) * m.number(sp + 0x40) / length;
+    if (dot < 0 && dot > -0.12f && std::abs(x * ny - y * nx) > 0.9f &&
+        std::abs(dx * y - dy * x) > 1.f && std::abs(dx * x + dy * y) < 1.5f) {
+        for (unsigned i : {0x28, 0x2c, 0x30})
+            m.put(sp + i, 0);
+        ++counters.grazes;
+    }
+}
+
+// The path remains active while a collision resets its speed to zero. Use
+// the same two track swaps the tank script performs at its normal stops.
+template <class Guest> bool tracks(Guest &cpu, Memory m) {
+    const auto tank = child(m, Tank, "TankVehicle");
+    if (!tank || state(m, tank) != 8 || cpu.lr != ScriptEnd)
+        return false;
+    const auto n = escortNode(m, tank), t = m.word(tank + 4), sp = cpu.gpr[1];
+    if (!n || m.word(n + 0x12c) != 2 || !Memory::contains(t, 160) ||
+        m.word(t + 148) != m.word(t + 20) + 4 * 28 || !Memory::contains(sp, 24))
+        return false;
+    const auto current = m.word(t + 156) >> 16;
+    const float speed = m.number(n + 0x230);
+    const bool stop = speed == 0 && current == 1;
+    if (!stop && !(speed > 0 && speed < 1 && current == 2))
+        return false;
+    // Tail call from the BSUtilUpdate epilogue. No nested script execution
+    // during collision detection. Restore its saved f31 and caller's LR.
+    const auto caller = m.word(sp + 20);
+    if (caller < 0x80004000 || caller >= 0x80290000 || (caller & 3))
+        return false;
+    const std::uint64_t saved = (std::uint64_t(m.word(sp + 8)) << 32) | m.word(sp + 12);
+    std::memcpy(&cpu.fpr[31], &saved, 8);
+    cpu.gpr[1] += 16;
+    cpu.lr = caller;
+    cpu.gpr[3] = tank;
+    cpu.gpr[4] = stop ? 463 : 462;
+    cpu.gpr[5] = 0;
+    cpu.gpr[6] = tank;
+    cpu.gpr[7] = 1;
+    cpu.pc = Trigger;
+    ++counters.tracks;
+    return true;
+}
+
+// StaticObject saves changed matrix components relative to the trigger's
+// original transform. On load its live transform can already be rotated.
+template <class Guest> bool kitchen(Guest &cpu, Memory m) {
+    const auto n = cpu.gpr[31], sp = cpu.gpr[1];
+    if (cpu.lr != AfterDelta || m.word(Mode) != 2 || !Memory::contains(n, 0x21c) ||
+        !Memory::contains(sp, 0x78) || cpu.gpr[29] != n + 0x50)
+        return false;
+    const auto d = m.word(n + 0x140);
+    if (!Memory::contains(d, 48))
+        return false;
+    const auto a = m.word(d + 8);
+    if ((a != Kitchen[0].address && a != Kitchen[1].address) || !script(m, d, a, "Door"))
+        return false;
+    const auto p = properties(m, a == Kitchen[0].address ? Kitchen[0] : Kitchen[1]);
+    const auto vars = globals(m, d), current = state(m, d);
+    if (!p || !Memory::contains(vars, 12) || current < 3 || current > 6 ||
+        m.number(vars) != -5 || m.number(vars + 4) != -90 || m.word(vars + 8) != current)
+        return false;
+    const auto matrix = n + 0x50;
+    // The base on the serializer's stack is unused on input. Mark only a
+    // paired return, consuming the marker before dispatching any event.
+    constexpr unsigned Loading = 0x444f4f52;
+    if (cpu.pc == MatrixDelta) {
+        if (cpu.gpr[3] != 0x802f80c8 || cpu.gpr[4] != sp + 8 || cpu.gpr[5] != matrix)
+            return false;
+        for (unsigned i = 0; i < 12; ++i)
+            m.putWord(matrix + 16 * (i / 3) + 4 * (i % 3), m.word(p + 12 + 4 * i));
+        m.putWord(sp + 8, Loading);
+        return false;
+    }
+    if (m.word(sp + 8) != Loading)
+        return false;
+    m.putWord(sp + 8, 0);
+    const float x = m.number(p + 12), y = m.number(p + 16);
+    const float u = m.number(matrix), v = m.number(matrix + 4);
+    // Both kitchen leaves swing clockwise by 90 degrees. Settle mid-swing
+    // saves at the nearer endpoint before the game rebuilds collision bounds.
+    const bool open = y * u - x * v > x * u + y * v;
+    const float dx = open ? y : x, dy = open ? -x : y;
+    m.put(matrix, dx);
+    m.put(matrix + 4, dy);
+    m.put(matrix + 16, -dy);
+    m.put(matrix + 20, dx);
+    m.putWord(n + 0x218, m.word(n + 0x218) & ~0x20000000u);
+    m.put(n + 0x1ec, 0);
+    ++counters.doors;
+    const auto desired = open ? 5u : 3u;
+    if (current == desired)
+        return false;
+    // Event 41 re-registers the correct handlers and applies the hinge
+    // direction once. Reuse it rather than overwriting a VM state number.
+    m.put(vars, 5);
+    m.put(vars + 4, 90);
+    cpu.gpr[3] = d;
+    cpu.gpr[4] = 41;
+    cpu.gpr[5] = desired;
+    cpu.gpr[6] = m.word(a + 4);
+    cpu.gpr[7] = 1;
+    cpu.pc = Trigger;
+    return true;
+}
+
+inline void gateEvent(Memory m, Address receiver, unsigned event) {
+    if (event == 264 && Memory::contains(receiver, 48)) {
+        for (auto gate : Gates) {
+            if (m.word(receiver + 8) != gate.address)
+                continue;
+            const auto door = child(m, gate, "Door"), obj = objective(m);
+            if (door && state(m, door) == 2 && obj && state(m, obj) == 1 &&
+                m.word(globals(m, obj) + 4) > 0 && m.word(globals(m, obj) + 4) <= 7)
+                play::session->gateHint = true;
+        }
+        return;
+    }
+    if (event != 41 && !(event == 422 && m.word(Mode) == 2))
+        return;
+    const auto obj = objective(m);
+    if (!obj)
+        return;
+    if (receiver == obj) {
+        record(m, obj, true);
+    } else if (event == 41 && state(m, obj) == 3) {
+        for (unsigned i = 0; i < 2; ++i) {
+            if (!script(m, receiver, Gates[i].address, "Door") || !properties(m, Gates[i]))
+                continue;
+            if (auto p = record(m, obj))
+                m.putWord(p, (m.word(p) | Completed) & ~(1u << (9 + i)));
+        }
+    }
+}
+
+template <class Guest> bool intercept(Guest &cpu) {
+    if (!play::session || !play::session->logical || !cpu.ram || cpu.ram_size < 0x1800000 ||
+        cpu.exception)
+        return false;
+    Memory m{cpu.ram};
+    if (m.word(0x802c1b3c) != 1 || m.word(0x802c1b30))
+        return false;
+    const auto progress = m.progress();
+    if (progress.mission != 1)
+        return false;
+    if (progress.level == 5 && doorsEnabled && (cpu.pc == MatrixDelta || cpu.pc == AfterDelta))
+        return kitchen(cpu, m);
+    if (progress.level != 2 || m.word(TriggerCount) != 1361)
+        return false;
+    switch (cpu.pc) {
+    case Deliver:
+        return gatesEnabled && delivery(cpu, m);
+    case Trigger:
+        if (gatesEnabled)
+            gateEvent(m, cpu.gpr[3], cpu.gpr[4]);
+        break;
+    case Process:
+        // Before the frame's normal pump, only when earlier sends drained.
+        if (cpu.lr == 0x800f8a68 && cpu.gpr[3] == 1024 && !m.word(Mode) && m.word(Head) == m.word(Tail)) {
+            if (gatesEnabled)
+                recoverGates(m);
+            if (escortEnabled)
+                recoverEscort(m);
+        }
+        break;
+    case PathContact:
+        if (escortEnabled && m.player())
+            graze(cpu, m);
+        break;
+    case ScriptEnd:
+        return escortEnabled && !m.word(Mode) && tracks(cpu, m);
+    }
+    return false;
+}
+} // namespace enhanced::progression

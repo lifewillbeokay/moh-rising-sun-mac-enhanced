@@ -132,3 +132,62 @@ Pete, Singapore, Kwai, Gold and Supercarrier replayed movement, turning and
 the right trigger. These windows recorded 306 private sound copies and zero
 pool fallbacks. None reached a stale source, a gunner range check or a mixed
 buddy entry. The controlled cases above cover those paths separately.
+
+## Mission progression
+
+[Progression.hpp](../runtime/Progression.hpp) handles three single-player
+cases in the US revision. The hooks check the level, trigger addresses,
+names and active script objects. The game still executes the mission scripts.
+
+### Fall of the Philippines
+
+- **Town square gates.** The objective counts seven deaths. Enhanced filters
+  repeated notifications for the six infantry triggers and the enemy tank.
+  A small record in the unused tail of the objective class's name buffer is
+  keyed to the script instance and its queue identity. It travels with instant
+  states. An in-game checkpoint retains the original remaining count and starts
+  a fresh notification history. If a gate appears late, only its missing open
+  message is queued. A subsequent relock takes precedence. An old instant state
+  with closed gates and no evidence of when they closed is left alone.
+  Pressing Use at a locked gate with the objective still active shows a
+  three-second rooftop reminder when **Input hints** is enabled.
+- **Allied tank.** When a player checkpoint has been consumed but the escort
+  is still waiting there, the next idle message pump can retry just that
+  tank's resume message. The route and waiting state must agree. Checkpoint 9
+  has no matching player trigger and remains a scripted stop. A single shallow
+  contact alongside the middle of the moving hull can slide past. Front and
+  multiple contacts keep their normal collision response. During path travel,
+  the tank's own start and stop events keep the tracks in sync with its speed.
+
+### Singapore Sling
+
+The two hotel kitchen doors use an original in-game save format that stores
+only changed transform components. Enhanced decodes them against the map's
+original transform, settles a partial swing to the nearer endpoint, and
+reinitializes interaction handlers if they disagree with the result. The game
+then rebuilds the orientation and collision bounds. Locked and relocking
+states are excluded. This runs on in-game checkpoint load. Loading an
+instant state does not run that serializer.
+
+### Validation and comparisons
+
+Run `python3 -m unittest discover -s tests -p test_progression.py -v`.
+The fixture checks the production hooks, including disabled settings and
+unrelated game modes. A local game module enables translated return checks.
+Use one comparison switch per fresh run.
+
+```sh
+RISING_SUN_ORIGINAL_GATES=1 ./scripts/run.sh
+RISING_SUN_ORIGINAL_ESCORT=1 ./scripts/run.sh
+RISING_SUN_ORIGINAL_KITCHEN=1 ./scripts/run.sh
+```
+
+Controlled local checks ran the translated game routines against copies of
+Philippines and Singapore gameplay memory. The gate test delayed the second
+gate's creation until after seven death messages, then sent a relock.
+Checkpoint tests removed the tank's notification at stops 5 through 8 and
+compared both normal arrival orders. Injected side and front contacts tested
+travel, stopping and track changes. The hotel test passed closed, open and
+partly rotated doors through the in-game serializer, then activated the
+restored closed doors. These checks isolate failure conditions. They do not
+establish how often a normal playthrough encounters them.
