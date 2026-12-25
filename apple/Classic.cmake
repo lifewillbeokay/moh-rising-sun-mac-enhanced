@@ -409,8 +409,7 @@ function(enhanced_menu_quad)
         "vertex_shader_manager.SetConstants(texture_names, xf_state_manager);"
         [=[vertex_shader_manager.SetConstants(texture_names, xf_state_manager);
   if (enhanced::play::session && enhanced::play::session->wide &&
-      xfmem.projection.type == ProjectionType::Orthographic && xfmem.projection.rawProjection[4] < 0 &&
-      m_index_generator.GetNumVerts() % 3 == 0)
+      xfmem.projection.type == ProjectionType::Orthographic && xfmem.projection.rawProjection[4] < 0)
   {
     const auto& decl = VertexLoaderManager::GetCurrentVertexFormat()->GetVertexDeclaration();
     const auto count = m_index_generator.GetNumVerts();
@@ -419,7 +418,11 @@ function(enhanced_menu_quad)
         decl.colors[0].offset == 12 && decl.texcoords[0].enable && decl.texcoords[0].offset == 16 &&
         decl.texcoords[0].type == ComponentFormat::Float && decl.texcoords[0].components == 2 &&
         m_cur_buffer_pointer - m_base_buffer_pointer == 24 * count)
-      enhanced::presentation::anchorCompass(*enhanced::play::session, m_base_buffer_pointer, count);
+    {
+      const auto& session = *enhanced::play::session;
+      if (!enhanced::presentation::anchorCompass(session, m_base_buffer_pointer, count))
+        enhanced::presentation::anchorAmmo(session, m_base_buffer_pointer, count);
+    }
   }
   if (enhanced::play::session &&
       (enhanced::play::session->pausedView || enhanced::play::session->wide ||
