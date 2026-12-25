@@ -7,12 +7,47 @@
 #include <vector>
 
 namespace enhanced::motion {
-enum Mode { Direct, Independent, Smooth };
+enum Mode { Direct, Independent, Smooth, Native };
+constexpr unsigned MaxExtra = 3;
+constexpr unsigned extraViews(int hz) {
+    return hz >= 120 ? 3 : hz >= 90 ? 2 : 1;
+}
+constexpr float phase(unsigned index, unsigned extra) {
+    return float(index + 1) / float(extra + 1);
+}
+// The producer observes whether its previous update is still in the GPU queue.
+// Reduce optional work first. Reintroduce it gradually after sustained headroom.
+struct ViewBudget {
+    unsigned cap = MaxExtra, clear = 0, retries = 0;
+    unsigned limit(int hz) const { return std::min(extraViews(hz), cap); }
+    unsigned feedback(int hz, bool busy) {
+        if (busy) {
+            clear = 0;
+            if (limit(hz) > 1) {
+                cap = limit(hz) - 1;
+                return 2;
+            }
+            retries = std::min(retries + 1, 4u);
+            return 3u << retries;
+        }
+        if (++clear >= 60) {
+            if (cap < MaxExtra)
+                ++cap;
+            retries = 0;
+            clear = 0;
+        }
+        return 0;
+    }
+};
 inline std::atomic<int> shownTenths{0};
 inline bool copyingDisplay = false; // single-threaded GX decoder only
 inline int requested() {
     auto *s = play::session;
-    return s && s->single && s->logical ? s->presentation.load() : Direct;
+    if (!s || !s->single || !s->logical)
+        return Direct;
+    const auto mode = s->presentation.load();
+    static const bool reference = std::getenv("RISING_SUN_NO_NATIVE_RENDERER") != nullptr;
+    return mode == Native && reference ? Smooth : mode;
 }
 
 // Track scene transforms, never pixels. A key can occur multiple times (instancing).
@@ -126,7 +161,7 @@ struct History {
         last = tick;
         accepted = attempted = changed = 0;
     }
-    bool interpolate(uint64_t key, const Row *rows, Row *dst, bool world = false) {
+    bool interpolate(uint64_t key, const Row *rows, Row *dst, bool world = false, float alpha = .5f) {
         auto &out = tables[current];
         auto &in = tables[1 - current];
         if (out.entries.size() >= 8192)
@@ -170,7 +205,7 @@ struct History {
         ++changed;
         for (int i = 0; i < 3; ++i)
             for (int j = 0; j < 4; ++j)
-                dst[i][j] = pose[i][j] * 0.5f + prior[i][j] * 0.5f;
+                dst[i][j] = pose[i][j] * alpha + prior[i][j] * (1.f - alpha);
         return true;
     }
     bool continuous(unsigned tick) const {
@@ -179,13 +214,15 @@ struct History {
 };
 
 // The display worker presents an actual scene at every game update. At most
-// one extra view can precede it. Restart the cadence after a stall.
+// three additional views precede it. Restart the cadence after a stall.
 struct Cadence {
     static constexpr double step = 1001. / 60000;
     double previous = 0;
-    double next(double now, bool pair) {
+    static constexpr double period = step * 2;
+    static constexpr double spacing(unsigned extra) { return period / (extra + 1); }
+    double next(double now, unsigned extra) {
         double target = previous + 2 * step;
-        double earliest = now + (pair ? step : 0);
+        double earliest = now + extra * spacing(extra);
         if (target < earliest - step * .4 || target > earliest + step)
             target = earliest + step * .35;
         previous = target;

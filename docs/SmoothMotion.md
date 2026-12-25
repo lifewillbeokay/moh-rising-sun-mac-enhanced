@@ -4,7 +4,8 @@ Enhanced still targets 29.97 game updates per second. For a second view
 between updates, choose **F1 → Display → Smooth Motion → 60 FPS**. The
 option starts off. Try **Independent** to test the same presentation
 worker at the game's original rate. Game timing, resolution and MSAA
-remain separate settings. Neither mode lowers image quality to catch up.
+remain separate settings. The [Native mode](NativeRendering.md) also supports higher refresh rates.
+All modes preserve the selected resolution and MSAA.
 
 ## What changes in each stage
 
@@ -16,6 +17,7 @@ remain separate settings. Neither mode lowers image quality to catch up.
 | 3 | [Use native code](../runtime/Native.hpp) for selected system time, camera vector and aligned memory fill operations. Specialize one [particle program](../runtime/ParticlesMetal.hpp) on Metal. | [Native fixture](../tests/native.cpp) checks registers, RAM, cycle accounting, yields and rejected calls against the locally built module. The [Metal test](../tests/motion.mm) checks the color and alpha outputs and original-pipeline retry. |
 | 4 | [Present from a serial Metal worker](../runtime/DisplayMetal.hpp). Keep the game thread responsible for the guest and GX commands. | [Metal fixture](../tests/motion.mm) verifies all 4,096 pixels of a test pattern, backpressure and worker teardown. |
 | 5 | [Draw an intermediate view](../runtime/SceneMetal.hpp) with interpolated camera and object transforms. | The same fixture checks instancing, visibility, camera cuts, cadence and a solid triangle moving through an empty region between its endpoints. |
+| 6 scene | [Native geometry, materials, skinning and scene scheduling](NativeRendering.md) with up to three additional 3D views | The runner requires recorded scene transforms and actually presented extra views. Stages 0–5 disable these four changes for comparison. |
 
 The first three changes are on in Enhanced by default. The build applies
 the hooks to hash-checked copies of the host files. Classic keeps the

@@ -14,8 +14,17 @@ using Texture = MRCOwned<id<MTLTexture>>;
 // only AFTER the worker commits its read on the same ordered Metal queue.
 // Neither the worker nor a Metal callback dereferences a Session or guest RAM.
 struct Slot {
-    Texture real, middle;
+    Texture real;
+    std::array<Texture, MaxExtra> samples;
     std::atomic<bool> busy{false};
+
+    // Only the single producer can claim this slot again. Completion here
+    // means the worker has committed the last read on our ordered queue.
+    void waitForRead() const { busy.wait(true, std::memory_order_acquire); }
+    void readSubmitted() {
+        busy.store(false, std::memory_order_release);
+        busy.notify_one();
+    }
 };
 struct Rate {
     std::atomic<double> last{0};
@@ -65,8 +74,9 @@ struct Display {
     Slot *writing = nullptr;
     unsigned cursor = 0;
     Cadence cadence;
+    ViewBudget budget;
     bool failed = false;
-    bool pair = false;
+    unsigned views = 0;
     unsigned cooldown = 0;
     std::atomic<unsigned> waiting{0};
 
@@ -77,8 +87,13 @@ struct Display {
         [frame addCompletedHandler:^(id<MTLCommandBuffer>) { --waiting; }];
         // Wait for a short run of clear frames after queue pressure. Retrying
         // every other frame can alternate expensive warmups and discarded pairs.
-        if (queued)
-            cooldown = 6;
+        unsigned pause = queued ? 6 : 0;
+        if (requested() == Native)
+            pause = budget.feedback(play::session->displayHz, queued != 0);
+        else
+            budget = {};
+        if (pause)
+            cooldown = pause;
         else if (cooldown)
             --cooldown;
     }
@@ -92,11 +107,13 @@ struct Display {
         }
         for (auto &slot : slots) {
             slot.real.Reset();
-            slot.middle.Reset();
+            slot.samples = {};
             slot.busy = false;
         }
         cooldown = 0;
         cadence = {};
+        budget = {};
+        views = 0;
         writing = nullptr;
         pipeline.Reset();
         shownTenths = 0;
@@ -153,20 +170,31 @@ fragment float4 displayPixel(float4 p [[position]], texture2d<float, access::rea
         auto &slot = slots[cursor++ % 3];
         if (slot.busy) {
             cooldown = 4;
-            dispatch_sync(worker, ^{}); // bounded backpressure, no overwrite
+            // Draining newer frames as well can block the game for three
+            // drawable intervals when Metal is already behind.
+            if (mode == Native)
+                slot.waitForRead();
+            else
+                dispatch_sync(worker, ^{});
         }
         const CGSize size = layer.drawableSize;
         if (!size.width || !size.height)
             return nil;
         if (!slot.real || slot.real.Get().width != size.width || slot.real.Get().height != size.height) {
             slot.real = target(layer.device, format, size.width, size.height);
-            slot.middle.Reset();
+            slot.samples = {};
         }
         if (!slot.real)
             return nil;
-        if (mode == Smooth && !slot.middle)
-            slot.middle = target(layer.device, format, size.width, size.height);
-        pair = false;
+        const unsigned count = mode == Native ? budget.limit(play::session->displayHz)
+                                               : unsigned(mode == Smooth);
+        for (unsigned i = 0; i < MaxExtra; ++i) {
+            if (i >= count)
+                slot.samples[i].Reset();
+            else if (!slot.samples[i])
+                slot.samples[i] = target(layer.device, format, size.width, size.height);
+        }
+        views = 0;
         writing = &slot;
         return slot.real;
     }
@@ -202,7 +230,7 @@ fragment float4 displayPixel(float4 p [[position]], texture2d<float, access::rea
     void submit(id<MTLCommandQueue> queue, CAMetalLayer *layer) {
         auto slot = writing;
         writing = nullptr;
-        const bool both = pair;
+        const unsigned count = views;
         const unsigned tick = play::session->logical;
         const bool trace = play::session->profiling;
         const double now = CACurrentMediaTime();
@@ -210,12 +238,15 @@ fragment float4 displayPixel(float4 p [[position]], texture2d<float, access::rea
         dispatch_async(worker, ^{
             // Late workers discard the optional view before delaying a real one.
             const double start = CACurrentMediaTime();
-            const bool extra = both && start - now < Cadence::step;
-            double when = cadence.next(start, extra);
-            if (extra)
-                render(queue, layer, slot->middle, when - Cadence::step, tick, true, trace);
+            const unsigned extra = start - now < Cadence::step ? count : 0;
+            const double when = cadence.next(start, extra);
+            for (unsigned i = 0; i < extra; ++i) {
+                const double deadline = when - (extra - i) * Cadence::spacing(extra);
+                if (deadline + Cadence::spacing(extra) > CACurrentMediaTime())
+                    render(queue, layer, slot->samples[i], deadline, tick, true, trace);
+            }
             render(queue, layer, slot->real, when, tick, false, trace);
-            slot->busy = false;
+            slot->readSubmitted();
         });
     }
 };

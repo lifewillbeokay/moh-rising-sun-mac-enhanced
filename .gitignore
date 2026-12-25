@@ -32,3 +32,7 @@
 !/tests/dispatch.cpp
 !/tests/native.cpp
 !/tests/motion.mm
+!/tests/geometry.mm
+!/tests/materials.mm
+!/tests/skinning.mm
+!/tests/scene.mm
