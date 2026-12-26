@@ -123,6 +123,9 @@ class EaglTests(unittest.TestCase):
     def test_shared_skin_palette_reordered_actors_and_joint_discontinuity(self):
         self.exercise("actor-owner")
 
+    def test_frozen_skin_survives_unlink_until_stream_eviction(self):
+        self.exercise("bodies", RISING_SUN_PERSISTENT_BODIES="1")
+
     def test_actor_slots_lens_orthographic_discontinuities_and_gpu_budget(self):
         self.exercise("view-history")
 

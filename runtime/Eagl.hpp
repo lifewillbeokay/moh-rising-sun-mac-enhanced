@@ -343,7 +343,7 @@ struct SceneStats {
     unsigned fastQuads = 0, replayDraws = 0, changedRGB = 0;
     unsigned generalUs = 0, optimizedUs = 0;
     unsigned historyCopies = 0, historyBlends = 0, comparisons = 0;
-    unsigned views = 0, moving = 0, paired = 0;
+    unsigned views = 0, moving = 0, paired = 0, frozenDraws = 0;
 };
 struct Surface {
     unsigned width, height, samples;
@@ -389,6 +389,11 @@ std::shared_ptr<TCacheEntry> nativeFrame(const std::shared_ptr<Scene> &scene, co
 void *exchangeOutput(Scene &scene, void *spare);
 bool publishXFB(Scene &scene, TCacheEntry &entry);
 void *intermediate(Scene &scene, unsigned index);
+struct Remains;
+void swapBodies(Scene &scene, std::shared_ptr<Remains> &parked);
+void bodyEvent(Remains &r, unsigned pc, unsigned lr, unsigned node);
+void bodyFrame(Scene &scene, play::Memory ram, unsigned tick);
+void bodyEvent(Scene &scene, unsigned pc, unsigned lr, unsigned node);
 bool begin(Scene &scene, unsigned tick = 0, unsigned hz = 0, bool verifyViews = false);
 bool clearDepth(Scene &scene);
 void rejectImmediate(Scene &scene);
@@ -636,6 +641,11 @@ struct Cache {
         unsigned context = 0, mission = 0, level = 0, cooldown = 0, checked = 0;
         int aspect = 0;
     } live;
+    struct PausedBodies {
+        std::shared_ptr<Remains> kept;
+        Surface surface{};
+        unsigned mission = 0, level = 0, restore = 0;
+    } pausedBodies;
     unsigned pendingSaves = 0;
     bool deferSave(unsigned slot) {
         if ((!stream.direct && !pendingSaves) || slot >= 32)
@@ -1068,6 +1078,44 @@ template<class Guest> void captureStatic(const Guest &cpu) {
     auto &cache = localCache();
     if (cache && cache->phase == Cache::Phase::Drawing)
         ++cache->staticDraws;
+}
+
+// Observe routed instructions directly. Static caller-local branches can
+// skip the dispatch loop, and a queued removal can fail the membership check.
+constexpr unsigned BodyRemove = 0x80146e9c, BodyUnlink = 0x801473d8;
+constexpr unsigned BodyVolume = 0x80072954, BodyDestroy = 0x80070774;
+inline bool persistentBodies() {
+    static const bool enabled = [] {
+        const auto *v = std::getenv("RISING_SUN_PERSISTENT_BODIES");
+        return v && std::string_view(v) == "1";
+    }();
+    return enabled;
+}
+constexpr bool bodyBoundary(unsigned pc) {
+    return pc == BodyRemove || pc == BodyUnlink || pc == BodyVolume || pc == BodyDestroy;
+}
+constexpr unsigned bodyRegister(unsigned pc, unsigned lr) {
+    if (pc == BodyUnlink)
+        return 28; // RemoveNode_now has cleared both scene links
+    if (pc == BodyRemove && (lr == 0x800a55f0 || lr == 0x8012af6c))
+        return 4; // MarkForDestruction or BSGO_Soldier::Destroy
+    if (pc == BodyVolume && (lr == 0x800c5c60 || lr == 0x800c571c || lr == 0x800c4d9c))
+        return 3; // primary volume on insertion, eviction or ReleaseAll
+    if (pc == BodyDestroy && lr == 0x800c5e28)
+        return 3; // cancelled request returning its compartment to the pool
+    return 0;
+}
+template<class System> void captureBody(System *system, unsigned pc) {
+    const auto &cpu = system->GetPPCState();
+    const auto lr = cpu.spr[8]; // SPR_LR
+    const auto reg = bodyRegister(pc, lr);
+    if (!reg || cpu.m_enable_dcache || cpu.Exceptions)
+        return;
+    auto *c = localCache().get();
+    if (c && c->live.stage == Cache::Live::Playing && c->scene)
+        bodyEvent(*c->scene, pc, lr, cpu.gpr[reg]);
+    else if (c && c->pausedBodies.kept)
+        bodyEvent(*c->pausedBodies.kept, pc, lr, cpu.gpr[reg]);
 }
 
 void liveBoundary(const Session &s, play::Memory ram, unsigned context);

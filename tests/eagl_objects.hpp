@@ -409,3 +409,99 @@ void sharedActorPalette() {
     for (const auto &move : poses.moves)
         assert(move.previous[3] == (move.draw < 4 ? -.1f : .3f));
 }
+
+// Compare actual resolved Metal pixels after releasing a guest actor,
+// reusing its texture and moving the camera. A later eviction must leave
+// no trace of the frozen mesh, even with the same address still loaded.
+void frozenBodies() {
+    namespace ff = fallen_fixture;
+    namespace player = enhanced::layout::player;
+    ff::Fixture world;
+    auto ram = world.m;
+    ram.putWord(player::PlayerCount, 1);
+    ram.putWord(player::Scene + offsetof(player::ScenePrefix, players), Base + 0x100000);
+    ram.putWord(0x802d2a4c, Base + 0x110000);
+    ram.putWord(Base + 0x110000 + offsetof(guest::Viewport, active), 1);
+    for (unsigned i = 0; i < 3; ++i)
+        ram.put(guest::GlobalView + guest::viewCell(i, i), 1);
+    Fixture f;
+    auto src = f.source();
+    src.format.skinned = true;
+    src.bases[2] = src.bases[0];
+    for (unsigned first = 0; first < 2; ++first) {
+        for (unsigned i = 0; i < 3; ++i) {
+            auto v = f.ram.data() + f.list + 15 * first + 3 + 4 * i;
+            v[1] = v[0];
+            v[0] = 3;
+        }
+    }
+    f.word(Base + 2080, 0xffff0000);
+    std::copy(f.ram.begin(), f.ram.end(), world.ram.begin());
+    auto mesh = Mesh::build(src, world.ram);
+    assert(mesh.slots == 2);
+    auto device = MTLCreateSystemDefaultDevice();
+    auto queue = [device newCommandQueue];
+    auto scene = prepareDisplay({32, 32, 1});
+    assert(scene && attachQueue(*scene, (__bridge void *)queue));
+    Draw d{};
+    d.method = 0x801d75d0;
+    d.depth = 3;
+    d.writeDepth = true;
+    d.count = 1;
+    d.projection = {1, 0, 1, 0, 0, -.1f};
+    d.layers[0].image = {2048, 2080, 4, 4, 8, 1, 1, 1};
+    d.layers[0].sampler.filter = 2;
+    const auto frame = [&](unsigned tick, bool original) {
+        bodyFrame(*scene, ram, tick);
+        assert(begin(*scene, tick));
+        Skeleton actor{};
+        actor.ambient = {255, 0, 0};
+        actor.rows[0] = actor.rows[1] = immediate::Identity;
+        actor.rows[1][11] = -1;
+        actor.rows[1][3] = original ? .5f : -4.f;
+        d.motionOwner = original ? ff::Actor : 0;
+        assert(encode(*scene, mesh, d, world.ram, &actor));
+        if (original) {
+            // Two strips with different joints and a third with a different
+            // material. Only the first two can share a frozen draw.
+            actor.rows[1][3] = -.5f;
+            assert(encode(*scene, mesh, d, world.ram, &actor));
+            actor.rows[1][3] = 0;
+            actor.ambient = {80, 0, 0, 0};
+            assert(encode(*scene, mesh, d, world.ram, &actor));
+        }
+        SceneStats stats{};
+        assert(finish(*scene, stats, {}));
+        assert(stats.frozenDraws == (tick >= 13 && tick < 16 ? 2 : 0));
+        drain(*scene);
+        std::array<uint32_t, 1024> pixels{};
+        assert(copyResolved(*scene, pixels, 0));
+        return pixels;
+    };
+    const auto prior = frame(1, true);
+    assert(prior[16 * 32 + 24] == texture::rgba(255, 0, 0));
+    assert(prior[16 * 32 + 8] == texture::rgba(255, 0, 0));
+    world.death();
+    for (unsigned tick = 2; tick <= 11; ++tick)
+        assert(frame(tick, true) == prior);
+    assert(frame(11, true) == prior);
+    bodyEvent(*scene, BodyRemove, 0x800a55f0, ff::Actor);
+    auto blank = frame(12, false);
+    assert(blank != prior);
+    bodyEvent(*scene, BodyUnlink, 0, ff::Actor);
+    ram.putWord(ff::Record + 8, 0);
+    ram.putWord(Base + 2080, 0xff00ff00);
+    assert(frame(13, false) == prior);
+    std::shared_ptr<Remains> paused;
+    swapBodies(*scene, paused);
+    scene = prepareDisplay({32, 32, 1});
+    assert(paused && scene && attachQueue(*scene, (__bridge void *)queue));
+    swapBodies(*scene, paused);
+    assert(!paused && frame(13, false) == prior);
+    assert(frame(14, false) == prior);
+    ram.put(guest::GlobalView + guest::viewCell(0, 3), -.5f);
+    const auto moved = frame(15, false);
+    assert(moved[16 * 32 + 16] == texture::rgba(255, 0, 0) && moved[16 * 32 + 24] == 0);
+    bodyEvent(*scene, BodyVolume, 0x800c571c, ff::Area);
+    assert(frame(16, false) == blank);
+}

@@ -18,13 +18,15 @@ if(observed STREQUAL patched)
     message(FATAL_ERROR "Review the EAGL material capture boundary")
 endif()
 
-# Particle capture and test hooks run inside a block. Use the same register
-# flush as the adjacent debug callbacks. Only emit these calls for a
-# scene comparison or explicit direct play. The default JIT is unchanged.
+# Particle, lifetime and test hooks run inside blocks. Use the same register
+# flush as the adjacent debug callbacks. Lifetime hooks are exclusive to
+# Direct. The default JIT is unchanged.
 set(marker "    if (HandleFunctionHooking(op.address))")
 string(REPLACE "${marker}" [=[
     if ((op.address == enhanced::eagl::ParticleVertex || op.address == enhanced::eagl::ParticleReturn ||
          enhanced::eagl::transport(op.address) ||
+         (enhanced::eagl::bodyBoundary(op.address) && enhanced::eagl::directPlay() &&
+          enhanced::eagl::persistentBodies()) ||
          (op.address == enhanced::eagl::ParticleEnd && enhanced::eagl::directPlay() &&
           std::getenv("RISING_SUN_CAPTURE_UPDATE"))) &&
         enhanced::dispatch::active && IsStaticRecompFallback() && !IsDebuggingEnabled() &&
@@ -34,7 +36,9 @@ string(REPLACE "${marker}" [=[
       gpr.Flush(FlushMode::All, ARM64Reg::INVALID_REG);
       fpr.Flush(FlushMode::All, ARM64Reg::INVALID_REG);
       m_constant_propagation.Clear();
-      if (op.address == enhanced::eagl::ParticleEnd)
+      if (enhanced::eagl::bodyBoundary(op.address))
+        ABI_CallFunction(&enhanced::eagl::captureBody<Core::System>, &m_system, op.address);
+      else if (op.address == enhanced::eagl::ParticleEnd)
         ABI_CallFunction(&enhanced::eagl::checkPacket<Core::System>, &m_system);
       else if (enhanced::eagl::transport(op.address))
         ABI_CallFunction(&enhanced::eagl::capture<Core::System>, &m_system, op.address);

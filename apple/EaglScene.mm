@@ -4,6 +4,8 @@
 #include "EaglTexture.hpp"
 #include "EaglShader.hpp"
 #include "FreshLook.hpp"
+#include "BodyTracking.hpp"
+#include "FrozenPose.hpp"
 #include <mutex>
 #include <unordered_map>
 #include <vector>
@@ -44,6 +46,7 @@ struct Buffers {
     id<MTLBuffer> vertices, indices;
     unsigned count = 0, vertexOffset = 0, indexOffset = 0;
 
+    Buffers() = default;
     Buffers(id<MTLDevice> device, const Mesh &m, UploadPage *page) {
         std::array<uint16_t, 3 * MaxVertices> data;
         unsigned base = 0;
@@ -167,7 +170,201 @@ struct Frame {
     }
 };
 
+// Only immutable mesh and texture allocations can outlive a submission.
+// No pooled dynamic vertices, mutable nodes or game-side resources.
+struct Remains {
+    struct Strip {
+        Packet packet;
+        Uniforms world;
+        unsigned source, slots;
+    };
+    struct Body {
+        bodies::Key key;
+        std::vector<Strip> pose, pending;
+        bool failed = false, ready = false, frozen = false;
+        size_t bytes = 0;
+
+        bool fits(const Packet &packet) {
+            bytes += packet.mesh->vertices.length + packet.mesh->indices.length;
+            // All supported skin methods use one layer, often shared by
+            // dozens of strips. Charge each distinct texture once per pose.
+            if (std::none_of(pending.begin(), pending.end(), [&](const Strip &s) {
+                    return s.packet.images[0] == packet.images[0];
+                }))
+                bytes += packet.images[0].allocatedSize;
+            return bytes <= 4 * 1024 * 1024;
+        }
+
+        // Bake only once, after unlink. A frozen pose no longer needs one
+        // palette per strip. Preserve draw order and every material boundary.
+        static bool compatible(const Strip &a, const Strip &b) {
+            const auto &p = a.packet, &q = b.packet;
+            if (p.pipeline != q.pipeline || p.reference != q.reference || p.depth != q.depth ||
+                p.images[0] != q.images[0] || p.samplers[0] != q.samplers[0] || p.cull != q.cull ||
+                p.program != q.program || a.world.mask != 4 || a.world.stride != 9)
+                return false;
+            // The skin shader ignores model. Joint transforms are baked
+            // below. All other constants, including lights, must agree.
+            auto u = a.world, v = b.world;
+            u.model = v.model = {};
+            u.actor.rows = v.actor.rows = {};
+            return std::memcmp(&u, &v, sizeof(u)) == 0;
+        }
+
+        bool bake(size_t begin, size_t end) {
+            constexpr size_t stride = 9 * sizeof(uint32_t);
+            size_t vertices = 0, indices = 0;
+            for (size_t i = begin; i < end; ++i) {
+                const auto &src = *pose[i].packet.mesh;
+                if (src.vertices.length % stride || src.indices.length != src.count * sizeof(uint16_t))
+                    return false;
+                vertices += src.vertices.length / stride;
+                indices += src.count;
+            }
+            if (!vertices || vertices > 65536 || !indices)
+                return false;
+            auto &first = pose[begin];
+            auto device = first.packet.mesh->vertices.device;
+            auto gpu = std::make_shared<Buffers>();
+            gpu->vertices = [device newBufferWithLength:vertices * stride options:MTLResourceStorageModeShared];
+            gpu->indices = [device newBufferWithLength:indices * sizeof(uint16_t) options:MTLResourceStorageModeShared];
+            if (!gpu->vertices || !gpu->indices)
+                return false;
+            auto *dst = static_cast<uint32_t *>(gpu->vertices.contents);
+            auto *list = static_cast<uint16_t *>(gpu->indices.contents);
+            Matrix origin = immediate::Identity;
+            origin[3] = key.x;
+            origin[7] = key.y;
+            origin[11] = key.z;
+            unsigned base = 0;
+            for (size_t i = begin; i < end; ++i) {
+                const auto &src = *pose[i].packet.mesh;
+                const auto count = src.vertices.length / stride;
+                std::memcpy(dst, src.vertices.contents, src.vertices.length);
+                for (size_t j = 0; j < count; ++j, dst += 9) {
+                    if (dst[6] >= pose[i].slots)
+                        return false;
+                    // Work relative to the root to retain subpixel precision.
+                    const auto &m = pose[i].world.actor.rows[dst[6]];
+                    for (unsigned lane : {0u, 3u}) {
+                        float xyz[3];
+                        std::memcpy(xyz, dst + lane, sizeof(xyz));
+                        for (unsigned row : {0u, 4u, 8u}) {
+                            const float t = lane ? 0.f : m[row+3] - origin[row+3];
+                            const float x = m[row]*xyz[0] + m[row+1]*xyz[1] + m[row+2]*xyz[2] + t;
+                            if (!std::isfinite(x))
+                                return false;
+                            dst[lane + row/4] = std::bit_cast<uint32_t>(x);
+                        }
+                    }
+                    dst[6] = 0;
+                }
+                const auto *in = static_cast<const uint16_t *>(src.indices.contents);
+                for (unsigned j = 0; j < src.count; ++j) {
+                    if (in[j] >= count)
+                        return false;
+                    *list++ = base + in[j];
+                }
+                base += count;
+            }
+            gpu->count = indices;
+            first.packet.mesh = std::move(gpu);
+            first.world.actor.rows[0] = origin;
+            first.slots = 1;
+            return true;
+        }
+
+        void compact() {
+            size_t out = 0;
+            for (size_t i = 0; i < pose.size();) {
+                auto end = i + 1;
+                while (end < pose.size() && compatible(pose[i], pose[end]))
+                    ++end;
+                // Allocation failure leaves the original strips usable.
+                auto keep = end > i + 1 && bake(i, end) ? i + 1 : end;
+                for (auto j = i; j < keep; ++j, ++out)
+                    if (out != j)
+                        pose[out] = std::move(pose[j]);
+                i = end;
+            }
+            pose.resize(out);
+        }
+
+        void commit() {
+            if (pending.empty() && !failed)
+                return;
+            // Do not keep a single incomplete pose or a moving death
+            // animation. Require two consistent sets of visible strips.
+            ready = !failed && !pending.empty() && pending.size() == pose.size();
+            for (unsigned i = 0; ready && i < pose.size(); ++i) {
+                const auto &a = pose[i], &b = pending[i];
+                ready = a.source == b.source && a.slots == b.slots &&
+                    frozen::settled(a.world.actor, b.world.actor, b.slots);
+            }
+            if (failed)
+                pending.clear();
+            bytes = 0;
+            pose.swap(pending);
+            pending.clear();
+            failed = false;
+        }
+    };
+    bodies::Tracker tracker;
+    std::vector<Body> copies;
+    Matrix view{}, inverseView{};
+    unsigned tick = 0, visible = 0;
+    bool camera = false, allow = false, submitted = false, repeat = false;
+
+    bool world(Bytes bytes) {
+        // Read-only memory over the current draw's validated 24 MiB span.
+        const play::Memory ram{const_cast<uint8_t *>(bytes.data())};
+        const auto first = ram.word(0x802d2a4c);
+        if (!play::Memory::contains(first, sizeof(guest::Viewport)) ||
+            !ram.word(first + offsetof(guest::Viewport, active)))
+            return false;
+        if (!camera) {
+            if (!transpose(ram, guest::GlobalView, view) ||
+                !motion::Camera::rigid(std::bit_cast<motion::Pose>(view)))
+                return false;
+            inverseView = frozen::inverse(view);
+            camera = true;
+        }
+        return true;
+    }
+
+    void collect(Bytes ram, const Mesh &mesh, const Draw &draw, const Packet &packet, const Uniforms &p) {
+        const auto key = tracker.capture(draw.motionOwner);
+        if (!key)
+            return;
+        if (!world(ram)) {
+            tracker.abandon(key);
+            return;
+        }
+        auto it = std::find_if(copies.begin(), copies.end(), [&](const Body &b) { return b.key == key; });
+        if (it == copies.end()) {
+            // Bound the extra draws without evicting an earlier casualty.
+            if (copies.size() >= 8) {
+                tracker.abandon(key);
+                return;
+            }
+            copies.emplace_back().key = key;
+            it = copies.end() - 1;
+        }
+        if (it->failed || it->frozen)
+            return;
+        if (it->pending.size() >= 96 || !mesh.slots || mesh.slots > skin::Slots ||
+            !draw.writeDepth || draw.blend || packet.mesh->vertexOffset || packet.mesh->indexOffset ||
+            packet.layers != 1 || !it->fits(packet)) {
+            it->failed = true;
+            return;
+        }
+        it->pending.push_back({packet, p, mesh.src.address, mesh.slots});
+        frozen::transform(it->pending.back().world.actor, inverseView, mesh.slots);
+    }
+};
+
 struct Scene {
+    std::shared_ptr<Remains> remains;
     ~Scene() {
         if (encoder)
             [encoder endEncoding];
@@ -395,6 +592,111 @@ struct Scene {
     }
 };
 
+void swapBodies(Scene &s, std::shared_ptr<Remains> &parked) {
+    s.remains.swap(parked);
+}
+
+void bodyEvent(Scene &s, unsigned pc, unsigned lr, unsigned node) {
+    if (s.remains)
+        bodyEvent(*s.remains, pc, lr, node);
+}
+
+void bodyEvent(Remains &r, unsigned pc, unsigned lr, unsigned node) {
+    auto &tracker = r.tracker;
+    if (pc == BodyRemove)
+        tracker.mark(node);
+    else if (pc == BodyUnlink)
+        tracker.unlink(node);
+    else if (pc == BodyVolume && lr == 0x800c4d9c)
+        tracker.reset();
+    else if (pc == BodyVolume && lr == 0x800c5c60)
+        tracker.insert(node);
+    else if (pc == BodyVolume || pc == BodyDestroy)
+        tracker.evict(node);
+}
+
+void bodyFrame(Scene &s, play::Memory ram, unsigned tick) {
+    if (!persistentBodies() || s.kind != Output::Private)
+        return;
+    if (!s.remains)
+        s.remains = std::make_shared<Remains>();
+    auto &r = *s.remains;
+    const auto player = ram.player();
+    r.allow = player && !ram.letterboxed(player) && !ram.inMenu() &&
+              !ram.word(layout::player::Multiplayer) && !ram.word(layout::player::Coop);
+    // The same update can render twice, including across a pause.
+    // Only one strip set may contribute to the next stability check.
+    r.repeat = r.tick == tick;
+    if (r.repeat)
+        return;
+    r.tick = tick;
+    r.tracker.begin(ram, tick);
+    std::erase_if(r.copies, [&](Remains::Body &body) {
+        const auto state = r.tracker.state(body.key);
+        if (state == bodies::State::Invalid)
+            return true;
+        if (!body.frozen) {
+            if (!body.pending.empty() && (s.stats.skipped || s.stats.immediateMisses))
+                body.failed = true;
+            body.commit();
+            if (state == bodies::State::Frozen) {
+                if (!body.ready) {
+                    r.tracker.abandon(body.key);
+                    return true;
+                }
+                const auto before = body.pose.size();
+                body.compact();
+                if (play::session && play::session->profiling)
+                    std::fprintf(stderr, "[body-pose] strips=%zu draws=%zu\n", before, body.pose.size());
+                body.frozen = true;
+            }
+        }
+        return false;
+    });
+    if (play::session && play::session->profiling && tick % 30 == 0) {
+        auto &c = r.tracker.stats;
+        const auto frozen = std::count_if(r.copies.begin(), r.copies.end(), [](auto &b) { return b.frozen; });
+        std::fprintf(stderr, "[bodies] tick=%u deaths=%u settled=%u unsupported=%u captured=%u marks=%u "
+                     "unlinked=%u cached=%zu frozen=%zu visible=%u\n", tick, c.deaths, c.settled,
+                     c.missedArea, c.captures, c.marks, c.handoffs, r.copies.size(), size_t(frozen), r.visible);
+    }
+}
+
+// Insert once into the opaque world pass, before transparent effects.
+// Indexing happens as packets are appended so all later indices stay valid.
+static void drawBodies(Scene &s, const Draw &draw, const Uniforms &p, Bytes ram) {
+    auto &r = *s.remains;
+    if (r.submitted || r.copies.empty() || !r.allow || draw.orthographic ||
+        !draw.writeDepth || draw.blend || !r.world(ram))
+        return;
+    r.submitted = true;
+    for (const auto &body : r.copies) {
+        const auto &k = body.key;
+        if (!body.frozen || r.tracker.state(k) != bodies::State::Frozen ||
+            !frozen::inView(r.view, draw.projection, k.x, k.y, k.z))
+            continue;
+        ++r.visible;
+        for (const auto &strip : body.pose) {
+            const unsigned index = s.frame.parameters.size();
+            ++s.stats.frozenDraws;
+            s.frame.packets.push_back(strip.packet);
+            auto &out = s.frame.parameters.emplace_back().value;
+            out = strip.world;
+            std::copy_n(p.projection, 8, out.projection);
+            frozen::transform(out.actor, r.view, strip.slots);
+            s.look.record(index, draw, ram);
+            const auto &c = s.motion.history.camera;
+            if (s.motion.limit && c.known) {
+                const auto previous = std::bit_cast<Matrix>(c.previous);
+                if (previous != r.view)
+                    for (unsigned i = 0; i < strip.slots; ++i)
+                        s.motion.moves.push_back({index, i, frozen::compose(previous, strip.world.actor.rows[i])});
+            }
+        }
+    }
+}
+
+
 std::shared_ptr<Scene> makeScene(Surface size, CompareLevel compare, Output output) {
     @autoreleasepool {
         auto scene = std::make_shared<Scene>();
@@ -572,6 +874,10 @@ bool begin(Scene &s, unsigned tick, unsigned hz, bool verifyViews) {
     if (s.recording)
         return false;
     s.frame.clear();
+    if (s.remains) {
+        s.remains->camera = s.remains->submitted = false;
+        s.remains->visible = 0;
+    }
     // Capture the requested filtering once on the game thread. No AppKit
     // or session access on the asynchronous preparation worker.
     s.filtering = play::session ? std::clamp(play::session->anisotropy.load(), 0, 4) : 0;
@@ -869,6 +1175,11 @@ bool encode(Scene &s, Mesh &mesh, const Draw &draw, Bytes ram, const Skeleton *s
         } else {
             ++s.stats.reused;
         }
+        // Signed rigid scenery also draws the sky, before the first
+        // depth clear. Wait for world geometry or a character.
+        if (s.remains && ram.size() >= 0x1800000 &&
+            (!mesh.src.format.signedPosition || mesh.src.format.skinned))
+            drawBodies(s, draw, p, ram);
         auto &packet = s.frame.packets.emplace_back();
         packet.mesh = std::move(gpu);
         packet.pipeline = pipeline;
@@ -882,6 +1193,9 @@ bool encode(Scene &s, Mesh &mesh, const Draw &draw, Bytes ram, const Skeleton *s
             packet.images[i] = images[i];
             packet.samplers[i] = samplers[i];
         }
+        if (s.remains && s.remains->allow && !s.remains->repeat && !transient && !draw.orthographic &&
+            mesh.src.format.skinned && draw.motionOwner && ram.size() >= 0x1800000)
+            s.remains->collect(ram, mesh, draw, packet, p);
         if (s.motion.limit)
             s.motion.effects.record(s.frame.packets.size() - 1, mesh, draw);
         s.motion.record(s.frame.parameters.size(), mesh, draw, mesh.src.format.skinned ? skin : nullptr, ram,

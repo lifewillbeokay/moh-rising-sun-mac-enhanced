@@ -132,14 +132,33 @@ def plan(args, binaries):
         if not binary or b"[test-audio] muted=" not in binary.read_bytes():
             raise ValueError("Provide --before and --after executables with test mute support")
         hashes[variant] = perf.digest(binary)
-    return dict(version=1, cases=cases, order=args.order, switches=switches, binary_sha256=hashes)
+    result = dict(version=1, cases=cases, order=args.order, switches=switches, binary_sha256=hashes)
+    if args.bodies:
+        result["bodies"] = True
+    return result
 
 
 def trial(root, key, binary, case, report, read_only, pool):
     path = root / (key + ".log")
     cached = report["runs"].get(key, {})
+    switches = report["plan"]["switches"].copy()
+    bodies = report["plan"].get("bodies") and key.endswith("-B")
+    if bodies:
+        switches["RISING_SUN_PERSISTENT_BODIES"] = "1"
+
+    def read(log):
+        data, trace = measure(log, case, pool)
+        if report["plan"].get("bodies"):
+            rows = eagl.counters(log, "bodies")
+            if bool(rows) != bool(bodies):
+                raise ValueError("Unexpected body tracker activity or missing observer")
+            if rows:
+                data["bodies"] = {k: max(row[k] for row in rows)
+                                  for k in ("deaths", "captured", "unlinked", "frozen", "visible")}
+        return data, trace
+
     if path.is_file() and cached.get("log_sha256") == perf.digest(path):
-        data, trace = measure(path.read_text(errors="replace"), case, pool)
+        data, trace = read(path.read_text(errors="replace"))
         return dict(data, log_sha256=cached["log_sha256"]), trace
     if read_only:
         raise ValueError(f"No verified log for {key}")
@@ -153,9 +172,9 @@ def trial(root, key, binary, case, report, read_only, pool):
     verify()
     with tempfile.TemporaryDirectory(dir=root) as tmp:
         folder = Path(tmp)
-        log = perf.launch(case, folder, binary, state, extra_env=report["plan"]["switches"])
+        log = perf.launch(case, folder, binary, state, extra_env=switches)
         perf.smoke.check(log, folder.rglob("enhanced-gameplay*.png"))
-        data, trace = measure(log, case, pool)
+        data, trace = read(log)
         verify()
         (folder / "boot.log").replace(path)
         return dict(data, log_sha256=perf.digest(path)), trace
@@ -234,6 +253,7 @@ def main(argv=None):
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("names", nargs="*", help="Defaults to the nine action-v1 campaign checkpoints")
     parser.add_argument("--stress", nargs="+", default=[], help="Append registered checkpoints")
+    parser.add_argument("--bodies", action="store_true", help="Enable frozen bodies on B only")
     parser.add_argument("--before", type=Path, help="Baseline Enhanced executable (A)")
     parser.add_argument("--after", type=Path, help="Candidate Enhanced executable (B)")
     parser.add_argument("--order", choices=("AB", "BA"), default="AB")

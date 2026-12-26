@@ -6,6 +6,7 @@
 #include "EaglLive.hpp"
 #include "EaglTexture.hpp"
 #include "FreshLook.hpp"
+#include "FallenFixture.hpp"
 #include <cassert>
 #include <vector>
 
@@ -3047,6 +3048,8 @@ int main(int argc, char **argv) {
         effectViews(true);
     } else if (action == "actor-owner")
         sharedActorPalette();
+    else if (action == "bodies")
+        frozenBodies();
     else if (action == "view-history")
         viewHistory();
     else if (action == "rounding") {

@@ -92,6 +92,14 @@ inline Decision nextFrame(const Cache &c, const LiveFrame &f) {
     return Decision::Continue;
 }
 
+// Start and an in-game save both release Direct while the same area
+// remains loaded. A different target can require incompatible pipelines.
+inline bool keepBodies(const Cache &c, const LiveFrame &f, bool paused) {
+    if (c.live.stage != Cache::Live::Playing || c.target != f.target || f.tick < c.last)
+        return false;
+    return paused || (c.pendingSaves && f.eligible && f.mission == c.live.mission && f.level == c.live.level);
+}
+
 // GPU completion totals include the qualification frames. None of
 // those textures should have been published to the video interface.
 inline unsigned liveErrors(const Cache &c, const Completions &gpu) {

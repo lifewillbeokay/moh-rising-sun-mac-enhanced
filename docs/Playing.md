@@ -63,6 +63,13 @@ menus, transitions and unsupported scenes. Direct works with both **Off**
 and **Adaptive**. If you see missing geometry or
 other visual issues, switch back to **Reference** and relaunch.
 
+**Persistent bodies** is a [Direct renderer experiment](PersistentBodies.md).
+After choosing Direct and quitting the game, run
+`RISING_SUN_PERSISTENT_BODIES=1 ./scripts/run.sh` from the project folder.
+The renderer can keep up to eight fallen soldiers visible until their
+areas unload. It skips new copies at the limit. The copy has no collision, items or AI. Loading a save clears
+old copies. Launch normally to turn the experiment off.
+
 **Performance** gives the game more time to finish CPU and graphics commands
 between video updates. It keeps the selected resolution and anti-aliasing.
 It can cost more CPU time on the Mac. If a mission behaves differently, try

@@ -124,6 +124,23 @@ class ContinuityTests(unittest.TestCase):
         with self.assertRaisesRegex(ValueError, "composition"):
             ab.presentation(log.replace("update=302 source", "update=301 source"), CASE, ab.new_pool())
 
+    def test_body_observer_must_run_on_b_only(self):
+        def replay(case, directory, binary, state, *, extra_env):
+            switches = dict(extra_env)
+            enabled = switches.pop("RISING_SUN_PERSISTENT_BODIES", None)
+            self.assertEqual(enabled, "1" if binary == self.after else None)
+            log = self.replay(case, directory, binary, state, extra_env=switches)
+            if enabled:
+                log += "\n[bodies] tick=330 deaths=1 captured=1 unlinked=1 frozen=1 visible=1"
+            (directory / "boot.log").write_text(log)
+            return log
+        self.launch.side_effect = replay
+        self.assertEqual(ab.main(self.args + ["--bodies", "--order", "BA"]), 0)
+        self.assertEqual(self.report()["runs"]["boat-1-B"]["bodies"]["visible"], 1)
+        self.assertNotIn("bodies", self.report()["runs"]["boat-1-A"])
+        with self.assertRaises(SystemExit):
+            ab.main(self.args + ["--order", "BA"])
+
     def test_default_missions_and_optional_stress(self):
         self.library.return_value = [dict(CASE, mission=i, name=n, disc=1 if i < 7 else 2)
                                      for i, n in enumerate(ab.MISSIONS, 1)] + [
