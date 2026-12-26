@@ -2388,6 +2388,7 @@ void viewHistory() {
     mesh.slots = 2;
     Draw draw{};
     draw.method = 0x801d75d0;
+    draw.motionOwner = Base + 2048;
     draw.projection = {1, 0, 1, 0, 0, -.1f};
     Skeleton actor{};
     actor.rows[0] = actor.rows[1] = immediate::Identity;
@@ -3044,7 +3045,9 @@ int main(int argc, char **argv) {
             return 77;
         effectViews(false);
         effectViews(true);
-    } else if (action == "view-history")
+    } else if (action == "actor-owner")
+        sharedActorPalette();
+    else if (action == "view-history")
         viewHistory();
     else if (action == "rounding") {
         auto device = MTLCreateSystemDefaultDevice();

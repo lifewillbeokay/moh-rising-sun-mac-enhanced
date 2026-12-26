@@ -992,8 +992,10 @@ inline void captureMaterial(const Session *s, uint8_t *ramData, unsigned sp, uns
         if (!mesh || !mesh->storage ||
             !actorState({ramData}, sp + PCodeStackOffset, pc, mesh->slots, skeleton, draw))
             ++cache->actorMisses;
-        else
+        else {
+            draw.motionOwner = actorOwner({ramData}, sp);
             encode(*cache->scene, *mesh, draw, ram, &skeleton);
+        }
         return;
     }
     if (!src.size) {
@@ -1027,7 +1029,7 @@ inline void captureMaterial(const Session *s, uint8_t *ramData, unsigned sp, uns
                 const unsigned params = m.word(sp + PCodeStackOffset + offsetof(guest::PCode, parameters));
                 PointLights points;
                 if (src.format.signedPosition)
-                    item.draw.motionOwner = modelOwner(m, sp, transform);
+                    modelIdentity(m, sp, transform, item.draw);
                 if ((lit && !objectLights(m, params, lights)) ||
                     (local && !pointLights(m, params, item.draw, points)))
                     ++cache->meshMisses;

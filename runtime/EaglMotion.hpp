@@ -81,6 +81,10 @@ struct ViewHistory {
             d.method == immediate::Gouraud || d.method == immediate::Textured ||
             d.method == immediate::Font || !mesh.src.size || mesh.slots > skin::Slots)
             return;
+        // Unrecognised callers still draw at the actual pose. Never
+        // pair an anonymous limb by proximity to a different character.
+        if (actor && !d.motionOwner && actorMethod(d.method))
+            return;
         auto &camera = history.camera;
         constexpr unsigned view = guest::GlobalView - Base;
         if (!camera.seen && ram.size() >= view + sizeof(guest::Matrix4)) {
@@ -110,7 +114,7 @@ struct ViewHistory {
 
         auto track = [&](unsigned slot, const Matrix &matrix) {
             if (d.motionOwner) {
-                objects.add(d.motionOwner, actor != nullptr, key, index, slot, matrix);
+                objects.add(d.motionOwner, actor != nullptr || d.attachment, key, index, slot, matrix);
                 return;
             }
             auto pose = std::bit_cast<motion::Pose>(matrix);

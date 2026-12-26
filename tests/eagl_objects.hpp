@@ -255,3 +255,157 @@ void fogBudget() {
     smoke.fogQuads = 500;
     assert(!smoke.shareFog());
 }
+
+void rigidAttachmentOwner() {
+    Fixture f;
+    f.ram.resize(16384);
+    f.memory.ram = f.ram.data();
+    constexpr unsigned model = Base + 1600, caller = model + 128, bin = caller + 48;
+    constexpr unsigned command = Base + 2048, mesh = Base + 2304, weapon = Base + 2560;
+    constexpr unsigned soldier = Base + 4096, other = Base + 8192;
+    constexpr unsigned helmet = soldier + 0xba0, rifle = other + 0xba0 + 7 * 0x70;
+    f.word(f.sp, model);
+    f.word(model + 4, 0x801da440);
+    f.word(model, caller);
+    f.word(caller + 4, 0x8019f650);
+    f.word(caller, bin);
+    f.word(bin + 4, 0x8012ee84);
+    f.word(command + 76, mesh);
+    f.word(command + 80, 3);
+    f.word(command + 84, soldier);
+    f.word(command + 92, 0x8019f52c);
+    f.word(helmet, mesh);
+    f.word(helmet + 0x58, 1);
+    f.word(helmet + 0x5c, 1);
+    Draw d{};
+    modelIdentity(f.memory, f.sp, command, d);
+    assert(d.attachment && d.motionOwner == soldier);
+
+    // The same sorted queue entry can now belong to a different soldier.
+    f.word(model + 4, 0x801da3c8);
+    f.word(command + 80, 4);
+    f.word(command + 84, other);
+    f.word(command + 88, 1);
+    f.word(rifle, weapon);
+    f.word(rifle + 0x58, 1);
+    f.word(weapon + 0x4c, mesh);
+    modelIdentity(f.memory, f.sp, command, d);
+    assert(d.attachment && d.motionOwner == other);
+
+    // A rigid weapon still uses its model matrix. A discontinuity in
+    // that matrix must also hold the soldier's entire skin palette.
+    ViewHistory poses;
+    auto body = f.build(), equipment = f.build();
+    body.slots = 7;
+    auto sample = [&](unsigned tick, float x, float gun) {
+        poses.start(tick, 60);
+        Draw uniform{};
+        uniform.method = 0x801d75d0;
+        uniform.motionOwner = other;
+        Skeleton actor{};
+        for (unsigned i = 0; i < body.slots; ++i) {
+            actor.rows[i] = immediate::Identity;
+            actor.rows[i][3] = x;
+        }
+        poses.record(0, body, uniform, &actor, f.ram);
+        d.method = 0x801c8554;
+        d.model = immediate::Identity;
+        d.model[3] = gun;
+        poses.record(1, equipment, d, nullptr, f.ram);
+        return poses.finish(true, true);
+    };
+    assert(!sample(1, 0, .3f));
+    assert(sample(2, .1f, .4f) == 1 && poses.objects.actors == 1 && poses.objects.rigid == 0);
+    assert(poses.moves.size() == 8 && poses.moves.back().slot == ViewHistory::Model &&
+           poses.moves.back().previous[3] == .3f);
+    assert(!sample(3, .2f, 9) && poses.moves.empty() && poses.objects.held == 1);
+
+    // A lighting node alone (e.g. a spent shell) is not an attachment.
+    auto reject = [&](unsigned address, unsigned value) {
+        const auto saved = f.memory.word(address);
+        f.word(address, value);
+        modelIdentity(f.memory, f.sp, command, d);
+        assert(!d.attachment && d.motionOwner == command);
+        f.word(address, saved);
+    };
+    for (unsigned address : {model, caller, caller + 4, bin + 4, command + 76, command + 80,
+                             command + 84, command + 92, rifle + 0x58, weapon + 0x4c})
+        reject(address, 0);
+    reject(command + 88, 2);
+    reject(command + 84, 0x817ffffc);
+    reject(rifle, 0x817ffffc);
+    reject(rifle + 0x5c, 1);
+    modelIdentity(f.memory, f.sp, 0x817fffc0, d);
+    assert(!d.attachment && d.motionOwner == 0x817fffc0);
+    modelIdentity({}, f.sp, command, d);
+    assert(!d.attachment && !d.motionOwner);
+}
+
+// DrawMesh keeps one scene node in r31 across all strips and passes the
+// same palette storage and transform through consecutive actors.
+void sharedActorPalette() {
+    rigidAttachmentOwner();
+    Fixture f;
+    constexpr auto model = Base + 1600, character = model + 128, mesh = character + 16;
+    constexpr auto a = Base + 2048, b = Base + 2560, transform = Base + 3008;
+    f.word(f.sp, model);
+    f.word(model, character);
+    f.word(model + 4, 0x801da440);
+    f.word(character, mesh);
+    f.word(character + 4, 0x80081cd8);
+    f.word(character + 12, a);
+    f.word(mesh + 4, 0x800a3d64);
+    assert(actorOwner(f.memory, f.sp) == a);
+    for (const unsigned address : {model, model + 4, character, character + 4, character + 12, mesh + 4}) {
+        auto before = f.memory.word(address);
+        f.word(address, 0);
+        assert(!actorOwner(f.memory, f.sp));
+        f.word(address, before);
+    }
+    f.word(f.sp, 0x817fffe0);
+    assert(!actorOwner(f.memory, f.sp) && !actorOwner({}, f.sp));
+    f.word(f.sp, model);
+    f.word(model + 4, 0x801da3c8);
+    auto skin = f.build();
+    skin.slots = 2;
+    ViewHistory poses;
+    auto draw = [&](unsigned node, unsigned first, float x, bool jump = false) {
+        f.word(character + 12, node);
+        Draw d{};
+        d.method = 0x801d75d0;
+        assert(modelOwner(f.memory, f.sp, transform) == transform);
+        d.motionOwner = actorOwner(f.memory, f.sp);
+        assert(d.motionOwner == node);
+        for (unsigned i = 0; i < 4; ++i) {
+            skin.src.address = 1024 + i * 32;
+            Skeleton actor{};
+            actor.rows[0] = actor.rows[1] = immediate::Identity;
+            actor.rows[0][3] = actor.rows[1][3] = x;
+            if (jump && i == 3)
+                actor.rows[1][7] = 10;
+            poses.record(first + i, skin, d, &actor, f.ram);
+        }
+    };
+    poses.start(10, 60);
+    draw(a, 0, -.3f);
+    draw(b, 4, .3f);
+    assert(!poses.finish(true, true));
+    poses.start(11, 60);
+    draw(b, 0, -.2f, true);
+    draw(a, 4, .2f);
+    draw(0, 8, -.1f);
+    assert(poses.finish(true, true) == 1 && poses.objects.held == 1);
+    assert(poses.moves.size() == 8 && poses.objects.actors == 1);
+    for (const auto &move : poses.moves)
+        assert(move.draw >= 4 && move.draw < 8 && move.previous[3] == -.3f);
+    poses.start(12, 60);
+    draw(a, 0, .3f);
+    draw(b, 4, -.1f);
+    assert(poses.finish(true, true) && poses.objects.held == 1);
+    poses.start(13, 60);
+    draw(b, 0, .1f);
+    draw(a, 4, .1f);
+    assert(poses.finish(true, true) && poses.objects.actors == 2 && poses.moves.size() == 16);
+    for (const auto &move : poses.moves)
+        assert(move.previous[3] == (move.draw < 4 ? -.1f : .3f));
+}

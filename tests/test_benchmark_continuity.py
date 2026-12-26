@@ -1,0 +1,141 @@
+"""Synthetic replay logs only. Never launch the game."""
+
+from contextlib import ExitStack, redirect_stderr, redirect_stdout
+from io import StringIO
+import json
+from pathlib import Path
+import tempfile
+import unittest
+from unittest.mock import patch
+
+from scripts import benchmark_continuity as ab
+
+
+CASE = dict(name="boat", disc=1, mission=2, input="action-v1", start=300, end=450,
+            settings=ab.perf.SETTINGS, sha256="a" * 64)
+
+
+def fixture(extra=0):
+    lines = ["[test-audio] muted=1", "[enhanced] ARM64 rendering ranges active", "[staticrecomp] shutdown: native=10",
+             "dispatch-site pc=800356a0 samples=10", "[eagl-live] begin=1 checked=2 update=296 width=1920 height=1344 samples=2"]
+    for n in range(298, 451):
+        lines.extend([
+            f"[enhanced] t=5 width=1920 budget=3.50 gx=3.00 active=1 frames={n} draws=500 audio=1",
+            f"[scenario] update={n} map=1 level=11 shots=1 timer={n*2} ammo=5 pad=7 fov=100 mountedShot=0",
+            f"[campaign] update={n} ratio=2 seed=0 valid=1 x=1 y=2 z=3 yaw=0 pitch=0 actors=2 "
+            "living=2 friendly=1 moving=1 cover=0 decisions=9 positions=4 buttons=2 sticks=1 pressure=3",
+            "[features] ratio=2 samples=2 wide=1",
+            f"[probe] mission=1 active=1 logical={n} shell=0 frames={n} us={n*33367} ticks={n*16216200} "
+            "hz=486000000 gaps50=2 gaps100=0 underruns=0",
+            f"[timing] update={n} cpu=17000 wall=33367 guest=33367 wait=1500 "
+            "drawable=500 compile=0 gpu=9500 draws=1046 builds=1",
+            f"[eagl-play] update={n} registered={n} submitted={n} draws={n*10} views={n*extra} moving={n*extra} "
+            f"bursts={n*5} batched={n} bridged=0 packet_errors=0 errors=0",
+            f"[eagl-motion] tick={n} actors=2 rigid=1 held=7 paired={extra}",
+            f"[eagl-compose] update={n} source={n} views={extra}",
+            f"[eagl-dispatch] update={n} enqueue={n*40000-30000}",
+            f"[shown] update={n} middle=0 us={n*40000}",
+        ])
+        if extra:
+            lines.append(f"[shown] update={n} middle=1 us={n*40000-20000}")
+    return "\n".join(lines)
+
+
+class ContinuityTests(unittest.TestCase):
+    def setUp(self):
+        stack = ExitStack()
+        self.addCleanup(stack.close)
+        stack.enter_context(redirect_stdout(StringIO()))
+        stack.enter_context(redirect_stderr(StringIO()))
+        self.root = Path(stack.enter_context(tempfile.TemporaryDirectory()))
+        self.output = self.root / "campaign"
+        self.before, self.after = self.root / "before", self.root / "after"
+        for binary in (self.before, self.after):
+            binary.write_bytes(b"[test-audio] muted=%u " + binary.name.encode())
+        stack.enter_context(patch.object(ab.perf, "BUILD", self.root))
+        stack.enter_context(patch.object(ab.perf, "digest", side_effect=lambda p:
+                            CASE["sha256"] if p.suffix == ".sav" else self.digest(p)))
+        self.library = stack.enter_context(patch.object(ab.perf, "library", return_value=[CASE]))
+        self.launch = stack.enter_context(patch.object(ab.perf, "launch", side_effect=self.replay))
+        self.args = ["boat", "--output", str(self.output), "--before", str(self.before), "--after", str(self.after)]
+
+    digest = staticmethod(ab.perf.digest)
+
+    def replay(self, case, directory, binary, state, *, extra_env):
+        self.assertEqual(case["settings"], dict(ab.perf.SETTINGS, budget=350))
+        self.assertEqual(extra_env, dict(RISING_SUN_TEST_MUTE="1", RISING_SUN_EAGL="direct",
+                                         RISING_SUN_CAMPAIGN_RATIO="2", RISING_SUN_CAMPAIGN_SEED="0",
+                                         RISING_SUN_PRESENTATION="3", RISING_SUN_MOTION_REPORT="1"))
+        log = fixture(int(binary == self.after))
+        (directory / "boot.log").write_text(log)
+        (directory / "enhanced-gameplay.png").write_bytes(b"capture")
+        return log
+
+    def report(self):
+        return json.loads((self.output / "report.json").read_text())
+
+    def test_order_pooling_and_verified_resume(self):
+        self.assertEqual(ab.main(self.args + ["--repeat", "2"]), 0)
+        self.assertEqual([call.args[2] for call in self.launch.call_args_list],
+                         [self.before, self.after, self.after, self.before])
+        r = self.report()
+        self.assertEqual(r["pairs"]["boat-2"]["order"], "BA")
+        self.assertEqual(r["pooled"]["action-v1-A"]["presented_fps"], 25)
+        b = r["pooled"]["action-v1-B"]
+        self.assertEqual((b["paired"], b["presented_fps"], b["lead_p95_ms"], b["gap_p95_ms"]), (300, 50, 30, 20))
+        self.assertEqual(r["runs"]["boat-1-B"]["renderer"]["actors"], 300)
+        self.assertFalse(list(self.output.rglob("*.png")))
+        self.assertEqual(ab.main(self.args), 0)
+        self.assertEqual(self.launch.call_count, 4)
+        (self.output / "boat-1-A.log").write_text("interrupted")
+        with self.assertRaises(SystemExit):
+            ab.main(["--report-only", "--output", str(self.output)])
+        self.assertEqual(self.launch.call_count, 4)
+        self.assertEqual(ab.main(self.args), 0)
+        self.assertEqual(self.launch.call_count, 5)
+        self.after.write_bytes(b"[test-audio] muted=%u changed")
+        with self.assertRaises(SystemExit):
+            ab.main(self.args)
+
+    def test_prerequisites_and_trace_transients(self):
+        self.after.write_bytes(b"no verified mute support")
+        with self.assertRaises(SystemExit):
+            ab.main(self.args)
+        self.launch.assert_not_called()
+        log = fixture(1)
+        case = ab.campaign.plan(CASE, 0, None)
+        for field in ("muted=1", "packet_errors=0", "seed=0", "ratio=2", "samples=2"):
+            with self.assertRaises(ValueError):
+                ab.measure(log.replace(field, field[:-1] + "9"), case, ab.new_pool())
+        before = ab.measure(log, case, ab.new_pool())[1]
+        for field in ("mountedShot", "pressure", "decisions", "pad"):
+            change = "\n".join(s.replace(field + "=", field + "=9") if "update=350 " in s else s
+                               for s in log.splitlines())
+            after = ab.measure(change, case, ab.new_pool())[1]
+            self.assertIn("update 350", ab.compare(before, after))
+
+    def test_composed_and_shown_are_independent(self):
+        log = fixture(1)
+        d = ab.presentation(log.replace("us=12000000", "us=0"), CASE, ab.new_pool())
+        self.assertEqual((d["missing_timestamps"], d["real_without_timestamp"], d["paired"]), (1, 1, 150))
+        self.assertFalse(d["timestamps_complete"])
+        with self.assertRaisesRegex(ValueError, "out-of-order"):
+            ab.presentation(log.replace("us=12000000", "us=11900000"), CASE, ab.new_pool())
+        with self.assertRaisesRegex(ValueError, "composition"):
+            ab.presentation(log.replace("update=302 source", "update=301 source"), CASE, ab.new_pool())
+
+    def test_default_missions_and_optional_stress(self):
+        self.library.return_value = [dict(CASE, mission=i, name=n, disc=1 if i < 7 else 2)
+                                     for i, n in enumerate(ab.MISSIONS, 1)] + [
+            dict(CASE, name="idle-slot3-fire", input="sustained-v1"), dict(CASE, name="pearl-slot2", input="neutral")]
+        self.launch.side_effect = KeyboardInterrupt
+        with self.assertRaises(KeyboardInterrupt):
+            ab.main(self.args[1:] + ["--order", "BA", "--stress", "idle-slot3-fire", "pearl-slot2"])
+        self.assertEqual(self.launch.call_args.args[2], self.after)
+        names = self.library.call_args.args[1]
+        self.assertEqual(len(names), 11)
+        self.assertEqual(names[-2:], ["idle-slot3-fire", "pearl-slot2"])
+
+
+if __name__ == "__main__":
+    unittest.main()

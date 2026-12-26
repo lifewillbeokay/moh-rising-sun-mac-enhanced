@@ -120,6 +120,9 @@ class EaglTests(unittest.TestCase):
     def test_effect_streams_render_separate_and_paired_views_without_changing_final_pixels(self):
         self.exercise("effect-views")
 
+    def test_shared_skin_palette_reordered_actors_and_joint_discontinuity(self):
+        self.exercise("actor-owner")
+
     def test_actor_slots_lens_orthographic_discontinuities_and_gpu_budget(self):
         self.exercise("view-history")
 
