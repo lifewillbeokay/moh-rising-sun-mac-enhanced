@@ -476,6 +476,7 @@ struct Session {
     bool pausedView = false; // CPU thread, guest Start menu only
     bool testing = false, benchmark = false, replay = false;
     bool profiling = false;
+    bool sustainedFire = false;
     unsigned actionStart = 0, campaignSeed = 0;
     bool campaignTrace = false;
     bool freshLook = true, lookProfile = false, lookTest = false;

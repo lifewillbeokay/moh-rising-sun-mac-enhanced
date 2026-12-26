@@ -36,6 +36,8 @@ def trace(log, case, ratio, seed):
             raise ValueError("Randomized fire pulse missing from port 1")
     elif case["input"] == "action-v1" and game[-1]["pad"] != 7:
         raise ValueError("Missing replay controls")
+    elif case["input"] == "sustained-v1":
+        perf.check_fire(game, actors)
     return rows
 
 

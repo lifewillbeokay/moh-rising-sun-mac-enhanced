@@ -105,6 +105,13 @@ struct Memory {
         return {binding(12), binding(14), binding(18), binding(11), binding(10),
                 binding(15, true), binding(13, true), binding(22), binding(19)};
     }
+    bool mountedShot(uint32_t p) const {
+        if (!p || !(pathFlags(p) & 0x8000))
+            return false;
+        const auto gun = word(p + offsetof(PlayerPrefix, mountedWeapon));
+        return contains(gun, sizeof(guest::FiringWeaponPrefix)) &&
+               (word(gun + offsetof(guest::FiringWeaponPrefix, status)) & 0x40000000);
+    }
     int ammo(uint32_t p) const {
         auto object = word(p + offsetof(PlayerPrefix, currentWeapon));
         if (!contains(object, sizeof(guest::WeaponObjectPrefix)))

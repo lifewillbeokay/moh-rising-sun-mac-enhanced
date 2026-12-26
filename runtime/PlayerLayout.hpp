@@ -101,7 +101,9 @@ struct PlayerPrefix {
     float deathTimer;
     std::byte beforeWeapon[0xe70 - 0xdc4];
     std::uint32_t currentWeapon;
-    std::byte beforeCamera[0x1150 - 0xe74];
+    std::byte beforeMount[0xe98 - 0xe74];
+    std::uint32_t mountedWeapon;
+    std::byte beforeCamera[0x1150 - 0xe9c];
     Camera camera;
     HudPrefix hud;
     std::byte beforeLookAtTime[0x1d20 - 0x1c54];
@@ -143,6 +145,14 @@ static_assert(offsetof(PlayerPrefix, lookAtActive) == 0x1d24);
 static_assert(std::is_standard_layout_v<WeaponObjectPrefix> && sizeof(WeaponObjectPrefix) == 0x2f0);
 static_assert(offsetof(WeaponObjectPrefix, weapon) == 0x2ec);
 static_assert(std::is_standard_layout_v<WeaponPrefix> && sizeof(WeaponPrefix) == 0x310);
+// CWeapon::Update clears bit 30 each update. FireBullet sets it on success.
+struct FiringWeaponPrefix {
+    WeaponPrefix weapon;
+    std::byte beforeStatus[0x350 - sizeof(WeaponPrefix)];
+    std::uint32_t status;
+};
+static_assert(offsetof(PlayerPrefix, mountedWeapon) == 0xe98);
+static_assert(offsetof(FiringWeaponPrefix, status) == 0x350 && sizeof(FiringWeaponPrefix) == 0x354);
 struct HeldWeaponPrefix {
     WeaponPrefix weapon;
     std::byte beforeHolder[0x370 - sizeof(WeaponPrefix)];
