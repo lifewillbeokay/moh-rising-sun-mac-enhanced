@@ -305,7 +305,8 @@ struct Session {
     bool pausedView = false; // CPU thread, guest Start menu only
     bool testing = false, benchmark = false, replay = false;
     bool profiling = false;
-    unsigned actionStart = 0;
+    unsigned actionStart = 0, campaignSeed = 0;
+    bool campaignTrace = false;
     std::atomic<unsigned> actionEvidence{0};
     int scale = DefaultScale;
     bool showFPS = true;

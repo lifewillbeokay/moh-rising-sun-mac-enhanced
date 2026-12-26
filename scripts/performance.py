@@ -201,7 +201,8 @@ def window(log, case):
 def launch(case, directory, binary, state, discover=False, *, on_start=None, extra_env=None):
     env = {k: v for k, v in os.environ.items() if not k.startswith("RISING_SUN_")}
     if extra_env:
-        allowed = {"RISING_SUN_NO_BATCH_OPT", "RISING_SUN_NO_DISPATCH_OPT",
+        allowed = {"RISING_SUN_CAMPAIGN_RATIO", "RISING_SUN_CAMPAIGN_SEED",
+                   "RISING_SUN_NO_BATCH_OPT", "RISING_SUN_NO_DISPATCH_OPT",
                    "RISING_SUN_NO_NATIVE_OPT", "RISING_SUN_BATCH_STATS", "RISING_SUN_PRESENTATION",
                    "RISING_SUN_NO_NATIVE_RENDERER", "RISING_SUN_NO_NATIVE_GEOMETRY",
                    "RISING_SUN_NO_NATIVE_MATERIALS", "RISING_SUN_NO_NATIVE_SKINNING",
