@@ -38,6 +38,12 @@ class NavigationTests(unittest.TestCase):
     def test_companion_movement_combat_and_checkpoint_guards(self):
         subprocess.run([self.binary, "follow-guards"], check=True)
 
+    def test_buddy_turns_to_heard_gunfire_on_foot_and_mounted(self):
+        subprocess.run([self.binary, "gunfire-attention"], check=True)
+
+    def test_buddy_respects_scripted_turns_cover_and_invalid_reports(self):
+        subprocess.run([self.binary, "gunfire-guards"], check=True)
+
     def test_cover_uses_combat_radius_before_follow_score(self):
         subprocess.run([self.binary, "cover-zone"], check=True)
 

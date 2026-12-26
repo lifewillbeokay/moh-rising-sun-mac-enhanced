@@ -9,7 +9,8 @@ case of a stalled walk belongs to a third soldier much farther away.
 These observations apply to US Disc 1, GR8E69 revision 0, Enhanced at
 `37dd028` (map 1, level 3). Slot numbers describe this pair of saves only.
 Older slot 4 and 5 examples in [Behavior](Behavior.md) are from a different
-mission. This investigation makes no gameplay changes.
+mission. For the subsequent Enhanced change see [Turning toward incoming
+fire](CompanionAwareness.md).
 
 ## Slot 4 · Gunny faces the player
 
@@ -66,7 +67,7 @@ The sampled AI records first diverge at 12255.
 
 [The companion tactics check](../runtime/Companions.hpp) rejects a new
 investigation when even the nearest successful endpoint would be beyond
-follow recall. These non-directed gunfire reports are 11.75 and 14.21
+follow recall. These gunfire reports are 11.75 and 14.21
 units from the player against a 6 + 1.2 + 0.5 = 7.7 allowance. The
 comparison suggests a cost to rejecting the walk. Gunny loses an
 opportunity to turn toward the sound. Earlier acquisition alone did
@@ -163,10 +164,9 @@ traverse enabled same-network links with [Navigation](Navigation.md).
 2. Repeat slot 5 with samples of the actual look matrix, cover override
    and ray results after 8566. Distinguish head direction, stale targets
    and blocked rays before changing any vision ranges.
-3. Trace movement permission and animation for `36_HG07_06` as the
-   player approaches. Its enabled path has seven ordinary links. State 0
-   may be intentional. An idle script, collision and a failed path need
-   different tests. Avoid forcing off-network sentries onto a route.
+3. [The ground check for `36_HG07_06`](EnemyGround.md) fails while
+   compartment 27 is unloaded. On approach, check when it streams back
+   in and whether the soldier then resumes the original seven-link walk.
 
 [soldier]: https://github.com/kyleckroeger/moh-rising-sun-decomp/blob/0d49bf5cbf8bfd32357a7289de50552b5c204963/src/ai/AISoldierObject.cpp#L165-L283
 [vision]: https://github.com/kyleckroeger/moh-rising-sun-decomp/blob/0d49bf5cbf8bfd32357a7289de50552b5c204963/src/ai/AIObject.cpp#L43-L62

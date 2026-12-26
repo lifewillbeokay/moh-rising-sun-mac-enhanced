@@ -1,6 +1,7 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 #pragma once
 
+#include "CompanionAwareness.hpp"
 #include "Navigation.hpp"
 #include "Progression.hpp"
 #include "ScriptLayout.hpp"
@@ -19,7 +20,7 @@ constexpr Address Offset = offsetof(npc::SoldierAI, follow), Rifle = offsetof(np
                   Cover = offsetof(npc::SoldierAI, cover);
 constexpr bool boundary(Address pc) {
     return pc == Enable || pc == Disable || pc == Bump || pc == ScoredDistance ||
-           pc == CoverScore || pc == MovePoint || pc == navigation::Retreat;
+           pc == CoverScore || pc == MovePoint || pc == navigation::Retreat || pc == awareness::UpdateAnimation;
 }
 inline bool retryEnabled = true, yieldEnabled = true, followEnabled = true;
 struct Counters {
@@ -372,6 +373,16 @@ template <class Guest> bool intercept(Guest &cpu) {
     if (!p || m.word(layout::player::Multiplayer) || progress.mission != 1 ||
         !(level == 3 || level == 4 || level == 5 || level == 7 || level == 8 || level == 9))
         return false;
+    if (cpu.pc == awareness::UpdateAnimation) {
+        const auto soldier = cpu.gpr[3];
+        if (followEnabled && awareness::enabled && cpu.lr == awareness::SoldierReturn &&
+            Memory::contains(soldier, sizeof(npc::SoldierObject))) {
+            const auto ai = m.word(soldier + offsetof(npc::SoldierObject, aiObject));
+            if (Memory::contains(ai, sizeof(npc::SoldierAI)) && buddy(m, ai))
+                awareness::listen(m, soldier, ai, p);
+        }
+        return false;
+    }
     const bool tactical = cpu.pc == CoverScore || cpu.pc == MovePoint;
     if (tactical && !followEnabled)
         return false;

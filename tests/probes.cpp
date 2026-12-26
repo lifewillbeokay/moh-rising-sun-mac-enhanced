@@ -130,9 +130,9 @@ void guards() {
     assert(counters.lower == 0);
 }
 #else
-// Drive the real PerformCollisionTest, line query, static-object visitor
-// and FixTeleportLocation. Only the scene, volume hits and constants are
-// synthetic. No instruction bytes or assets are part of this fixture.
+// Drive the real PerformCollisionTest, line query, static-object visitor,
+// FixTeleportLocation and DetectGround. Only the scene, volume hits and
+// constants are synthetic. No instruction bytes or assets are included.
 void translated(const char *file) {
     auto lib = dlopen(file, RTLD_NOW | RTLD_LOCAL);
     assert(lib);
@@ -170,7 +170,8 @@ void translated(const char *file) {
     m.put(0x802a5f34, -1);
     m.put(0x802a5f38, .5f);
 
-    constexpr Address High = 0x800da670, Floor = 0x800da774, Teleport = 0x80117820;
+    constexpr Address High = 0x800da670, Floor = 0x800da774, Teleport = 0x80117820,
+                      DetectGround = 0x800a4270;
     auto run = [&](Address ray, float wall, float prop, bool fix, unsigned style = 3, bool floor = true) {
         enabled = fix;
         CPUState cpu{};
@@ -186,6 +187,8 @@ void translated(const char *file) {
         cpu.pc = ray == Teleport ? 0x801177c8 : 0x800da27c;
         cpu.lr = End;
         Address current = 0;
+        if (ray == DetectGround)
+            cpu.pc = current = DetectGround; // animation calls the world volume directly
         for (int n = 0; n < 300 && cpu.pc != End; ++n) {
             if (cpu.pc == Query)
                 current = cpu.lr;
@@ -200,6 +203,8 @@ void translated(const char *file) {
                 break;
             case Hit: {
                 const bool world = cpu.gpr[6] == 1;
+                if (ray == DetectGround)
+                    assert(world && cpu.lr == 0x800a4388);
                 float depth = current == ray ? (world ? wall : prop) : -1;
                 if (current == Floor && world && floor)
                     depth = .5f;
@@ -233,6 +238,31 @@ void translated(const char *file) {
     assert(run(Teleport, .1f, .2f, false) == 8.5f);
     assert(run(Teleport, .1f, .2f, true) == .5f);
     assert(run(Teleport, .1f, .05f, true) == 5.5f);
+
+    // Slot 5 has a valid route but no loaded world collision below one
+    // soldier. The next supported sample must clear the block.
+    m.put(0x8029e9a0, 1);
+    m.put(0x8029e9a4, 100);
+    m.putWord(Actor + 0x294, 1); // gravity
+    m.putWord(Actor + 0x298, 1); // ground check
+    m.put(Actor + 0x100, 93);
+    m.put(Actor + 0x104, 90);
+    m.put(Actor + 0x108, -3);
+    for (bool fix : {false, true}) {
+        for (float world : {.5f, -1.f, -1.f, .5f}) {
+            m.put(Actor + 0x1a0, -1);
+            m.put(Actor + 0x1a4, 2);
+            m.put(Actor + 0x1a8, -3);
+            run(DetectGround, world, .25f, fix);
+            const bool blocked = world < 0;
+            assert(m.word(Actor + 0x2a0) == blocked);
+            assert(m.number(Actor + 0x1a0) == (blocked ? 0 : -1));
+            assert(m.number(Actor + 0x1a4) == (blocked ? 0 : 2));
+            assert(m.number(Actor + 0x1a8) == (blocked ? 0 : -3));
+            assert(m.number(Actor + 0x100) == 93 && m.number(Actor + 0x104) == 90 &&
+                   m.number(Actor + 0x108) == -3);
+        }
+    }
     dlclose(lib);
 }
 #endif
