@@ -614,6 +614,18 @@ void testMovieClock() {
     cpu.gpr[30] = timer;
     m.putWord(player + 0x5c, 0x817ffffc);
     assert(!correct(cpu));
+    // The high and low tick words just fit alongside the speed word.
+    constexpr uint32_t limit = 0x81800000 - 0x14;
+    cpu.gpr[30] = limit;
+    m.putWord(player + 0x5c, limit);
+    m.putWord(limit + 4, 0x76543210);
+    m.putWord(limit + 8, 0xffffffff);
+    m.putWord(limit + 12, 0xfffffff0);
+    m.putWord(limit + 16, 0x1000);
+    assert(correct(cpu));
+    assert(!m.word(limit + 8) && !m.word(limit + 12));
+    assert(m.word(limit + 4) == 0x76543210 && m.word(limit + 16) == 0x1000);
+    cpu.gpr[30] = timer;
     m.putWord(player + 0x5c, timer);
     assert(m.word(timer + 12) == uint32_t(-29));
     for (int ticks : {-29, -1, -40500}) {
@@ -1394,7 +1406,21 @@ void testMenuPointer() {
     auto page = read();
     assert(page.screen == menu::Mode && page.selected == 0 && page.rows[1].y == -28);
     assert(!menu::read(mem, false, true).screen && !menu::read(mem, false, false).screen);
-    mem.putWord(engine + 0xec, 0x20000);
+    // Use exact guest extents, independently of the runtime declarations.
+    constexpr unsigned position = 0x81800000 - 0x24;
+    mem.putWord(second + 0x2c, position);
+    mem.putWord(second + 0x30, 0x24);
+    mem.put(position + 0x1c, 24.5f);
+    mem.put(position + 0x20, -28.f);
+    mem.putWord(engine + 0xec, 0x00010000 | 2);
+    assert(read().rows[1].x == 24.5f && read().rows[1].y == -28);
+    mem.putWord(second + 0x30, 0x23);
+    assert(!read().screen);
+    mem.putWord(second + 0x30, 0x44);
+    mem.putWord(second + 0x2c, position + 4);
+    assert(!read().screen);
+    mem.putWord(second + 0x2c, second + 0x80);
+    mem.putWord(engine + 0xec, 0x20001);
     assert(!read().screen);
     mem.putWord(engine + 0xec, 0x10000);
     mem.putWord(second + 0x1c, 0x54000000);
@@ -1481,6 +1507,16 @@ void testPanels() {
     play::Memory mem{bytes.data()};
     const unsigned base = 0x80010000;
     assert(!popup(mem).bottom);
+    // Prompt lookup only requires the message array. Place the final
+    // message at the end of MEM1, beyond the panel reader's valid range.
+    constexpr unsigned messages = 0x81800000 - 0x640, finalSlot = 0x81800000 - 80;
+    mem.putWord(0x80326390, messages);
+    mem.putWord(finalSlot + 4, 0x123401ff);
+    mem.putWord(finalSlot + 24, 0x00abcdef);
+    std::memcpy(bytes.data() + 0x1800000 - 80 + 30, "Press JUMP", 11);
+    assert(promptAction(mem) == Y && !popup(mem).bottom);
+    mem.putWord(0x80326390, messages + 4);
+    assert(promptAction(mem) == Unbound);
     mem.putWord(0x80326390, base);
     auto *hint = reinterpret_cast<char *>(bytes.data() + 0x10500 + 30);
     std::strcpy(hint, "Press ACTION to mount");

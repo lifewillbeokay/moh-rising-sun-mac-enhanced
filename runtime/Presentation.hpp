@@ -1,8 +1,11 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 #pragma once
 #include "Play.hpp"
+#include "UILayout.hpp"
 
 namespace enhanced::presentation {
+namespace ui = layout::ui;
+using ui::Message;
 struct Panel {
     float original = 0, bottom = 0, top = 0;
 };
@@ -10,15 +13,17 @@ struct Panel {
 // PopUpMessage::GetString returns the inline 48-byte text at +30. Only
 // annotate live US tutorial instructions. Mission/subtitle text stays untouched.
 inline int promptAction(play::Memory mem) {
-    auto base = mem.word(0x80326390);
-    if (!mem.contains(base, 0x640))
+    auto base = mem.word(ui::HandlerPointer);
+    if (!mem.contains(base, sizeof(ui::Handler::groups)))
         return Unbound;
-    for (unsigned i = 0; i < 4; ++i) {
-        const auto slot = base + 0x500 + 80 * i;
-        if (mem.word(slot + 24) >> 24 || ((mem.word(slot + 4) >> 8) & 255) != 1)
+    for (unsigned i = 0; i < ui::Slots; ++i) {
+        const uint32_t slot = base + ui::Upper + sizeof(Message) * i;
+        if (mem.word(slot + offsetof(Message, available)) >> 24 ||
+            ((mem.word(slot + offsetof(Message, screenY)) >> 8) & 255) != 1)
             continue;
-        const auto *text = reinterpret_cast<const char *>(mem.ram + (slot - 0x80000000u) + 30);
-        const auto *end = static_cast<const char *>(std::memchr(text, 0, 48));
+        const auto *text = reinterpret_cast<const char *>(
+            mem.ram + (slot - 0x80000000u) + offsetof(Message, text));
+        const auto *end = static_cast<const char *>(std::memchr(text, 0, sizeof(Message::text)));
         if (!end)
             continue;
         const std::string_view line(text, end - text);
@@ -36,23 +41,24 @@ inline int promptAction(play::Memory mem) {
 // Snapshot the four upper message slots on the guest thread. The stock
 // background uses a different line advance from the laid-out messages.
 inline Panel popup(play::Memory mem) {
-    const auto base = mem.word(0x80326390);
-    if (!mem.contains(base, 0x6c8))
+    const auto base = mem.word(ui::HandlerPointer);
+    if (!mem.contains(base, sizeof(ui::Handler)))
         return {};
-    const float height = mem.number(base + 0x6c4);
-    const float scale = mem.number(0x802c1b94);
-    const float offset = mem.number(0x802c1b9c);
-    const float spacing = mem.number(0x80452580);
+    const float height = mem.number(base + offsetof(ui::Handler, lineHeight));
+    const float scale = mem.number(ui::ScaleY);
+    const float offset = mem.number(ui::OffsetY);
+    const float spacing = mem.number(ui::HeightScale);
     if (!(height > 0 && height < 36 && scale > 0 && scale <= 2 &&
           offset >= 0 && offset < 100 && spacing > 0 && spacing <= 2))
         return {};
     unsigned rows = 0, first = 111, end = 0;
-    for (unsigned i = 0; i < 4; ++i) {
-        const auto slot = base + 0x500 + 80 * i;
-        const auto layout = mem.word(slot + 4);
-        if (mem.word(slot + 24) >> 24 || ((layout >> 8) & 255) != 1)
+    for (unsigned i = 0; i < ui::Slots; ++i) {
+        const uint32_t slot = base + ui::Upper + sizeof(Message) * i;
+        const auto layout = mem.word(slot + offsetof(Message, screenY));
+        if (mem.word(slot + offsetof(Message, available)) >> 24 || ((layout >> 8) & 255) != 1)
             continue;
-        const unsigned y = layout >> 16, size = mem.word(slot + 12) >> 16;
+        const unsigned y = layout >> 16;
+        const unsigned size = mem.word(slot + offsetof(Message, textSize)) >> 16;
         if (!size || size > 48 || y > 110)
             return {};
         ++rows;
@@ -75,20 +81,22 @@ struct Subtitle {
     float top = 0, bottom = 0;
 };
 inline Subtitle subtitle(play::Memory mem) {
-    const auto base = mem.word(0x80326390);
-    if (!mem.contains(base, 0x6c8))
+    const auto base = mem.word(ui::HandlerPointer);
+    if (!mem.contains(base, sizeof(ui::Handler)))
         return {};
     unsigned first = 448, last = 0;
-    for (unsigned i = 0; i < 4; ++i) {
-        const auto slot = base + 0x140 + 80 * i;
-        if (mem.word(slot + 24) >> 24)
+    for (unsigned i = 0; i < ui::Slots; ++i) {
+        const uint32_t slot = base + ui::Subtitles + sizeof(Message) * i;
+        if (mem.word(slot + offsetof(Message, available)) >> 24)
             continue;
-        const auto layout = mem.word(slot + 4);
+        const auto layout = mem.word(slot + offsetof(Message, screenY));
         const unsigned property = (layout >> 8) & 255;
         // Scroll (4) copies the pending top to screenLocY on the next draw.
-        const unsigned y = property == 4 ? mem.word(slot + 16) & 0xffff : layout >> 16;
-        if ((mem.word(slot) >> 24) != 1 || (mem.word(slot) & 0xffff) != 93 ||
-            (property != 1 && property != 4) || mem.word(slot + 12) >> 16 != 22 ||
+        const unsigned y = property == 4 ? mem.word(slot + ui::TopWord) & 0xffff : layout >> 16;
+        const auto placement = mem.word(slot + offsetof(Message, placement));
+        if ((placement >> 24) != 1 || (placement & 0xffff) != 93 ||
+            (property != 1 && property != 4) ||
+            mem.word(slot + offsetof(Message, textSize)) >> 16 != 22 ||
             y < 335 || y > 401 || (401 - y) % 22)
             return {};
         first = std::min(first, y);

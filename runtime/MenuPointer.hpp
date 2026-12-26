@@ -1,6 +1,7 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 #pragma once
 
+#include "UILayout.hpp"
 #include <algorithm>
 #include <array>
 #include <cmath>
@@ -43,23 +44,29 @@ struct Page {
 // an unambiguous package, and currentButton to be in that package's button map.
 // The original FEButtonMap owns selection, layout and disabled-button skipping.
 template <class Memory> Page read(Memory m, bool shell, bool paused) {
+    using layout::ui::ButtonDataPrefix;
+    using layout::ui::ButtonPrefix;
+    using layout::ui::EnginePrefix;
+    using layout::ui::PackagePrefix;
     if (!m.ram || shell == paused)
         return {};
-    const auto engine = m.word(0x802f4460); // g_Shell.engine
-    if (!m.contains(engine, 0x100) || !m.word(engine + 4) || !m.word(engine + 8) ||
-        !(m.word(engine + 0xec) & 0x10000))
+    const auto engine = m.word(layout::ui::Shell + offsetof(layout::ui::ShellPrefix, engine));
+    if (!m.contains(engine, sizeof(EnginePrefix)) ||
+        !m.word(engine + offsetof(EnginePrefix, executing)) ||
+        !m.word(engine + offsetof(EnginePrefix, resetRequested)) ||
+        !(m.word(engine + offsetof(EnginePrefix, activeMask)) & 0x10000))
         return {};
-    auto count = m.word(engine + 0xf0);
-    auto package = m.word(engine + 0xf4);
+    auto count = m.word(engine + offsetof(EnginePrefix, packageCount));
+    auto package = m.word(engine + offsetof(EnginePrefix, firstPackage));
     if (count > 32)
         return {};
     Page page;
-    for (; count; --count, package = m.word(package)) {
-        if (!m.contains(package, 0x98))
+    for (; count; --count, package = m.word(package + offsetof(PackagePrefix, next))) {
+        if (!m.contains(package, sizeof(PackagePrefix)))
             return {};
-        if (!(m.word(package + 0x28) & 1))
+        if (!(m.word(package + offsetof(PackagePrefix, controlMask)) & 1))
             continue;
-        const auto address = m.word(package + 0xc);
+        const auto address = m.word(package + offsetof(PackagePrefix, name));
         if (!m.contains(address & ~3u, 44))
             return {};
         const char *name = reinterpret_cast<const char *>(m.ram + (address - 0x80000000u));
@@ -74,30 +81,32 @@ template <class Memory> Page read(Memory m, bool shell, bool paused) {
         if (page.screen || layout == std::end(layouts) || paused != (layout->screen >= Objectives))
             return {};
         page.screen = layout->screen;
-        auto current = m.word(package + 0x8c);
-        auto map = m.word(package + 0x90);
-        auto size = m.word(package + 0x94);
+        auto current = m.word(package + offsetof(PackagePrefix, currentButton));
+        auto map = m.word(package + offsetof(PackagePrefix, buttons));
+        auto size = m.word(package + offsetof(PackagePrefix, buttonCount));
         if (page.screen == Objectives && !current && !size)
             continue;
-        if (!current || !size || size > 16 || !m.contains(map, size * 4))
+        if (!current || !size || size > 16 || !m.contains(map, size * sizeof(std::uint32_t)))
             return {};
         for (unsigned i = 0; i < size; ++i) {
-            auto button = m.word(map + i * 4);
-            if (!m.contains(button, 0x34))
+            auto button = m.word(map + i * sizeof(std::uint32_t));
+            if (!m.contains(button, sizeof(ButtonPrefix)))
                 return {};
-            if (m.word(button + 0x1c) & 0x04000000)
+            if (m.word(button + offsetof(ButtonPrefix, flags)) & 0x04000000)
                 continue;
-            auto id = m.word(button + 0xc);
+            auto id = m.word(button + offsetof(ButtonPrefix, guid));
             const auto &ids = layout->buttons;
             const auto it = std::find(ids.begin(), ids.end(), id);
             if (!id || it == ids.end())
                 return {};
             const int row = int(it - ids.begin());
-            auto data = m.word(button + 0x2c);
-            if (!m.contains(data, 0x24) || m.word(button + 0x30) < 0x24 ||
+            auto data = m.word(button + offsetof(ButtonPrefix, data));
+            if (!m.contains(data, sizeof(ButtonDataPrefix)) ||
+                m.word(button + offsetof(ButtonPrefix, dataSize)) < sizeof(ButtonDataPrefix) ||
                 page.rows[row].enabled)
                 return {};
-            float x = m.number(data + 0x1c), y = m.number(data + 0x20);
+            float x = m.number(data + offsetof(ButtonDataPrefix, x));
+            float y = m.number(data + offsetof(ButtonDataPrefix, y));
             if (!(std::abs(x) <= 320 && std::abs(y) <= 240))
                 return {};
             page.rows[row] = {x, y, true};
