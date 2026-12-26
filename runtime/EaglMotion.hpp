@@ -1,7 +1,7 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 #pragma once
 
-#include "EaglImmediate.hpp"
+#include "EaglEffects.hpp"
 #include "Motion.hpp"
 
 namespace enhanced::eagl {
@@ -21,6 +21,8 @@ struct ViewHistory {
     };
     std::vector<Scroll> scrolls;
     motion::History history;
+    ObjectHistory objects;
+    EffectHistory effects;
     std::vector<Move> moves;
     unsigned tick = 0, limit = 0;
     unsigned costUs = 0, pairUs = 0, pairCooldown = 0;
@@ -29,7 +31,10 @@ struct ViewHistory {
 
     void start(unsigned update, unsigned hz) {
         moves.clear();
-        if (!hz || !update || update != history.last + 1) {
+        const bool reset = !hz || !update || !history.last || update != history.last + 1;
+        objects.start(reset);
+        effects.start(reset);
+        if (reset) {
             history.reset();
             scrolls.clear();
             pairUs = 0;
@@ -69,8 +74,8 @@ struct ViewHistory {
 
     void record(unsigned index, const Mesh &mesh, const Draw &d, const Skeleton *actor, Bytes ram,
                 uintptr_t image = 0) {
-        // Sprite vertices and billboard positions are already posed. Never
-        // shift HUD elements, change the game camera or run simulation twice.
+        // Transient quads have separate vertex history. Never move HUD
+        // elements, update the game camera or run simulation twice.
         if (!limit || d.orthographic || d.method == ParticleVertex ||
             d.method == immediate::Gouraud || d.method == immediate::Textured ||
             d.method == immediate::Font || !mesh.src.size || mesh.slots > skin::Slots)
@@ -103,6 +108,10 @@ struct ViewHistory {
             mix(std::bit_cast<unsigned>(value));
 
         auto track = [&](unsigned slot, const Matrix &matrix) {
+            if (d.motionOwner) {
+                objects.add(d.motionOwner, actor != nullptr, key, index, slot, matrix);
+                return;
+            }
             auto pose = std::bit_cast<motion::Pose>(matrix);
             motion::Pose prior;
             if (history.interpolate(key ^ slot, pose.data(), prior.data(), false, 0.f))
@@ -140,7 +149,10 @@ struct ViewHistory {
         const bool waiting = pairCooldown != 0;
         if (waiting)
             --pairCooldown;
-        const bool paired = complete && limit && !moves.empty() && history.continuous(tick);
+        if (complete && limit)
+            objects.finish(history, moves);
+        const bool moving = complete && limit && effects.finish(history.camera);
+        const bool paired = complete && limit && (moving || !moves.empty()) && history.continuous(tick);
         if (!complete || !limit || history.camera.cut)
             scrolls.clear();
         if (complete && limit)

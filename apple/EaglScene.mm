@@ -98,6 +98,7 @@ struct Packet {
     MTLCullMode cull;
     Program program;
     unsigned layers, blend;
+    unsigned earlier[3]{}; // Nonzero offsets into the current transient vertex page.
 };
 struct alignas(256) Parameters { Uniforms value; };
 static_assert(sizeof(Parameters) == 1024);
@@ -817,6 +818,8 @@ bool encode(Scene &s, Mesh &mesh, const Draw &draw, Bytes ram, const Skeleton *s
             packet.images[i] = images[i];
             packet.samplers[i] = samplers[i];
         }
+        if (s.motion.limit)
+            s.motion.effects.record(s.frame.packets.size() - 1, mesh, draw);
         s.motion.record(s.frame.parameters.size(), mesh, draw, mesh.src.format.skinned ? skin : nullptr, ram,
                         draw.count ? reinterpret_cast<uintptr_t>((__bridge void *)images[0]) : 0);
         s.look.record(s.frame.parameters.size(), draw, ram);
@@ -879,6 +882,51 @@ bool copyResolved(Scene &s, std::span<uint32_t> pixels, unsigned view) {
     }
 }
 
+// Copy only changed transient packets. Reserve all their independent views
+// together. If the frame page fills, keep the original vertices in every view.
+static void uploadEffects(Scene &s, unsigned &views) {
+    auto &page = s.uploads[s.next];
+    const auto &effects = s.motion.effects;
+    unsigned copies = 0;
+    if (views && page.used) {
+        auto *base = static_cast<uint8_t *>(page.buffer.contents);
+        for (const auto &batch : effects.current.batches) {
+            if (!batch.moving)
+                continue;
+            auto &packet = s.frame.packets[batch.packet];
+            const auto &mesh = *packet.mesh;
+            // Dense smoke shares one read-only shading pass for the two
+            // closest views. Earlier independent views still get motion.
+            const unsigned count = views - (s.shared[s.next] && sharedParticle(packet.program));
+            const unsigned size = batch.count * EffectHistory::BytesPerQuad;
+            if (!count || mesh.vertices != page.buffer || size * count > page.Capacity - page.used)
+                continue;
+            for (unsigned i = 0; i < count; ++i) {
+                packet.earlier[i] = page.used;
+                std::memcpy(base + page.used, base + mesh.vertexOffset, size);
+                effects.blend(batch, base + page.used, motion::phase(i, views));
+                page.used += size;
+                ++copies;
+            }
+            ++s.stats.moving;
+        }
+    }
+    // A shared pass or a spill may leave only unchanged poses.
+    if (!s.stats.moving && s.motion.moves.empty()) {
+        views = 0;
+        s.shared[s.next] = false;
+    }
+    static const bool report = std::getenv("RISING_SUN_MOTION_REPORT");
+    if (report && s.motion.limit) {
+        const auto &objects = s.motion.objects;
+        std::fprintf(stderr, "[eagl-motion] tick=%u views=%u actors=%u rigid=%u held=%u "
+                     "particles=%u/%zu tracers=%u/%u copies=%u paired=%u\n",
+                     s.motion.tick, views, objects.actors, objects.rigid, objects.held,
+                     effects.particles, effects.current.samples.size() - effects.seenTracers,
+                     effects.tracers, effects.seenTracers, copies, unsigned(s.shared[s.next]));
+    }
+}
+
 // One linear upload per scene. Never write constants in use by an
 // outstanding GPU command buffer, even when a later draw shares its mesh.
 static bool upload(Scene &s) {
@@ -922,6 +970,7 @@ static bool upload(Scene &s) {
         }
     }
     s.shared[s.next] = share && count > 0;
+    uploadEffects(s, count);
     auto *base = static_cast<Parameters *>(buffer.contents);
     std::memcpy(base, data.data(), bytes);
     for (unsigned i = 0; i < count; ++i) {
@@ -982,7 +1031,9 @@ static bool renderView(Scene &s, bool general, id<MTLTexture> output, NSUInteger
     const bool inPass = !general && s.depthClear;
     unsigned splits = inPass ? 0 : s.stats.clears;
     const bool paired = s.shared[s.next] && offset == 0;
-    const size_t pairedOffset = s.counts[s.next] * s.frame.parameters.size() * sizeof(Parameters);
+    const size_t bytes = s.frame.parameters.size() * sizeof(Parameters);
+    const unsigned view = offset ? offset / bytes : 0;
+    const size_t pairedOffset = s.counts[s.next] * bytes;
     if (!(paired ? beginPair(s) : passWithFreshDepth(s, MTLLoadActionClear, output, !splits)))
         return false;
     const auto buffer = s.constants[s.next];
@@ -1019,7 +1070,9 @@ static bool renderView(Scene &s, bool general, id<MTLTexture> output, NSUInteger
         if (!last || last->cull != packet.cull)
             [enc setCullMode:packet.cull];
         if (!last || last->mesh != packet.mesh)
-            [enc setVertexBuffer:gpu.vertices offset:gpu.vertexOffset atIndex:0];
+            [enc setVertexBuffer:gpu.vertices
+                          offset:view && packet.earlier[view - 1] ? packet.earlier[view - 1] : gpu.vertexOffset
+                         atIndex:0];
         if (!last) {
             [enc setVertexBuffer:buffer offset:offset atIndex:1];
             [enc setFragmentBuffer:buffer offset:offset atIndex:0];
@@ -1041,6 +1094,8 @@ static bool renderView(Scene &s, bool general, id<MTLTexture> output, NSUInteger
         [enc drawIndexedPrimitives:MTLPrimitiveTypeTriangle indexCount:gpu.count
                          indexType:MTLIndexTypeUInt16 indexBuffer:gpu.indices indexBufferOffset:gpu.indexOffset];
         if (paired && !sharedParticle(packet.program)) {
+            if (const auto earlier = packet.earlier[s.counts[s.next] - 1])
+                [enc setVertexBufferOffset:earlier atIndex:0];
             [enc setVertexBufferOffset:offset + pairedOffset atIndex:1];
             [enc setFragmentBufferOffset:offset + pairedOffset atIndex:0];
             [enc drawIndexedPrimitives:MTLPrimitiveTypeTriangle indexCount:gpu.count
@@ -1145,7 +1200,7 @@ bool finish(Scene &s, SceneStats &stats, std::span<uint32_t> pixels) {
         if (pixels.empty()) {
             stats.views = s.counts[s.next];
             stats.paired = s.shared[s.next];
-            stats.moving = stats.views ? s.motion.moves.size() : 0;
+            stats.moving = stats.views ? s.motion.moves.size() + s.stats.moving : 0;
             s.published = nil;
             s.pending[s.next] = command;
             s.next = (s.next + 1) % std::size(s.pending);

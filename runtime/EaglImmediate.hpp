@@ -205,6 +205,18 @@ inline bool particleGeometry(play::Memory m, const Session &session, unsigned sp
     return run == runs;
 }
 
+// ProcessPCode copies the tracer vertices into rotating upload buffers.
+// Identify the renderer by the DrawTextured parameter block and its own
+// state and texture. Ordinary textured strips must never become tracers.
+inline unsigned tracerOwner(play::Memory m, unsigned params) {
+    const unsigned tracer = m.word(0x80330c20);
+    if (!m.contains(tracer, 220) || params != tracer + 0x58 ||
+        m.word(tracer + 0x18) != tracer + 0x50 || m.word(params + 52) != tracer + 0x90 ||
+        m.word(params + 44) != 0x80330b20)
+        return 0;
+    return tracer;
+}
+
 inline bool arrays(play::Memory m, const Session &s, uint32_t sp, unsigned pc, Draw &draw, Mesh &mesh) {
     const bool tex = pc == Textured;
     if (!m.ram || (!tex && pc != Gouraud) || !m.contains(sp, 200))
@@ -375,6 +387,10 @@ template<class System> void capture(System *system, unsigned pc) {
         pc == MshColor || pc == CptColor ? solid(m, ram, r[1], pc, draw, mesh, light, points) :
         pc == ParticleGeometry ? particleGeometry(m, *s, r[1], draw, mesh) :
         arrays(m, *s, r[1], pc, draw, mesh);
+    if (valid && pc == Textured && !draw.orthographic && mesh.vertices == 4)
+        draw.motionOwner = tracerOwner(m, m.word(r[1] + 8));
+    if (valid && pc == MshColor)
+        draw.motionOwner = modelOwner(m, r[1], r[27]);
     if (!valid)
         rejectImmediate(*cache->scene);
     else if (encode(*cache->scene, mesh, draw, ram,

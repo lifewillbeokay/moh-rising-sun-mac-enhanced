@@ -14,6 +14,7 @@ struct ParticleBatch {
     Mesh mesh;
     Draw draw{};
     uint32_t owner = 0;
+    std::array<uint32_t, MaxVertices / 4> seeds;
     struct Corner {
         float position[3], normal[3];
         std::array<uint8_t, 4> tint;
@@ -42,6 +43,9 @@ struct ParticleBatch {
                 return false;
         }
         owner = system;
+        draw.motionOwner = system;
+        if (m.contains(system, 0x150))
+            draw.birth = m.word(system + 0x14c); // CParticleSystem::startTicks
         return true;
     }
 
@@ -86,13 +90,19 @@ struct ParticleBatch {
         }
         std::memcpy(mesh.storage.get() + mesh.vertices * Stride, strip, sizeof(strip));
         mesh.vertices += 4;
+        // Render rebuilds each particle from a repeatable random stream.
+        // The seed follows a sprite even as older particles expire.
+        seeds[mesh.runs] = m.word(0x802c1c00);
         mesh.strips[mesh.runs++].count = 4;
         return true;
     }
 
     void flush(Scene &scene, Bytes ram) {
-        if (mesh.runs)
+        if (mesh.runs) {
+            mesh.seeds = {seeds.data(), mesh.runs};
             encode(scene, mesh, draw, ram);
+            mesh.seeds = {};
+        }
         // Each batch needs its own immutable range, even when the emitter
         // is the same and the previous GPU work is still in flight.
         mesh.gpu.reset();

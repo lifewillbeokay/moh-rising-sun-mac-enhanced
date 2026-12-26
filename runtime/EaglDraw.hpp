@@ -49,7 +49,22 @@ struct Draw {
     unsigned method = 0, block = 0, count = 0;
     unsigned depth = 0, blend = 0, alphaRef = 0, alphaFunc = 0, cull = 0;
     bool writeDepth = false, testAlpha = false, fog = false, specialLayer = false;
+    // Capture-only identities. Never forwarded to the shader or dereferenced on replay.
+    uint32_t motionOwner = 0, birth = 0;
 };
+
+// In the two GR8E69 Model::Draw primitive loops r27 holds the incoming
+// instance transform. Check the saved return address first, since static
+// scenery and other callers can reuse the very same material methods.
+inline unsigned modelOwner(play::Memory m, unsigned sp, unsigned transform) {
+    if (!m.contains(transform, 64) || !m.contains(sp, 4))
+        return 0;
+    const unsigned caller = m.word(sp);
+    if (!m.contains(caller, 8))
+        return 0;
+    const unsigned link = m.word(caller + 4);
+    return link == 0x801da3c8 || link == 0x801da440 ? transform : 0;
+}
 
 // For the campaign perspective projection, B = far / (far - near)
 // lies between 1 and 2. The game shifts depth by two bits, keeps the

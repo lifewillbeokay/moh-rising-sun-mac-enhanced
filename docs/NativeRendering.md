@@ -511,7 +511,13 @@ bytes still match. Each actor instance gets fresh lighting and bones.
 
 [Motion interpolation](../runtime/EaglMotion.hpp) matches rigid transforms and
 skin slots by the authored strip, position stream, material and lens.
-Repeated instances select the nearest unused pose. A discontinuous tick,
+[Actor and vehicle groups](../runtime/EaglObjects.hpp) use the instance
+bone palette or the validated model transform address. Within one group
+all strips and slots must match in order. A missing strip, a material or
+lens change, a large turn or a teleport holds the whole group at its
+current pose. The travel limit is independent of depth and uses the
+previous camera space where available. Anonymous geometry keeps the
+nearest unused pose rule. A discontinuous tick,
 camera cut, missing pose coverage or an unchanged scene
 suppresses interpolation. A scrolling texture can supply movement even
 when the camera and all model transforms are fixed. Two single-texture
@@ -521,8 +527,42 @@ lens, Metal image and translation rate. A step greater than 1/32 of a
 texture, rotation, a wrap, a replacement or a change of direction keeps
 the current coordinates. The extra views interpolate only the first
 texture matrix on eligible draws. The game frame keeps its original
-matrix. The current frame supplies sprite, particle and HUD geometry.
-Changes in those layers still run at game cadence.
+matrix. Screen sprites and HUD geometry stay at game cadence.
+
+[Particle and tracer history](../runtime/EaglEffects.hpp) tracks up to
+8,192 world quads per update. Emitter address, birth time, the per-sprite
+random seed, texture and UVs identify a particle even as older sprites
+expire. The bullet renderer shares its vertex streams across shots. Its
+strips must have a unique match in both directions, with compatible
+width, direction, length and forward travel. Missing, ambiguous and
+discontinuous matches keep the new positions. Only positions change in
+the intermediate copies. Real vertices, UVs, tint and simulation are
+untouched. If a whole packet's extra views cannot fit on the existing
+transient upload page, all views use the game's vertices for that packet.
+
+Run `python3 -m unittest discover -s tests -p test_eagl.py -v` for the
+[synthetic motion tests](../tests/eagl_objects.hpp). They exercise swaps
+between identical models, incomplete groups, particle birth and expiry,
+ambiguous shots, independent and paired Metal pixels, and the real
+resolve. Set `RISING_SUN_MOTION_REPORT=1` during Direct Adaptive
+playback to log moving groups, groups held, matched/seen quads, actual
+packet copies and whether each frame used the shared pass. A match
+alone does not mean the GPU had budget for an intermediate view.
+
+In muted Direct Adaptive replays on Apple silicon, the deck matched 311
+of 1,160 tracer strips and slot 3 matched 13 of 21 across the full
+runs. The original renderer rotates copies of its vertex streams. The
+[DrawTextured layout](https://github.com/kyleckroeger/moh-rising-sun-decomp/blob/0d49bf5cbf8bfd32357a7289de50552b5c204963/include/game/EAGLDraw.h#L147-L159)
+and observed GR8E69 parameter, texture and state pointers identify it
+across those copies. Unmatched shots stay at game cadence.
+
+The deck rendered 293 additional views across 319 scene records and
+copied 1,589 packets. Slot 3 recorded 260 actor and 903 rigid group
+matches across 284 scenes. A rigid match alone cannot identify a particular
+vehicle. The dense Pearl Harbor boat replay shared all 240 extra views
+and made no separate particle copies. The deck and boat both matched
+the original 151-update gameplay traces. The slot 3 replay matched the
+181-update player and soldier traces recorded before tracer recognition.
 
 At 60, 90 and 120 Hz, Metal can render one, two or three intermediate
 views. Each has its own constants and full-size resolve. The real frame
@@ -567,8 +607,8 @@ frame and the other stores the immediately preceding pose. The encoder
 renders earlier poses separately in chronological order. The synthetic
 60, 90 and 120 Hz tests compare the full resolve of every pose against
 independent draws. A coverage mask selects one
-pair for each pose. Eligible smoke billboards have the same positions
-and tint in both views, so their shader runs once with independent
+pair for each pose. Eligible smoke billboards keep the game's positions
+and tint in the shared pair, so their shader runs once with independent
 depth tests and blending at all four samples. This preserves partial
 occlusion at the ship and gun barrels. Keep early depth testing off
 for shaders that return a sample mask. On M1 a read-only depth test
