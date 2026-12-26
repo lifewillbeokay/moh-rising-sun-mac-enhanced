@@ -17,6 +17,9 @@ class NavigationTests(unittest.TestCase):
             ["c++", "-std=c++17", "-Wall", "-Wextra", "-Werror", src, "-o", cls.binary], check=True
         )
 
+    def test_legacy_and_flex_trigger_positions_at_memory_boundaries(self):
+        subprocess.run([self.binary, "trigger-layouts"], check=True)
+
     def test_buddy_expiry_cooldown_and_bounded_retry(self):
         subprocess.run([self.binary, "contact"], check=True)
 

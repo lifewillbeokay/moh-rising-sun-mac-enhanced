@@ -1196,10 +1196,33 @@ void moduleReturns(const char *file) {
 #endif
 } // namespace
 
+void triggerLayouts() {
+    std::vector<unsigned char> bytes(0x1800000);
+    Memory m{bytes.data()};
+    Point p{};
+    // Populate both representations at independent byte offsets. Poison the
+    // script pointer to catch following the wrong word in the trigger.
+    m.putWord(Base + 4, 0xdeadbeef);
+    m.putWord(Base + 8, Cells);
+    write(m, Cells + 0x10, {1, -2, 3});
+    write(m, Cells + 0x30, {4, 5, -6});
+    m.putWord(Base, 0x80000001);
+    assert(trigger(m, Base, p) && p.x == 1 && p.y == -2 && p.z == 3);
+    m.putWord(Base, 0xc0000001);
+    assert(trigger(m, Base, p) && p.x == 4 && p.y == 5 && p.z == -6);
+    m.putWord(Base + 8, 0x81800000 - 0x38);
+    assert(!trigger(m, Base, p)); // flex Z outside MEM1
+    m.putWord(Base, 0);
+    assert(trigger(m, Base, p));  // legacy XYZ still fits
+    assert(!trigger(m, 0x817ffff8, p));
+}
+
 int main(int argc, char **argv) {
     assert(argc == 2);
     std::string_view test(argv[1]);
-    if (test == "contact")
+    if (test == "trigger-layouts")
+        triggerLayouts();
+    else if (test == "contact")
         contact();
     else if (test == "yield")
         yield();

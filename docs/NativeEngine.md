@@ -100,3 +100,32 @@ scene appeared at 41 seconds. The smoke test recorded 2,142 frames and
 26 captures, including the main menu. That run also exercised 1,366
 device count queries. Coverage of the legacy position vector still
 comes solely from standalone and differential tests.
+
+## Guest layouts
+
+[InputLayout.hpp](../runtime/InputLayout.hpp) describes the event, controller
+slot and the readable prefix of the manager at the revision linked above.
+The count check covers the four bytes through the end of the containing
+word. The slot stride includes the 16 bytes following the last event.
+[TriggerLayout.hpp](../runtime/TriggerLayout.hpp) supplies the shared record
+for native dispatch, network crossings and mission progression. The
+[FlexProp format](https://github.com/kyleckroeger/moh-rising-sun-decomp/blob/0d49bf5cbf8bfd32357a7289de50552b5c204963/include/game/FlexProp.h#L23-L38)
+stores a transform after three words.
+[GetPosition](https://github.com/kyleckroeger/moh-rising-sun-decomp/blob/0d49bf5cbf8bfd32357a7289de50552b5c204963/src/flexprop/flexprop.cpp#L259-L265)
+uses the last three transform components. Dispatch still hands off the
+address of the inline wrapper. Navigation follows its pointer to the format.
+
+These types describe byte positions. Only fixed-width fields, byte gaps
+and nested records contribute to the layout. Use the existing big-endian
+helpers to access memory. Keep guest stack frames, code addresses and
+mission-specific values separate. Check record sizes and offsets at compile
+time and populate test memory independently from the production types.
+The controller fixture tests both ends of the event table, a manager
+ending exactly at the end of RAM and a truncated manager. The navigation
+fixture switches position formats without changing the pointer and tests
+a truncated FlexProp.
+
+After the layout change, muted offscreen replays of the deck and Fall of
+the Philippines each matched all 151 registered action updates at 16:9
+with Direct and Adaptive. The independent fresh-card boot recorded 1,392
+frames and 19 captures. These checks used the signed Enhanced app.
