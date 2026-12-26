@@ -11,7 +11,13 @@ enum Mode { Browse, Listening, Conflict, ConfirmReset, ConfirmSave };
 // only after a complete assignment under Session::mutex.
 struct Options {
     enum { Sensitivity = Count, InvertY, Aiming, Zoom, CycleWheel, CrouchMode, Restore };
-    enum { FitWindow = 12, Anisotropy, SmoothMotion, Renderer, DisplayRows };
+    enum { StickDeadZone = Buttons, LookSensitivity, PadCrouchMode, PadRestore };
+    enum {
+        Resolution, FitWindow, FullScreen, Aspect, FieldOfView,
+        AntiAliasing, Anisotropy, MediaFilter,
+        DynamicHUD, InputHints, AutoPause, ShowFPS, PerformancePanel,
+        GameTiming, SmoothMotion, Renderer, DisplayRows
+    };
     // Size the visible 640 × 448 frame inside the selected aspect, using
     // physical pixels. Apply only on request, never in response to FPS.
     static int fitWindow(double width, double height, int aspect) {
@@ -37,7 +43,33 @@ struct Options {
             return DisplayRows;
         if (page == Saves)
             return 12;
-        return Buttons + 3; // Dead zone, look sensitivity and restore
+        return PadRestore + 1;
+    }
+    bool crouchRow(int index) const {
+        return (page == KeyboardMouse && index == CrouchMode) ||
+               (page == Controller && index == PadCrouchMode);
+    }
+    // Jump to a section without changing the setting under the cursor.
+    // Arrow keys and scrolling still traverse the entire tab.
+    int sections() const {
+        return page == Display ? 4 : page == KeyboardMouse ? 3 : page == Controller ? 2 : 1;
+    }
+    int sectionStart(int index) const {
+        if (page == Display)
+            return std::array<int, 4>{Resolution, AntiAliasing, DynamicHUD, GameTiming}[index];
+        if (page == KeyboardMouse)
+            return std::array<int, 3>{A, Forward, Sensitivity}[index];
+        return index ? int(StickDeadZone) : int(A);
+    }
+    int section() const {
+        int index = 0;
+        while (index + 1 < sections() && row >= sectionStart(index + 1))
+            ++index;
+        return index;
+    }
+    void jump(int index) {
+        if (mode == Browse && index >= 0 && index < sections())
+            row = first = sectionStart(index);
     }
     void select(Page next) {
         *this = Options{};
@@ -96,10 +128,14 @@ struct Options {
             const auto next = std::upper_bound(values.begin(), values.end(), value);
             value = next == values.end() ? values.front() : *next;
         };
-        if (page == Controller) {
-            if (row == Buttons)
+        if (crouchRow(row)) {
+            auto &hold = page == Controller ? in.padHoldCrouch : in.holdCrouch;
+            hold = !hold;
+            in.stance = {};
+        } else if (page == Controller) {
+            if (row == StickDeadZone)
                 advance(in.deadzone, zones);
-            else if (row == Buttons + 1)
+            else if (row == LookSensitivity)
                 advance(in.lookGain, gains);
         } else if (page == KeyboardMouse) {
             if (row == Sensitivity)
@@ -109,9 +145,6 @@ struct Options {
             else if (row == CycleWheel) {
                 in.wheelEnabled = !in.wheelEnabled;
                 in.wheel = {};
-            } else if (row == CrouchMode) {
-                in.holdCrouch = !in.holdCrouch;
-                in.stance = {};
             } else if (row == Aiming || row == Zoom) {
                 if (row == Aiming)
                     in.native = !in.native;
@@ -133,6 +166,8 @@ struct Options {
             break;
         case Controller:
             in.mapping = DefaultPad;
+            in.padHoldCrouch = false;
+            in.stance = {};
             in.deadzone = Input{}.deadzone;
             in.lookGain = Input{}.lookGain;
             break;
