@@ -296,3 +296,11 @@ submission and before Metal upload, in both runs. Check for previews
 during onset and sustained turns and none during rests or in the disabled
 control. The stick trace reports the camera, player and proposed turn.
 Mouse consumption and residual fields do not measure controller latency.
+
+A muted slot 4 replay in Midnight Raid on Guadalcanal covered updates
+12292–12492 inclusive on Direct with Adaptive, 3× and 2× MSAA. With
+simulated mouse aiming selected, all 100 nonzero stick samples produced
+previews and all 101 rest samples stayed still. The disabled control
+produced none. Both runs returned the same 19 campaign fields at every
+update. This checks synthetic input and rendering behavior. Measuring
+Bluetooth or physical input-to-display latency requires a hardware test.
