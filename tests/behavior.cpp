@@ -240,6 +240,100 @@ void hotel(Fixture &f) {
     }
 }
 
+constexpr Address Point = Stack + 24, Destination = Scene + 0x220;
+
+void stoppedTank(Fixture &f) {
+    hotel(f);
+    auto m = f.m;
+    m.putWord(Tank + 0xb0, 0);
+    m.putWord(Tank + 0xb8, 0);
+    m.putWord(Tank + 0x5e8, 0); // attack starts after the search
+    m.put(Tank + 0x698, 30);
+    m.put(Tank + 0x730, 150);
+    m.putWord(Stack + 16, Marker);
+    m.put(Point, 31);
+    m.put(Destination, 1.8f);
+}
+
+void tankArrivalRange() {
+    Fixture f;
+    stoppedTank(f);
+    auto &cpu = f.cpu;
+    auto m = f.m;
+    cpu.pc = FieldOfView;
+    cpu.lr = MarkerSightReturn;
+    cpu.gpr[3] = Tank;
+    cpu.gpr[4] = Point;
+    cpu.gpr[31] = Marker;
+    cpu.fpr[2] = 1.22;
+    auto check = [&](bool allow, float range = 30) {
+        const auto before = counters.tankArrivals;
+        cpu.fpr[1] = range;
+        assert(!intercept(cpu) && cpu.pc == FieldOfView && !cpu.downcount);
+        assert(cpu.fpr[1] == (allow ? 32 : range) && cpu.fpr[2] == 1.22);
+        assert(counters.tankArrivals == before + allow);
+    };
+    const auto before = f.ram;
+    check(true);
+    assert(f.ram == before);
+    check(false, 29);
+    m.put(Destination, 1); // marker exactly 30 units from the endpoint
+    check(true);
+    m.put(Destination, 0.99f);
+    check(false);
+    m.put(Destination, 1.99f);
+    check(true);
+    m.put(Destination, 2);
+    check(false);
+    m.put(Destination, 2.01f);
+    check(false);
+    m.put(Destination, 1.8f);
+    m.put(Destination + 8, 1);
+    check(false); // vertical separation counts toward arrival
+    m.put(Destination + 8, 0);
+    m.put(Point, 30);
+    check(false); // already within the normal range
+    m.put(Point, 31);
+    auto reject = [&](Address field, unsigned value) {
+        const auto saved = m.word(field);
+        m.putWord(field, value);
+        check(false);
+        m.putWord(field, saved);
+    };
+    reject(Scene + 0x12c, 4); // moving toward the endpoint
+    reject(Scene + 0xe0, Buddy); // active spline
+    reject(Scene + 0x100, 0x3f800000); // nonzero speed
+    reject(Tank + 0x730, 0);
+    reject(Tank + 0x698, 0);
+    reject(Tank + 0xb4, Player);
+    reject(Tank + 0x598, 0x01070000);
+    reject(Church + 0x60, Marker + 0x81);
+    reject(Marker + 0x60, Church + 0x81);
+    reject(Marker + 0x44, 0);
+    reject(Marker + 0x20, Buddy);
+    reject(Stack + 16, 0);
+    reject(Scene + 0xb4c, 0);
+    reject(Tank + 0x7a0, 0x817ffffc);
+    reject(Destination, 0x7fc00000);
+    reject(Point, 0x7f800000);
+    reject(0x802c1b30, 1);
+    reject(0x802c1b3c, 2);
+    for (unsigned reg : {1, 3, 4, 5, 6, 31}) {
+        const auto saved = cpu.gpr[reg];
+        cpu.gpr[reg] = 0x817ffffc;
+        check(false);
+        cpu.gpr[reg] = saved;
+    }
+    cpu.lr = 0x800db4e0; // actor search
+    check(false);
+    cpu.lr = MarkerSightReturn;
+    tankArrivalEnabled = false;
+    check(false);
+    tankArrivalEnabled = true;
+    check(true);
+    assert(before == f.ram);
+}
+
 void tankAim() {
     Fixture f;
     hotel(f);
@@ -340,7 +434,8 @@ void zones() {
 void guards() {
     Fixture f;
     auto &cpu = f.cpu;
-    for (auto pc : {TimerAccepted, TriggerEvent, ProcessEvent, HearingRange, GunnerRange, EnterArea, ExitArea, TankAfterStatus}) {
+    for (auto pc : {TimerAccepted, TriggerEvent, ProcessEvent, HearingRange, GunnerRange,
+                    EnterArea, ExitArea, FieldOfView, TankAfterStatus}) {
         assert(boundary(pc) && !dispatch::routed(pc));
         assert(dispatch::NeedsYieldCheck.at((pc - dispatch::FirstChunk) >> 12));
     }
@@ -593,6 +688,60 @@ void translated(const char *file) {
         assert(!leave(103, -5.01f, rotate) && !leave(103, 1, rotate));
     }
 
+    // Run the original marker call through the range, cone and occlusion
+    // checks. Supply the turret view and the environment ray results.
+    stoppedTank(f);
+    constexpr Address Look = 0x80004000;
+    m.putWord(Tank + 0x72c, Record);
+    m.putWord(Record + 112, 0);
+    m.putWord(Record + 116, Look);
+    m.put(Tank + 0x6a8, 1.222f);
+    m.put(0x802a26d8, 0.001f);
+    m.put(0x802a2790, 1);
+    m.put(0x802a2798, 1);
+    m.put(0x802a279c, 0.8f);
+    m.put(0x802a27a4, 0.8f);
+    m.put(0x802a27a8, 1.2f);
+    auto visible = [&](bool enabled, float facing, bool blocked, unsigned expectedRays) {
+        tankArrivalEnabled = enabled;
+        begin(0x800db65c);
+        cpu.gpr[28] = Tank;
+        cpu.gpr[30] = Point;
+        cpu.gpr[31] = Marker;
+        unsigned rays = 0;
+        for (int i = 0; i < 100 && cpu.pc != MarkerSightReturn; ++i) {
+            if (boundary(cpu.pc))
+                assert(!intercept(cpu));
+            if (cpu.pc == Look) {
+                for (unsigned j : {0, 4, 8}) {
+                    m.put(cpu.gpr[4] + j, j == 0 ? facing : 0);
+                    m.put(cpu.gpr[5] + j, 0);
+                }
+            } else if (cpu.pc == 0x800d88a4) {
+                assert(m.number(cpu.gpr[3]) == 0 && m.number(cpu.gpr[4]) == m.number(Point));
+                ++rays;
+                cpu.gpr[3] = blocked;
+            } else if (cpu.pc == 0x80270538 || cpu.pc == 0x80270840) {
+                cpu.fpr[1] = cpu.pc == 0x80270538 ? std::sqrt(cpu.fpr[1]) : std::cos(cpu.fpr[1]);
+            } else {
+                assert(module->dispatch(&cpu, cpu.pc) && !cpu.exception);
+                continue;
+            }
+            cpu.pc = cpu.lr;
+        }
+        assert(cpu.pc == MarkerSightReturn && rays == expectedRays);
+        return cpu.gpr[3];
+    };
+    assert(!visible(false, 1, false, 0));
+    assert(visible(true, 1, false, 1));
+    assert(!visible(true, -1, false, 0));
+    assert(!visible(true, 1, true, 2));
+    m.putWord(Tank + 0x5e8, 8); // original vision disable
+    assert(!visible(true, 1, false, 0));
+    m.putWord(Tank + 0x5e8, 0);
+    m.put(Point, 30);
+    assert(visible(false, 1, false, 1) && visible(true, 1, false, 1));
+
     // Run the original UpdateStatus call, flag check, aim copies and epilogue.
     hotel(f);
     m.put(Tank + 0x730, 1);
@@ -665,6 +814,8 @@ int main(int argc, char **argv) {
         gunfireRange();
     else if (test == "gunner")
         gunnerDistance();
+    else if (test == "arrival")
+        tankArrivalRange();
     else if (test == "tank")
         tankAim();
     else if (test == "zones")

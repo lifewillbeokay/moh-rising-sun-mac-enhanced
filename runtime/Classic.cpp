@@ -938,6 +938,7 @@ int run(const std::vector<fs::path> &discs, const Options &options) {
         enhanced::behavior::hearingEnabled = !std::getenv("RISING_SUN_ORIGINAL_HEARING");
         enhanced::behavior::gunnerEnabled = !std::getenv("RISING_SUN_ORIGINAL_GUNNER");
         enhanced::behavior::zonesEnabled = !std::getenv("RISING_SUN_ORIGINAL_ZONES");
+        enhanced::behavior::tankArrivalEnabled = !std::getenv("RISING_SUN_ORIGINAL_TANK_ARRIVAL");
         enhanced::behavior::tankAimEnabled = !std::getenv("RISING_SUN_ORIGINAL_TANK_AIM");
         enhanced::progression::counters = {};
         enhanced::progression::gatesEnabled = !std::getenv("RISING_SUN_ORIGINAL_GATES");
@@ -1184,9 +1185,11 @@ int run(const std::vector<fs::path> &discs, const Options &options) {
             std::fprintf(stderr, "[scoring] shells=%u contacts=%u restored=%u suppressed=%u untracked=%u\n",
                          score.shells, score.contacts, score.restored, score.suppressed, score.untracked);
             const auto &behavior = enhanced::behavior::counters;
-            std::fprintf(stderr, "[behavior] snapshots=%u fallbacks=%u staleSources=%u distances=%u overlaps=%u tankAims=%u gunfire=%u\n",
+            std::fprintf(stderr, "[behavior] snapshots=%u fallbacks=%u staleSources=%u "
+                                 "distances=%u overlaps=%u tankAims=%u gunfire=%u tankArrivals=%u\n",
                          behavior.snapshots, behavior.fallbacks, behavior.staleSources,
-                         behavior.distances, behavior.overlaps, behavior.tankAims, behavior.gunfire);
+                         behavior.distances, behavior.overlaps, behavior.tankAims, behavior.gunfire,
+                         behavior.tankArrivals);
             const auto &mission = enhanced::progression::counters;
             std::fprintf(stderr, "[progression] duplicates=%u gates=%u resumes=%u grazes=%u tracks=%u doors=%u\n",
                          mission.duplicates, mission.gates, mission.resumes, mission.grazes,

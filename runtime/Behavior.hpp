@@ -11,20 +11,22 @@ using Address = std::uint32_t;
 
 // GR8E69 rev 0. All persistent state belongs to the guest checkpoint.
 inline bool hearingEnabled = true, gunnerEnabled = true, zonesEnabled = true, tankAimEnabled = true;
-inline bool gunfireEnabled = true;
+inline bool gunfireEnabled = true, tankArrivalEnabled = true;
 struct Counters {
     unsigned snapshots = 0, fallbacks = 0, staleSources = 0, distances = 0, overlaps = 0;
-    unsigned tankAims = 0, gunfire = 0;
+    unsigned tankAims = 0, gunfire = 0, tankArrivals = 0;
 };
 inline Counters counters; // CPU thread only
 
 constexpr Address TimerAccepted = 0x8011e0c4, TriggerEvent = 0x800f6d90, ProcessEvent = 0x8011dcc8,
                   GunnerRange = 0x800e398c, EnterArea = 0x800e5608, ExitArea = 0x800e561c;
 constexpr Address HearingRange = 0x800f4294;
+constexpr Address FieldOfView = 0x800db800, MarkerSightReturn = 0x800db678;
 constexpr Address TankAfterStatus = 0x800de51c, TankCheckFlag = 0x800de540;
 constexpr bool boundary(Address pc) {
     return pc == HearingRange || pc == TimerAccepted || pc == TriggerEvent || pc == ProcessEvent ||
-           pc == GunnerRange || pc == EnterArea || pc == ExitArea || pc == TankAfterStatus;
+           pc == GunnerRange || pc == EnterArea || pc == ExitArea ||
+           pc == FieldOfView || pc == TankAfterStatus;
 }
 
 constexpr Address Threat = 0x8031d040, Pool = 0x80326d00;
@@ -158,18 +160,56 @@ inline bool triggerNamed(Memory m, Address script, const char (&expected)[N]) {
            !std::memcmp(m.ram + (name - 0x80000000), expected, N);
 }
 
-// CAITankObject::Update tests only the actor pointer. ChooseTargetByID
-// also accepts a location, which sets both aim vectors and clears the actor.
-// Limit this alternate path to the hotel encounter in Fall of the Philippines.
-inline bool hotelTankAim(Memory m, Address ai) {
+// Only the hostile hotel tank and the live town-square location in Fall
+// of the Philippines. A selected actor always takes priority.
+inline Address hotelTankScene(Memory m, Address ai, Address marker) {
     if (!Memory::contains(ai, 0x7a4) || (m.word(ai + 0x598) >> 16) != 0x0207 ||
-        m.word(ai + 0xb0) != 1 || m.word(ai + 0xb4) || !(m.word(ai + 0x5e8) & 2))
-        return false;
-    const auto scene = m.word(ai + 0x7a0), marker = m.word(ai + 0xb8);
+        m.word(ai + 0xb4))
+        return 0;
+    const auto scene = m.word(ai + 0x7a0);
     if (!Memory::contains(scene, 0xbec) || m.word(scene + 0xb4c) != ai ||
         !triggerNamed(m, m.word(ai + 12), "AO_Mech_JPN_Tank_Church") ||
         !triggerNamed(m, marker, "AO_Location_Target_Town_Square_JPN") ||
         m.word(m.word(marker + 8) + 4) != marker || m.word(marker + 0x20))
+        return 0;
+    return scene;
+}
+
+// SearchNonAITargetsInFieldOfView passes a registered location on its stack.
+// The actor search calls the same function from a different address.
+template <class Guest> void tankArrival(Guest &cpu, Memory m) {
+    constexpr float Range = 30.f, Arrival = 2.f;
+    const auto sp = cpu.gpr[1], ai = cpu.gpr[3], point = cpu.gpr[4], marker = cpu.gpr[31];
+    if (cpu.lr != MarkerSightReturn || cpu.fpr[1] != Range || cpu.gpr[5] || cpu.gpr[6] ||
+        !Memory::contains(sp, 0x28) || point != sp + 24 || m.word(sp + 16) != marker)
+        return;
+    const auto scene = hotelTankScene(m, ai, marker);
+    // Final arrival clears the path, speed and movement state, retaining pathDest.
+    if (!scene || m.word(scene + 0xe0) || m.number(scene + 0x100) != 0 ||
+        m.word(scene + 0x12c) || !(m.number(ai + 0x730) > 0) || m.number(ai + 0x698) != Range)
+        return;
+
+    auto squared = [&](Address a, Address b) {
+        const float x = m.number(a) - m.number(b);
+        const float y = m.number(a + 4) - m.number(b + 4);
+        const float z = m.number(a + 8) - m.number(b + 8);
+        return x * x + y * y + z * z;
+    };
+    const auto position = ai + 0x30, destination = scene + 0x220;
+    if (squared(position, destination) < Arrival * Arrival &&
+        squared(destination, point) <= Range * Range && squared(position, point) > Range * Range) {
+        // The marker is in range from the endpoint. Allow just this distance
+        // check to pass. The actual turret still supplies the cone and sight rays.
+        cpu.fpr[1] = Range + Arrival;
+        ++counters.tankArrivals;
+    }
+}
+
+// CAITankObject::Update tests only the actor pointer. ChooseTargetByID
+// also accepts a location, which sets both aim vectors and clears the actor.
+inline bool hotelTankAim(Memory m, Address ai) {
+    if (!Memory::contains(ai, 0x7a4) || m.word(ai + 0xb0) != 1 || !(m.word(ai + 0x5e8) & 2) ||
+        !hotelTankScene(m, ai, m.word(ai + 0xb8)))
         return false;
     for (unsigned i : {0u, 4u, 8u})
         if (!std::isfinite(m.number(ai + 0xe0 + i)) || !std::isfinite(m.number(ai + 0x110 + i)))
@@ -254,6 +294,10 @@ template <class Guest> bool intercept(Guest &cpu) {
         if (cpu.lr == ProcessEvent && Memory::contains(record, 40) &&
             soundEvent(m.word(record + 16) >> 16) && m.word(record + 32) == 1)
             validateSource(m, m.word(record + 20));
+        break;
+    case FieldOfView:
+        if (tankArrivalEnabled)
+            tankArrival(cpu, m);
         break;
     case TankAfterStatus:
         if (tankAimEnabled && cpu.lr == TankAfterStatus && hotelTankAim(m, record)) {
