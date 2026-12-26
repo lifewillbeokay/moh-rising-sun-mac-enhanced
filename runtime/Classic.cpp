@@ -12,6 +12,7 @@
 #include "Behavior.hpp"
 #include "Progression.hpp"
 #include "Companions.hpp"
+#include "Campaign.hpp"
 #include "CollisionProbes.hpp"
 #include "CoverClearance.hpp"
 #include "Scoring.hpp"
@@ -327,7 +328,7 @@ static void connect_input(enhanced::Session &session) {
                 auto &in = session.input;
                 pad = in.poll(std::chrono::duration<double>(now).count(), session.onFoot);
                 if (session.profiling)
-                    pad = enhanced::replayPad(session.logical, session.actionStart);
+                    pad = enhanced::campaign::controls(session.logical, session.actionStart, session.campaignSeed);
                 // Cross the topside trigger in the private first-person
                 // fixture so the timed messages overlap on screen.
                 if (session.featureTest && session.logical >= 2073 && session.logical < 2113)
@@ -389,10 +390,12 @@ struct Probe {
                          desktop->cpuTenths.load(), system.GetCoreTiming().GetOverclock(),
                          Config::Get(Config::MAIN_SYNC_GPU_OVERCLOCK));
         if (desktop && desktop->replay && mission &&
-            (desktop->featureTest || desktop->requestedAspect)) {
+            (desktop->featureTest || desktop->profiling || desktop->requestedAspect)) {
             enhanced::play::Memory mem{system.GetMemory().GetRAM()};
             const auto p = mem.player();
             if (desktop->profiling) {
+                if (desktop->campaignTrace)
+                    enhanced::campaign::record(mem, p, logical, desktop->activeAspect, desktop->campaignSeed);
                 const auto progress = mem.progress();
                 std::fprintf(stderr,
                              "[scenario] update=%u map=%u level=%u shots=%u timer=%u ammo=%d "
@@ -933,6 +936,14 @@ int run(const std::vector<fs::path> &discs, const Options &options) {
             if (auto restored = enhanced::saves::recover(options.support / "GC/USA" / name))
                 std::fprintf(stderr, "[enhanced] recovered %d card files\n", restored);
         enhanced::configure(desktop);
+        if (desktop.profiling) {
+            if (const auto *ratio = std::getenv("RISING_SUN_CAMPAIGN_RATIO")) {
+                desktop.campaignTrace = true;
+                desktop.requestedAspect = desktop.aspect = std::clamp(std::atoi(ratio), 0, 3);
+                if (const auto *seed = std::getenv("RISING_SUN_CAMPAIGN_SEED"))
+                    desktop.campaignSeed = std::strtoul(seed, nullptr, 10);
+            }
+        }
         enhanced::scoring::counters = {};
         enhanced::scoring::enabled = !std::getenv("RISING_SUN_ORIGINAL_HIT_CREDIT");
         enhanced::behavior::counters = {};
@@ -1107,7 +1118,7 @@ int run(const std::vector<fs::path> &discs, const Options &options) {
                     return;
                 const auto n = play.logical;
                 if (desktop.profiling && desktop.actionStart) {
-                    const auto expected = enhanced::replayPad(n, desktop.actionStart);
+                    const auto expected = enhanced::campaign::controls(n, desktop.actionStart, desktop.campaignSeed);
                     unsigned evidence = 0;
                     if (expected.y && s8(pad[3]) > 0)
                         evidence |= 1;

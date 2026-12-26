@@ -8,6 +8,7 @@
 #include "../runtime/Saves.hpp"
 #include "../runtime/Performance.hpp"
 #include "../runtime/CodeRanges.hpp"
+#include "../runtime/Campaign.hpp"
 #include "../runtime/Xfb.hpp"
 #include "../runtime/Gather.hpp"
 #include "../runtime/Interrupts.hpp"
@@ -1330,7 +1331,46 @@ void testMedia() {
     assert(planes.classify(1) == Media::None);
 }
 
+static void testCampaign() {
+    // Repeated pad reads never advance the burst. Setting the seed to
+    // zero recovers the exact original script, including neutral cases.
+    assert(campaign::controls(100, 101, 10).buttons == Pad{}.buttons);
+    assert(campaign::controls(101, 101, 10).buttons[RightTrigger]);
+    assert(!campaign::controls(121, 101, 10).buttons[RightTrigger]);
+    assert(campaign::controls(160, 101, 0).cx == replayPad(160, 101).cx);
+    const auto initial = campaign::controls(151, 101, 10);
+    bool changed = false;
+    for (unsigned seed = 1; seed < 50; ++seed)
+        changed |= campaign::controls(151, 101, seed).cx != initial.cx;
+    assert(changed && initial.cx == campaign::controls(151, 101, 10).cx);
+
+    std::vector<unsigned char> ram(0x1800000);
+    play::Memory m{ram.data()};
+    constexpr unsigned a = 0x80500000, b = a + 0x2000;
+    m.putWord(0x802c344c, a);
+    m.putWord(a, b);
+    m.putWord(a + 0x598, 0x01040000);
+    m.putWord(b + 0x598, 0x02040000);
+    m.put(a + 0x730, 10.f);
+    m.put(b + 0x730, 2.f);
+    m.putWord(a + 0x378, a + 0xd10);
+    m.putWord(b + 0x1ec, 1);
+    auto read = [&] { campaign::Snapshot s; s.read(m); return s; };
+    auto base = read();
+    assert(base.valid && base.living == 2 && base.friendly == 1 && base.moving == 1 && base.cover == 1);
+    m.put(a + 0x34, 1.25f);
+    assert(read().positions != base.positions && read().decisions == base.decisions);
+    m.put(b + 0x730, 0.f);
+    assert(read().decisions != base.decisions && read().living == 1 && !read().moving);
+    m.putWord(b, a);
+    assert(!read().valid);
+    m.putWord(b, 0);
+    m.put(a + 0x30, NAN);
+    assert(!read().valid);
+}
+
 int main() {
+    testCampaign();
     testBudget();
     testControllerCapture();
     testLookGain();
