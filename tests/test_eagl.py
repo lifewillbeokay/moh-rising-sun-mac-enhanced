@@ -32,6 +32,12 @@ class EaglTests(unittest.TestCase):
             self.skipTest(f"No compatible Metal device for {mode}")
         result.check_returncode()
 
+    def test_ammo_icons_match_reference_margins_across_aspects(self):
+        self.exercise("ammo-icons")
+
+    def test_ammo_digits_and_weapon_name_match_reference_across_aspects(self):
+        self.exercise("ammo-text")
+
     def test_perspective_and_orthographic_pixel_center_on_both_axes(self):
         self.exercise("pixel-centers")
 

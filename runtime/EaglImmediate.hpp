@@ -65,11 +65,7 @@ inline bool projection(play::Memory m, const Session &s, Draw &draw) {
     return true;
 }
 
-struct Vertex {
-    float x, y, z;
-    uint32_t color;
-    float u, v;
-};
+using Vertex = presentation::HudVertex;
 static_assert(sizeof(Vertex) == 24 && offsetof(Vertex, color) == 12);
 
 inline bool allocate(Mesh &mesh, unsigned count, unsigned run, bool textured) {
@@ -250,9 +246,7 @@ inline bool arrays(play::Memory m, const Session &s, uint32_t sp, unsigned pc, D
     if (count <= local.size()) {
         auto *bytes = reinterpret_cast<uint8_t *>(local.data());
         if (tex && draw.orthographic) {
-            if (m.word(state) == 0x90)
-                presentation::anchorCompass(s, bytes, count);
-            else if (count == 4)
+            if (!presentation::anchorHud(s, bytes, count) && count == 4)
                 presentation::expandPanel(presentation::panel, bytes, 12);
         } else if (!tex && draw.orthographic && count == 4) {
             std::array<uint8_t, 64> compact;
@@ -314,6 +308,15 @@ inline bool text(play::Memory m, const Session &s, unsigned font, unsigned entri
     const float iw = m.number(font + 68), ih = m.number(font + 64);
     if (!(iw > 0 && ih > 0))
         return false;
+    // Validate the whole run in GX quad order. Never shift just the
+    // beginning of a longer string. Large non-HUD runs stream as before.
+    std::array<Vertex, 4 * presentation::MaxHudGlyphs> run;
+    const bool layout = count <= presentation::MaxHudGlyphs && presentation::hudMarginShift(s) != 0;
+    auto emit = [&](unsigned i, const Vertex *q) {
+        // Keep the original top-left to bottom-right diagonal in Metal.
+        return write(mesh, 4 * i, q[1]) && write(mesh, 4 * i + 1, q[2]) &&
+               write(mesh, 4 * i + 2, q[0]) && write(mesh, 4 * i + 3, q[3]);
+    };
     for (unsigned i = 0; i < count; ++i, entries += 12) {
         const auto address = m.word(entries);
         if (address < Base || address > Base + 0x1800000 - 12)
@@ -324,15 +327,23 @@ inline bool text(play::Memory m, const Session &s, unsigned font, unsigned entri
         const float w = g[2] + 1.f, h = g[3] + 1.f;
         const float u = u16be(g + 4) + m.number(font + 52);
         const float v = u16be(g + 6) + m.number(font + 48);
-        // The original quad diagonal runs from top left to bottom right.
         const float right = x + w * sx, bottom = y + h * sy;
         const float u0 = (u - .5f) * iw, v0 = (v - .5f) * ih;
         const float u1 = (u + w - .5f) * iw, v1 = (v + h - .5f) * ih;
-        if (!write(mesh, 4 * i, {right, y, z, rgba, u1, v0}) ||
-            !write(mesh, 4 * i + 1, {right, bottom, z, rgba, u1, v1}) ||
-            !write(mesh, 4 * i + 2, {x, y, z, rgba, u0, v0}) ||
-            !write(mesh, 4 * i + 3, {x, bottom, z, rgba, u0, v1}))
+        Vertex local[4];
+        auto *q = layout ? run.data() + 4 * i : local;
+        q[0] = {x, y, z, rgba, u0, v0};
+        q[1] = {right, y, z, rgba, u1, v0};
+        q[2] = {right, bottom, z, rgba, u1, v1};
+        q[3] = {x, bottom, z, rgba, u0, v1};
+        if (!layout && !emit(i, q))
             return false;
+    }
+    if (layout) {
+        presentation::anchorHud(s, reinterpret_cast<uint8_t *>(run.data()), 4 * count);
+        for (unsigned i = 0; i < count; ++i)
+            if (!emit(i, run.data() + 4 * i))
+                return false;
     }
     return true;
 }

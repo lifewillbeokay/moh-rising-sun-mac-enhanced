@@ -471,9 +471,7 @@ function(enhanced_menu_quad)
         decl.texcoords[0].type == ComponentFormat::Float && decl.texcoords[0].components == 2 &&
         m_cur_buffer_pointer - m_base_buffer_pointer == 24 * count)
     {
-      const auto& session = *enhanced::play::session;
-      if (!enhanced::presentation::anchorCompass(session, m_base_buffer_pointer, count))
-        enhanced::presentation::anchorAmmo(session, m_base_buffer_pointer, count);
+      enhanced::presentation::anchorHud(*enhanced::play::session, m_base_buffer_pointer, count);
     }
   }
   if (enhanced::play::session &&
