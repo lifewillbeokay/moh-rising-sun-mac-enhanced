@@ -42,8 +42,23 @@ hit check covers 24 bytes of a 32-byte event. Opaque regions have no new
 interpretation. The last 12 bytes after the projectile trail pointer hold
 [Enhanced's existing shot and target bookkeeping](Scoring.md). These
 fields have no assigned meaning in the original game. Instruction
-addresses, save serialization and the camera's internal layout remain
-outside these records.
+addresses and save serialization remain outside these records.
+
+The player's [embedded camera](https://github.com/kyleckroeger/moh-rising-sun-decomp/blob/0d49bf5cbf8bfd32357a7289de50552b5c204963/include/game/PlayerObject.h#L439-L441)
+starts at `+0x1150`. Within that [camera](https://github.com/kyleckroeger/moh-rising-sun-decomp/blob/0d49bf5cbf8bfd32357a7289de50552b5c204963/include/game/Camera.h#L24-L33)
+the local-to-world matrix begins at `+0x50`. The [forward and eye vectors](https://github.com/kyleckroeger/moh-rising-sun-decomp/blob/0d49bf5cbf8bfd32357a7289de50552b5c204963/src/camera/camera.cpp#L83-L93)
+occupy rows 1 and 3. [Companion sightlines](../runtime/Companions.hpp)
+read those rows and pass the same eye address to the visibility test.
+The [translated fixture](../tests/navigation.cpp) gives the rows different
+values and compares each component to the original `CCamera::GetForward`
+at `0x8012be90` and `CCamera::GetPosition` at `0x8012bdf0`.
+
+The [native accessor](../runtime/Native.hpp) uses the same camera definition
+for position, right, forward and up. Each matrix row has four lanes. Only
+XYZ goes to the caller. The [native fixture](../tests/native.cpp) seeds
+the fourth lane and the word after the destination with different values,
+then verifies both remain intact while the two stack copies get the
+original padding constant.
 
 The translated factory wrapper at `0x80150154` saves its link register
 at `r1 + 12` after reserving eight bytes. The 16-byte stack check includes
@@ -68,3 +83,10 @@ Pete checkpoints each matched 151 action updates against the earlier
 baseline using 16:9 Direct and Adaptive. This comparison includes
 position, facing, player input, ammo, shots, timer and soldier state.
 The replay windows do not establish final medal outcomes.
+
+After switching the camera readers, both original accessors passed the
+translated comparison. The camera, companion sightline, collision and
+render fixtures passed AddressSanitizer and UndefinedBehaviorSanitizer.
+The signed app reached the main menu from a fresh card and repeated the
+[nine checkpoint comparison](WorldLayout.md#integrated-replay-check)
+with all 1,359 updates matching.

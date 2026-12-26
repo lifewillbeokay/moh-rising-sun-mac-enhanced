@@ -88,11 +88,15 @@ void cameraTests() {
         mem.put(src, -1.5f);
         mem.putWord(src + 4, 0x80000000);
         mem.put(src + 8, 3.25f);
+        mem.put(src + 12, 99.f);
+        mem.putWord(Output + 12, 0xaabbccdd);
         mem.put(0x802a768c + 4 * i, 1.f);
         assert(handle(cpu));
         assert(cpu.pc == 0x80100000 && cpu.downcount == -20 && cpu.gpr[3] == src);
         assert(cpu.fpr[12] == -1.5 && cpu.ps1[12] == -1.5 && cpu.ps1[0] == 3.25);
         assert(mem.word(Stack - 40) == Stack && mem.number(Stack - 4) == 1);
+        assert(mem.number(Stack - 20) == 1 && mem.number(src + 12) == 99.f);
+        assert(mem.word(Output + 12) == 0xaabbccdd); // the caller only receives XYZ
         for (auto base : {Output, Stack - 32, Stack - 16})
             for (unsigned j = 0; j != 12; j += 4)
                 assert(mem.word(base + j) == mem.word(src + j));

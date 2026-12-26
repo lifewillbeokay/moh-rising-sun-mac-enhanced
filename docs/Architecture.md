@@ -408,6 +408,63 @@ checks again after queued saves complete and before replacing guest
 state. Untagged snapshots remain loadable with either disc. Classic
 does not tag or check snapshots.
 
+## GameCube memory layouts
+
+Enhanced uses [Kyle Kroeger's revision `0d49bf5cb`](https://github.com/kyleckroeger/moh-rising-sun-decomp/tree/0d49bf5cbf8bfd32357a7289de50552b5c204963)
+as a reference for GR8E69 revision 0. The build takes no dependency on the
+fork. The links below lead to the field definitions, original code
+locations, independent checks and known gaps.
+
+| When changing | Start with |
+| --- | --- |
+| Controllers and triggers | [Device records and FlexProp](NativeEngine.md#guest-layouts) |
+| Player, camera, profile, weapons and scoring | [Player layouts](PlayerLayout.md) |
+| Companion decisions, avoidance and path networks | [AI and navigation](AILayout.md) |
+| Delayed gunfire and event lifetimes | [Hearing events](EventLayout.md) |
+| Script dispatch, doors and vehicles | [Mission scripts](ScriptLayout.md) |
+| Static obstacles, scenery and contacts | [World collision](WorldLayout.md) |
+| Geometry, lighting, particles, view matrices and glyphs | [Render data](RenderLayout.md) |
+| Menu selection, messages and video timing | [Frontend and movies](UILayout.md) |
+
+### Adding a field or updating the reference
+
+1. Locate the structure in the pinned source and check the field against
+   the 32-bit ABI or an independent translated load, store or accessor.
+   Keep the source revision and supporting evidence in the relevant note.
+2. Describe only the bytes needed by the reader. Use fixed-width guest
+   addresses, named fields, explicit byte gaps and compile-time checks for
+   offsets and size. Keep the previous minimum readable length. A caller
+   reading a prefix may succeed where a whole-object check would fail.
+3. Validate the range before accessing RAM. Use big-endian loads and
+   stores. Never cast a pointer into guest RAM to one of these structs.
+   Keep subword shifts, masks and unrelated bytes intact.
+4. Seed fixture bytes independently of the production layout. Cover the
+   final valid record, a short record and the affected behavior. Where
+   possible compare the translated routine on the same memory. Run the
+   [validation checks](Validation.md) and compare muted replays with the
+   previous build before adopting a new revision.
+
+Several numbers have separate evidence. Hook addresses, PowerPC stack
+slots, GX packet fields and mission-specific script variables depend on
+their call sites or formats. Leave an unverified member opaque and record
+the gap before changing a reader. The matching project remains independent.
+
+### Checking for literal offsets
+
+This search finds simple numeric additions in four common memory helpers.
+It found 604 occurrences at `8e5a3a7` and 69 after the layout migration.
+The remaining matches cover stack access, Enhanced's own mission receipts
+and script-specific slots and properties. Treat this as a review aid.
+It misses indirect arithmetic and other accessors, and repeated reads of
+one field count separately.
+
+```sh
+pattern='\.(word|number|putWord|put)\([^()]*\+[[:space:]]*(0x[[:xdigit:]]+|[[:digit:]]+)[[:space:]]*[,)]'
+git grep -nE "$pattern" HEAD -- 'runtime/*.hpp' 'runtime/*.cpp' 'runtime/*.mm'
+```
+
+Use `-hoE` instead of `-nE` and pipe to `wc -l` to count individual matches.
+
 ## Matching project
 
 The [matching decompilation](https://github.com/lifewillbeokay/moh-rising-sun)

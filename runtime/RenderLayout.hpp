@@ -36,6 +36,13 @@ constexpr unsigned matrixCell(unsigned index) {
     return offsetof(Matrix4, cells) + index * sizeof(float);
 }
 
+// Both render paths take a transpose of the same row-vector matrix.
+constexpr Word GlobalView = 0x803ff1f4;
+constexpr unsigned viewCell(unsigned row, unsigned column) {
+    return matrixCell(4 * column + row);
+}
+static_assert(viewCell(0, 3) == 48 && viewCell(2, 3) == 56);
+
 struct Parameter {
     Word count;
     std::uint32_t value;

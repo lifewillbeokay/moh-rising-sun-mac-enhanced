@@ -43,10 +43,17 @@ run. All seven final surfaces matched the reference pixel for pixel at
 16:9, 16:10 and 21:9 with 2× MSAA and at 16:9 with 4× MSAA. The run also
 checked pause menu hover and click, saves, aim, zoom and HUD placement.
 
+The [global view matrix](https://github.com/kyleckroeger/moh-rising-sun-decomp/blob/0d49bf5cbf8bfd32357a7289de50552b5c204963/config/GR8E69/eagl_model.json#L188)
+at `0x803ff1f4` is separate from the player's camera. Both [native motion](../runtime/EaglMotion.hpp)
+and the [Metal fallback](../runtime/SceneMetal.hpp) transpose the first
+three columns into the host pose. The raw fixture checks all twelve cell
+offsets, including the translation row. The [Fresh Look test](../tests/fresh_look.hpp)
+exercises the view with and without a turn.
+
 ## Outside the layout
 
-Global addresses, hook PCs, CPU register numbers and stack locations remain
-in the capture code. These include the PCode record at stack offset 8 and
+Other global addresses, hook PCs, CPU register numbers and stack locations
+remain in the capture code. These include the PCode record at stack offset 8 and
 the temporary tint and axes in the particle loop. Material-specific parameter
 order remains in each reader. GX packet widths, register masks, texture tile
 formats and host Metal vertex and uniform layouts stay with their decoders.

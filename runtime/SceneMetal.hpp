@@ -1,6 +1,7 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 #pragma once
 #include "NativeSceneMetal.hpp"
+#include "RenderLayout.hpp"
 #include "Core/System.h"
 #include "Core/HW/Memmap.h"
 #include "VideoCommon/GeometryShaderManager.h"
@@ -130,16 +131,17 @@ struct Scene {
         auto &camera = history.camera;
         if (auto *ram = Core::System::GetInstance().GetMemory().GetRAM()) {
             play::Memory memory{ram};
-            constexpr uint32_t view = 0x803ff1f4;
+            const auto view = [&](unsigned row, unsigned column) {
+                return memory.number(layout::render::GlobalView + layout::render::viewCell(row, column));
+            };
             if (!camera.seen) {
                 Pose basis;
                 for (int i = 0; i < 3; ++i)
                     for (int j = 0; j < 4; ++j)
-                        basis[i][j] = memory.number(view + 4 * (j * 4 + i));
+                        basis[i][j] = view(i, j);
                 camera.observe(basis);
             }
-            world = camera.seen && memory.number(view) == camera.current[0][0] &&
-                    memory.number(view + 48) == camera.current[0][3];
+            world = camera.seen && view(0, 0) == camera.current[0][0] && view(0, 3) == camera.current[0][3];
         }
         uint64_t key = reinterpret_cast<uintptr_t>(d.pipeline) ^
             (reinterpret_cast<uintptr_t>(d.textureCount ? d.textures[0] : nil) * 257ull);
