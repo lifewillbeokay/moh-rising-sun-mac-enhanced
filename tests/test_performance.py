@@ -25,6 +25,29 @@ def fixture():
 
 
 class PerformanceTests(unittest.TestCase):
+    def test_mounted_fire_checks_pressure_and_firing_independently_of_credit(self):
+        case, log = fixture()
+        case["input"] = "sustained-v1"
+        perf.validate(case)
+        log = log.replace("pad=7", "pad=4").replace("shots=1", "shots=0")
+        lines = []
+        for line in log.splitlines():
+            if line.startswith("[scenario]"):
+                n = int(line.split()[1].split("=")[1])
+                line += f" mountedShot={int(n % 5 == 0)}"
+                lines.append(f"[campaign] update={n} pressure=150")
+            lines.append(line)
+        log = "\n".join(lines)
+        result = perf.measure(log, case)
+        self.assertEqual(result["shots"], 0)
+        self.assertEqual(result["mounted_fire_updates"], list(range(305, 501, 5)))
+        other = dict(result, mounted_fire_updates=[310])
+        self.assertIn("mounted firing sequence changed", perf.failures(result, other))
+        with self.assertRaisesRegex(ValueError, "trigger"):
+            perf.measure(log.replace("update=401 pressure=150", "update=401 pressure=0"), case)
+        with self.assertRaisesRegex(ValueError, "confirmed shots"):
+            perf.measure(log.replace("mountedShot=1", "mountedShot=0"), case)
+
     def test_private_immutable_import(self):
         case, _ = fixture()
         with tempfile.TemporaryDirectory() as tmp:

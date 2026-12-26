@@ -366,7 +366,8 @@ static void connect_input(enhanced::Session &session) {
                 pad = in.poll(std::chrono::duration<double>(now).count(), session.onFoot, session.logical);
                 enhanced::menuInput(session.menus, pad);
                 if (session.profiling)
-                    pad = enhanced::campaign::controls(session.logical, session.actionStart, session.campaignSeed);
+                    pad = enhanced::campaign::controls(session.logical, session.actionStart,
+                                                       session.campaignSeed, session.sustainedFire);
                 // Cross the topside trigger in the private first-person
                 // fixture so the timed messages overlap on screen.
                 if (session.featureTest && session.logical >= 2073 && session.logical < 2113)
@@ -437,10 +438,10 @@ struct Probe {
                 const auto progress = mem.progress();
                 std::fprintf(stderr,
                              "[scenario] update=%u map=%u level=%u shots=%u timer=%u ammo=%d "
-                             "pad=%u fov=%d\n",
+                             "pad=%u fov=%d mountedShot=%u\n",
                              logical, progress.mission, progress.level, progress.shots,
                              progress.timer, p ? mem.ammo(p) : -1, desktop->actionEvidence.load(),
-                             desktop->fov.load());
+                             desktop->fov.load(), unsigned(mem.mountedShot(p)));
             }
             std::fprintf(
                 stderr, "[features] t=%lld flags=%u foot=%d wide=%d samples=%d ratio=%d yaw=%.5f\n",
@@ -968,6 +969,8 @@ int run(const std::vector<fs::path> &discs, const Options &options) {
         if (desktop.profiling) {
             if (const auto *start = std::getenv("RISING_SUN_ACTION_START"))
                 desktop.actionStart = std::strtoul(start, nullptr, 10);
+            desktop.sustainedFire = desktop.actionStart && std::getenv("RISING_SUN_HOLD_FIRE");
+            desktop.campaignTrace = desktop.sustainedFire;
         }
         desktop.states = options.support / "StateSaves";
         fs::create_directories(desktop.states);
@@ -1181,7 +1184,8 @@ int run(const std::vector<fs::path> &discs, const Options &options) {
                     return;
                 const auto n = play.logical;
                 if (desktop.profiling && desktop.actionStart) {
-                    const auto expected = enhanced::campaign::controls(n, desktop.actionStart, desktop.campaignSeed);
+                    const auto expected = enhanced::campaign::controls(n, desktop.actionStart,
+                                                                         desktop.campaignSeed, desktop.sustainedFire);
                     unsigned evidence = 0;
                     if (expected.y && s8(pad[3]) > 0)
                         evidence |= 1;

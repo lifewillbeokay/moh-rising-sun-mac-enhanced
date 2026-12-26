@@ -50,7 +50,7 @@ def validate(case, discover=False):
         raise ValueError("Provide both endpoints (minimum 150 updates), or omit both")
     if case["disc"] != (2 if case["mission"] >= 7 else 1):
         raise ValueError("Use Disc 1 for missions 1–6 and Disc 2 for 7–9")
-    if case["input"] not in ("neutral", "action-v1"):
+    if case["input"] not in ("neutral", "action-v1", "sustained-v1"):
         raise ValueError("Unknown input script")
 
 
@@ -118,6 +118,20 @@ def records(log, tag, case):
     return rows
 
 
+def check_fire(game, actors):
+    # The regular action bitmask is cumulative. Check actual clamped port 1
+    # pressure on every update after allowing two ticks for the first poll.
+    if any(not (s["pressure"] & 255) for s in actors[2:]):
+        raise ValueError("Right trigger released during sustained fire")
+    # The accuracy tally excludes mounted guns. Their weapon update sets a
+    # separate fired bit, cleared on the next update. Reject a dry trigger.
+    split = len(game) // 2
+    for part in (game[:split + 1], game[split:]):
+        if (part[-1]["pad"] != 4 or
+                (part[-1]["shots"] <= part[0]["shots"] and not any(r["mountedShot"] for r in part[1:]))):
+            raise ValueError("No confirmed shots in both halves of sustained fire")
+
+
 def measure(log, case):
     settings = case.get("settings", SETTINGS)
     values = smoke.measure_deck(log, settings["scale"], wide_samples=settings["samples"],
@@ -132,6 +146,9 @@ def measure(log, case):
                              f"(map {row['map']}, level {row['level']}, FOV {row['fov']})")
     if case["input"] == "action-v1" and game[-1]["pad"] != 7:
         raise ValueError("Missing movement, aim or trigger at the game's PADStatus")
+    if case["input"] == "sustained-v1":
+        check_fire(game, records(log, "campaign", case))
+        values["mounted_fire_updates"] = [row["update"] for row in game[1:] if row["mountedShot"]]
     for name in ("cpu", "wall", "guest", "wait", "drawable", "compile", "gpu"):
         times = sorted(r[name] for r in frames)
         values[f"{name}_mean"] = sum(times) / len(times) / 1000
@@ -178,6 +195,8 @@ def failures(metrics, baseline=None):
             errors.append("shots, ammo or level timer changed")
         if "events" in baseline and metrics.get("events") != baseline["events"]:
             errors.append("input, shot or ammo sequence changed")
+        if metrics.get("mounted_fire_updates") != baseline.get("mounted_fire_updates"):
+            errors.append("mounted firing sequence changed")
     return errors
 
 
@@ -219,8 +238,10 @@ def launch(case, directory, binary, state, discover=False, *, on_start=None, ext
     env.update(STATICRECOMP_DISPATCH_SAMPLES="1", RISING_SUN_BENCH="1", RISING_SUN_PROFILE="1",
                RISING_SUN_SCALE=str(SETTINGS["scale"]), RISING_SUN_DECK_STATE=str(state),
                RISING_SUN_TEST_DIR=str(directory), RISING_SUN_PROFILE_END="1" if discover else str(case["end"] + 3))
-    if not discover and case["input"] == "action-v1":
+    if not discover and case["input"] in ("action-v1", "sustained-v1"):
         env["RISING_SUN_ACTION_START"] = str(case["start"])
+        if case["input"] == "sustained-v1":
+            env["RISING_SUN_HOLD_FIRE"] = "1"
     if case["settings"]["budget"] == 100:
         env["RISING_SUN_ORIGINAL_BUDGET"] = "1"
     elif case["settings"]["budget"] == smoke.PERFORMANCE_CPU:
@@ -311,7 +332,11 @@ def main():
     add.add_argument("--mission", type=int, required=True)
     add.add_argument("--start", type=int, help="First logical update after warm-up")
     add.add_argument("--end", type=int)
-    add.add_argument("--action", action="store_true")
+    controls = add.add_mutually_exclusive_group()
+    controls.add_argument("--action", dest="input", action="store_const", const="action-v1")
+    controls.add_argument("--hold-fire", dest="input", action="store_const", const="sustained-v1",
+                          help="Hold only the right trigger until the end of the replay")
+    add.set_defaults(input="neutral")
     modes.add_parser("list")
     test = modes.add_parser("run")
     test.add_argument("names", nargs="*", help="Defaults to the complete local library")
@@ -328,7 +353,7 @@ def main():
     try:
         if args.mode == "add":
             case = register(LIBRARY, args.state, dict(name=args.name, disc=args.disc, mission=args.mission,
-                     start=args.start, end=args.end, input="action-v1" if args.action else "neutral"))
+                     start=args.start, end=args.end, input=args.input))
             print(case["name"], "updates", case["start"], "to", case["end"])
             return 0
         cases = library(LIBRARY, getattr(args, "names", []))

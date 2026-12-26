@@ -719,6 +719,18 @@ void testPlayerFields() {
     put(player + 0x1c28, 2);
     assert(m.letterboxed(player) && !m.onFoot(player));
 
+    constexpr uint32_t gun = end - 0x354;
+    put(player + 0xe98, gun);
+    put(gun + 0x350, 0x40000000);
+    put(player + 0xd44, 0);
+    assert(!m.mountedShot(player));
+    put(player + 0xd44, 0x8000);
+    assert(m.mountedShot(player));
+    put(gun + 0x350, 0x80000000);
+    assert(!m.mountedShot(player));
+    put(player + 0xe98, gun + 4);
+    assert(!m.mountedShot(player) && !m.mountedShot(0));
+
     constexpr uint32_t object = 0x80700000, weapon = end - 0x310;
     put(player + 0xe70, object);
     put(object + 0x2ec, weapon);
@@ -1678,6 +1690,12 @@ void testMedia() {
 static void testCampaign() {
     // Repeated pad reads never advance the burst. Setting the seed to
     // zero recovers the exact original script, including neutral cases.
+    for (unsigned n : {100, 101, 102, 301, 1000}) {
+        const auto fire = campaign::controls(n, 101, 0, true);
+        assert(fire.buttons[RightTrigger] == (n >= 101));
+        assert(!fire.x && !fire.y && !fire.cx && !fire.cy && !fire.buttons[LeftTrigger]);
+    }
+    assert(!campaign::controls(101, 0, 0, true).buttons[RightTrigger]);
     assert(campaign::controls(100, 101, 10).buttons == Pad{}.buttons);
     assert(campaign::controls(101, 101, 10).buttons[RightTrigger]);
     assert(!campaign::controls(121, 101, 10).buttons[RightTrigger]);

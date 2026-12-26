@@ -9,7 +9,12 @@ namespace enhanced::campaign {
 namespace npc = layout::ai;
 // Test-only. Pad polling can run several times per tick. Choose the burst
 // from the update and seed alone, independent of poll count and frame rate.
-inline Pad controls(unsigned update, unsigned start, unsigned seed) {
+inline Pad controls(unsigned update, unsigned start, unsigned seed, bool sustained = false) {
+    if (sustained && !seed) {
+        Pad p{};
+        p.buttons[RightTrigger] = start && update >= start;
+        return p;
+    }
     if (!seed || !start || update < start)
         return replayPad(update, start);
     const unsigned elapsed = update - start;
