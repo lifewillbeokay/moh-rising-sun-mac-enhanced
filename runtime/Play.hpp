@@ -193,7 +193,7 @@ inline void mark(Session &s, unsigned bit) {
         s.features.fetch_or(bit);
 }
 
-inline void facing(Session &s, Memory mem, uint32_t p, double dt = 0) {
+inline void facing(Session &s, Memory mem, uint32_t p) {
     if (!s.onFoot || !mem.onFoot(p))
         return;
     std::lock_guard lock(s.mutex);
@@ -213,16 +213,12 @@ inline void facing(Session &s, Memory mem, uint32_t p, double dt = 0) {
     auto &read = s.input.facing;
     ++read.serial;
     read.epoch = s.motionEpoch.load();
+    // The world camera for this frame uses the pose before the game
+    // integrates the stick. Comparing to the next pose drops held turns.
     read.yaw = float(yaw + x);
     read.pitch = float(pitch + y);
     read.scoped = scoped;
     read.curve = pad && !scoped ? mem.stickCurve() : Input::StickCurve{};
-    if (read.curve.valid() && dt > 0 && dt <= 3) {
-        // 800b0a88/8c apply f30 immediately after this hook. Compare the
-        // camera to that integrated pose, including fast turns and wraps.
-        read.yaw += float(dt * mem.number(p + offsetof(PlayerPrefix, yawRate)));
-        read.pitch += float(dt * mem.number(p + offsetof(PlayerPrefix, pitchRate)));
-    }
     if (sample) {
         read.sample = sample;
         read.consumed = s.lookProfile ? Input::now() : 0;
@@ -249,7 +245,7 @@ template <class Guest> bool intercept(Guest &cpu) {
     if (cpu.pc == 0x800b0a70 && cpu.gpr[31] == p && lr == cpu.pc) {
         // AttemptUpdateFacing immediately after ShakeCamera. The original
         // integration, recoil, angle wrapping and pitch limits still run.
-        facing(*s, mem, p, cpu.fpr[30]);
+        facing(*s, mem, p);
     } else if (cpu.pc == 0x8012c4dc) {
         // SetPerspective takes half angles, not degrees. Preserve the
         // original zoom ratio and the size of the first-person weapon.

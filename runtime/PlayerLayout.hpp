@@ -122,8 +122,8 @@ struct PlayerPrefix {
     std::byte beforeWorld[0x50];
     MatrixRow localToWorld[4];
     std::byte beforeFacing[0x274 - 0x90];
-    float yaw, pitch, pitchRate, yawRate;
-    std::byte beforePathFlags[0xd44 - 0x284];
+    float yaw, pitch;
+    std::byte beforePathFlags[0xd44 - 0x27c];
     std::uint32_t pathFlags;
     std::byte beforeFlags[4];
     std::uint32_t flags;
@@ -159,7 +159,6 @@ static_assert(std::is_standard_layout_v<MatrixRow> && sizeof(MatrixRow) == 16 &&
 static_assert(offsetof(MatrixRow, x) == 0 && offsetof(MatrixRow, y) == 4);
 static_assert(offsetof(MatrixRow, z) == 8 && offsetof(MatrixRow, w) == 12);
 static_assert(std::is_standard_layout_v<PlayerPrefix> && sizeof(PlayerPrefix) == 0x1e00);
-static_assert(offsetof(PlayerPrefix, pitchRate) == 0x27c && offsetof(PlayerPrefix, yawRate) == 0x280);
 static_assert(offsetof(PlayerPrefix, yaw) == 0x274 && offsetof(PlayerPrefix, pitch) == 0x278);
 static_assert(offsetof(PlayerPrefix, pathFlags) == 0xd44 && offsetof(PlayerPrefix, flags) == 0xd4c);
 static_assert(offsetof(PlayerPrefix, deathTimer) == 0xdc0);

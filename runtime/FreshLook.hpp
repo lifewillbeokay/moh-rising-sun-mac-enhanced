@@ -125,6 +125,11 @@ struct FreshLook {
                 }
             }
             read = in.facing;
+            if (s->stickTest) {
+                const auto trial = in.pendingStick(read.curve);
+                std::fprintf(stderr, "[stick-look] tick=%u yaw=%.5f pitch=%.5f player=%.5f,%.5f prediction=%.5f,%.5f\n",
+                             tick, yaw, pitch, read.yaw, read.pitch, trial.first, trial.second);
+            }
             // Reject scripted cameras, scene changes, rolls, extreme
             // pitch and scopes. The original handles all these inputs.
             if ((!in.native && !read.curve.valid()) || !read.serial || read.scoped || read.epoch != s->motionEpoch ||

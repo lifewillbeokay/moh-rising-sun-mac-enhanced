@@ -141,10 +141,10 @@ void freshLook() {
     f.memory.put(player + 0x274, 0);
     f.memory.put(player + 0x278, 0);
     f.memory.put(player + 0x280, -.036f);
-    enhanced::play::facing(s, f.memory, player, 2);
-    assert(s.input.facing.curve.valid() && s.input.facing.yaw == -.072f);
-    v[0][0] = std::cos(-.072f);
-    v[0][1] = std::sin(-.072f);
+    enhanced::play::facing(s, f.memory, player);
+    assert(s.input.facing.curve.valid() && s.input.facing.yaw == 0);
+    v[0][0] = 1;
+    v[0][1] = 0;
     v[1][2] = 1;
     v[2][2] = 0;
     auto &in = s.input;
@@ -153,6 +153,7 @@ void freshLook() {
     in.physical.cy = .48;
     in.padTime = enhanced::Input::now();
     const auto original = f.ram;
+    in.padTime = enhanced::Input::now();
     assert(sample() && look.current.x < 0 && look.current.y < 0);
     const auto firstTurn = look.current.x;
     assert(sample() && look.current.x == firstTurn && original == f.ram);
@@ -162,7 +163,7 @@ void freshLook() {
     in.lookGain = 1;
     in.physical.cx = -.65;
     f.word(manager + 0x23f4, 1);
-    enhanced::play::facing(s, f.memory, player, 2);
+    enhanced::play::facing(s, f.memory, player);
     assert(sample() && look.current.x > 0 && look.current.y > 0);
     in.physical.cx = .1;
     in.physical.cy = 0;
