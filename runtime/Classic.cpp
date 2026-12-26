@@ -1,6 +1,10 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 #include "Classic.hpp"
 #include "Dispatch.hpp"
+#include "Eagl.hpp"
+#include "EaglTexture.hpp"
+#include "Common/Image.h"
+#include "VideoCommon/TextureDecoder.h"
 #include "Native.hpp"
 #include "Presentation.hpp"
 #include "Worker.hpp"
@@ -11,8 +15,14 @@
 #include "Scoring.hpp"
 #include "Performance.hpp"
 #include "Saves.hpp"
+#include "VideoCommon/FrameDumper.h"
 #include "VideoCommon/PerformanceMetrics.h"
 #include "VideoCommon/VideoEvents.h"
+#include "VideoCommon/CommandProcessor.h"
+#include "VideoCommon/PixelEngine.h"
+#include "VideoCommon/Present.h"
+#include "EaglScanout.hpp"
+#include "EaglLive.hpp"
 
 #include <CommonCrypto/CommonDigest.h>
 #include <array>
@@ -21,6 +31,7 @@
 #include <cstdio>
 #include <cstdlib>
 #include <fstream>
+#include <future>
 #include <memory>
 #include <stdexcept>
 #include <thread>
@@ -47,6 +58,130 @@
 #include "DiscIO/VolumeDisc.h"
 #include "InputCommon/ControllerEmu/ControllerEmu.h"
 #include "InputCommon/InputConfig.h"
+
+unsigned enhanced::eagl::queuedBursts() {
+    auto &fifo = Core::System::GetInstance().GetCommandProcessor().GetFifo();
+    return fifo.CPReadWriteDistance.load(std::memory_order_relaxed) / 32;
+}
+
+void enhanced::eagl::liveBoundary(const Session &s, play::Memory ram, unsigned context) {
+    auto &owner = localCache();
+    const auto tick = s.logical.load();
+    const bool game = tick && s.single && !s.pausedView && play::readState(ram).mission;
+    if (!owner && !game)
+        return;
+    if (!owner)
+        owner.reset(new(std::nothrow) Cache);
+    if (!owner)
+        return;
+    auto &c = *owner;
+    const auto progress = game ? ram.progress() : play::Memory::Progress{};
+    const auto target = liveSurface(s, g_ActiveConfig.iMultisamples, g_ActiveConfig.bForceTrueColor);
+    const LiveFrame frame{tick, s.motionEpoch.load(), context, progress.mission, progress.level, target,
+        game && c.fifo.compatible(ram, context) && canScanOut(), s.activeAspect.load()};
+    auto &run = c.stream;
+    switch (nextFrame(c, frame)) {
+    case Decision::Reference:
+        if (c.live.cooldown)
+            --c.live.cooldown;
+        return;
+    case Decision::Check: {
+        // Prime the same resources while the reference renderer still
+        // owns the screen. Do not start skipping bursts on a failed setup.
+        c.sync(tick, frame.epoch);
+        if (!livePreparation().poll(target, c.scene))
+            return;
+        c.target = target;
+        if (!c.scene || !attachQueue(*c.scene, outputQueue())) {
+            c.scene.reset();
+            c.live.cooldown = 120;
+            return;
+        }
+        armLive(c, frame, false);
+        return;
+    }
+    case Decision::TakeOver: {
+        const auto checked = drain(*c.scene);
+        if (!checked.failed && checked.completed == run.submitted) {
+            c.clearPending();
+            armLive(c, frame, true);
+            c.fifo.boundary(true, queuedBursts());
+            std::fprintf(stderr, "[eagl-live] begin=1 update=%u checked=%u width=%u height=%u samples=%u\n",
+                         tick, checked.completed, target.width, target.height, target.samples);
+            return;
+        }
+        ++run.failures;
+        break;
+    }
+    case Decision::Continue:
+        return;
+    case Decision::Release:
+        break;
+    case Decision::Retire:
+        break;
+    }
+    // A breakpoint can hold the last copy beyond this boundary. Keep
+    // the scene alive for those bursts while admitting reference draws.
+    if (c.fifo.active)
+        c.fifo.boundary(false, queuedBursts());
+    c.phase = Cache::Phase::Idle;
+    c.live.stage = Cache::Live::Retiring;
+    if (c.fifo.leaving || !c.fifo.events.empty())
+        return;
+    const auto gpu = drain(*c.scene);
+    const unsigned errors = liveErrors(c, gpu);
+    if (run.direct || errors)
+        std::fprintf(stderr, "[eagl-live] begin=0 update=%u direct=%u frames=%u registered=%u errors=%u saves=%u\n",
+                     tick, unsigned(run.direct), run.submitted, run.registered, errors, c.pendingSaves);
+    c.clearPending();
+    c.live = {};
+    c.live.cooldown = errors ? 120 : 2;
+    c.recording = 0;
+    c.stream = {};
+    c.scene.reset();
+}
+
+void enhanced::eagl::signal(unsigned pc, unsigned arg) {
+    auto &system = Core::System::GetInstance();
+    if (pc == DrawDone) {
+        system.GetPixelEngine().SetFinish(500);
+        return;
+    }
+    if (pc != CopyDisplay) {
+        system.GetPixelEngine().SetToken(static_cast<u16>(arg), true, 500);
+        return;
+    }
+    const auto address = arg & 0x3fffffffu;
+    using F = FifoWindow;
+    auto &cache = *localCache();
+    if (canScanOut() && registerFrame(*g_texture_cache, cache, address)) {
+        ++cache.stream.registered;
+        ++cache.stream.outputs;
+    } else {
+        // A partial alias needs the original cache bookkeeping. Keep the
+        // Metal output and report this separately from direct registration.
+        publishing = &cache;
+        g_texture_cache->CopyRenderTargetToTexture(address, EFBCopyFormat::XFB, F::Width, F::Height, F::Stride,
+            false, {0, 0, F::Width, F::Height}, false, false, 1.f, 1.f, true, true, {0, 0, 21, 22, 21, 0, 0});
+        publishing = nullptr;
+    }
+    if (directPlay() && play::session && play::session->testing) {
+        auto &run = cache.stream;
+        std::fprintf(stderr, "[eagl-play] update=%u submitted=%u registered=%u draws=%u views=%u moving=%u "
+                     "quads=%u packets=%u packet_errors=%u xfb=%u history=%u requests=%u "
+                     "copies=%u blends=%u bursts=%llu batched=%llu bridged=%u errors=%u\n",
+                     play::session->logical.load(), run.submitted, run.registered,
+                     run.draws, run.views, run.moving, run.quads, run.submittedPackets.count,
+                     run.submittedPackets.errors, address, run.historyAddress, run.historyRequests,
+                     run.copies, run.blends, (unsigned long long)run.bursts, (unsigned long long)run.batched,
+                     cache.stats.submitted - run.submissionsAtStart,
+                     run.failures + run.skipped + run.immediateMisses + cache.meshMisses +
+                     cache.actorMisses + cache.particleMisses + run.differences);
+    }
+    system.GetVideoEvents().after_frame_event.Trigger(system);
+    if (g_ActiveConfig.bImmediateXFB)
+        g_presenter->ImmediateSwap(address, F::Width, F::Stride, F::Height);
+}
 
 void enhanced::setDisplay(const Session &session) {
     Config::SetBase(Config::GFX_EFB_SCALE, session.scale);
@@ -96,7 +231,18 @@ bool enhanced::checkpoint(Session &session, int slot, bool load) {
         }
         session.activity = true;
         ++session.motionEpoch;
+        ++session.restoreEpoch;
         State::LoadAsWithoutRetainingUndo(system, path.string());
+    } else if (eagl::sceneReplay()) {
+        // Inspect the thread-local FIFO on its owner, never on AppKit.
+        Core::RunOnCPUThread(system, [&system, path, slot] {
+            auto &cache = eagl::localCache();
+            if (cache && cache->deferSave(slot)) {
+                std::fprintf(stderr, "[eagl-defer] slot=%d tick=%u\n", slot, cache->last);
+                return;
+            }
+            State::SaveAs(system, path.string());
+        });
     } else {
         State::SaveAs(system, path.string());
     }
@@ -439,6 +585,21 @@ void insert_disc(const fs::path &path) {
     system.GetDVDInterface().ChangeDisc(guard, path.string());
 }
 
+// An oracle for diagnostic replays only. Never substitute its pixels for
+// a failed EAGL decode or consult the live texture cache.
+bool compareLevel(const enhanced::eagl::Image &image, unsigned mip, enhanced::eagl::Bytes source,
+                  enhanced::eagl::Bytes palette, enhanced::eagl::Bytes pixels) {
+    const auto level = enhanced::eagl::texture::level(image, mip);
+    std::vector<uint8_t> reference(pixels.size());
+    TexDecoder_Decode(reference.data(), source.data(), level.paddedWidth, level.paddedHeight,
+                      TextureFormat(image.format), palette.data(), TLUTFormat(image.paletteFormat));
+    const bool same = std::ranges::equal(reference, pixels);
+    if (!same)
+        std::fprintf(stderr, "[eagl-texture] format=%u mip=%u size=%ux%u differs\n",
+                     image.format, mip, level.width, level.height);
+    return same;
+}
+
 // The CPU thread owns the history and samples live counters at the same
 // boundary as the panel. Exclude the first interval after a restore or menu.
 struct Monitor {
@@ -446,13 +607,265 @@ struct Monitor {
     enhanced::perf::Writer writer;
     unsigned lastUpdate = 0;
     uint64_t lastTicks = 0, lastUnderruns = 0;
-    explicit Monitor(const fs::path &directory) : writer(directory) {}
+    // Isolated visual replays only. Never request readback in a timed benchmark.
+    fs::path captureDirectory;
+    unsigned firstCapture = 0, restoreCapture = 0, lead = 130, window = 90;
+    bool continuous = false, isolated = false, checkRestore = false, direct = false;
+    bool displayProbe = false, verifyViews = false, saveTest = false;
+    enhanced::eagl::Surface preparing{};
+    std::future<std::shared_ptr<enhanced::eagl::Scene>> prepared;
+    std::future<void> retiring;
+    explicit Monitor(const fs::path &directory) : writer(directory) {
+        if (const auto *first = std::getenv("RISING_SUN_CAPTURE_UPDATE")) {
+            captureDirectory = directory.parent_path();
+            firstCapture = std::strtoul(first, nullptr, 10);
+            const char *stream = std::getenv("RISING_SUN_EAGL_STREAM");
+            const bool offscreen = std::getenv("RISING_SUN_OFFSCREEN") != nullptr;
+            const std::string_view value(stream ? stream : "");
+            // The bounded display probe never requests image readback.
+            // Continuous direct play selects its target at BeginFrame.
+            displayProbe = enhanced::eagl::displayTest();
+            if (const char *until = std::getenv("RISING_SUN_EAGL_UNTIL"); displayProbe && until) {
+                const auto end = std::strtoul(until, nullptr, 10);
+                if (firstCapture && end < 1000000 && end > firstCapture && end - firstCapture >= 158) {
+                    lead = 8;
+                    window = end - firstCapture - lead + 1;
+                }
+            }
+            if (offscreen || displayProbe) {
+                verifyViews = offscreen && value == "views" && enhanced::eagl::mode() == enhanced::eagl::Mode::Verify;
+                direct = displayProbe || verifyViews || value == "direct";
+                isolated = direct || value == "isolated";
+                checkRestore = isolated || value == "control";
+                continuous = checkRestore || value == "1";
+                saveTest = offscreen && (value == "direct" || value == "control") &&
+                           std::getenv("RISING_SUN_EAGL_SAVE_TEST") && std::getenv("RISING_SUN_TEST_DIR");
+                if (saveTest && !direct)
+                    window = 33; // Control ends one tick after the save request.
+            }
+        }
+    }
+
+    static bool outputSample(unsigned offset) { return offset == 153 || offset == 194; }
+    bool saveResolve(enhanced::eagl::Cache &cache, const std::string &name, bool middle = false) {
+        const auto w = cache.target.width, h = cache.target.height;
+        std::vector<uint32_t> pixels(w * h);
+        return copyResolved(*cache.scene, pixels, middle) &&
+            Common::ConvertRGBAToRGBAndSavePNG((captureDirectory / name).string(),
+                reinterpret_cast<const uint8_t *>(pixels.data()), w, h, w * 4, 2);
+    }
+
+    void sampleScene(const enhanced::Session &desktop, unsigned update, bool request) {
+        using namespace enhanced::eagl;
+        auto &cache = localCache();
+        if (!cache || !sceneReplay())
+            return;
+        if (!directPlay())
+            cache->sync(update, desktop.motionEpoch);
+        // After the three isolated images, keep submitting complete EAGL
+        // scenes. Never interrupt a draw or a queued transfer to stop the run.
+        auto &run = cache->stream;
+        const unsigned offset = update - firstCapture;
+        // Run on the update after teardown. A complete reference
+        // frame now separates the snapshot from the skipped FIFO.
+        if (auto slots = cache->releaseSaves()) {
+            Core::QueueHostJob([slots, epoch = desktop.restoreEpoch.load()](Core::System &) {
+                auto *session = enhanced::play::session;
+                if (!session || session->restoreEpoch != epoch)
+                    return;
+                for (int slot = 0; slot <= enhanced::saves::Slots; ++slot) {
+                    if (!(slots & (1u << slot)))
+                        continue;
+                    const bool ok = enhanced::checkpoint(*session, slot, false);
+                    std::fprintf(stderr, "[eagl-resume-save] slot=%d tick=%u accepted=%u\n",
+                                 slot, session->logical.load(), unsigned(ok));
+                }
+            });
+            wake_for_probe();
+        }
+        if (directPlay())
+            return;
+        if (run.active) {
+            // Exercise the normal host save entry point on a disposable
+            // replay card. Never replace a slot or save from a VI callback.
+            if (saveTest && offset == 162 && run.submitted && desktop.profiling) {
+                Core::QueueHostJob([direct = run.direct, root = captureDirectory](Core::System &) {
+                    auto *session = enhanced::play::session;
+                    if (!session || !session->testing || !session->replay ||
+                        session->states.parent_path() != root)
+                        return;
+                    const auto slot = session->states / enhanced::saves::slotName(1);
+                    std::error_code error;
+                    if (fs::symlink_status(slot, error).type() != fs::file_type::not_found)
+                        return;
+                    const auto tick = session->logical.load();
+                    const bool ok = enhanced::checkpoint(*session, 1, false);
+                    std::fprintf(stderr, "[eagl-save] direct=%u tick=%u after=%u accepted=%u\n",
+                                 unsigned(direct), tick, session->logical.load(), unsigned(ok));
+                });
+                wake_for_probe();
+            }
+            if (!displayProbe && run.direct && (outputSample(offset) ||
+                (verifyViews && outputSample(offset + 1)))) {
+                drain(*cache->scene);
+                const auto name = std::to_string(update) + ".png";
+                if (!saveResolve(*cache, "output-" + name))
+                    ++run.failures;
+                if (verifyViews && outputSample(offset) && !saveResolve(*cache, "middle-" + name, true))
+                    ++run.failures;
+            }
+            if (!run.done(update - cache->recording) || cache->phase == Cache::Phase::Drawing ||
+                (run.direct && run.outputs < run.submitted))
+                return;
+            Completions gpu{};
+            if (!displayProbe)
+                gpu = drain(*cache->scene);
+            if (checkRestore) {
+                if (run.historyLive)
+                    ++run.failures;
+                // Preserve the ordinary fixed pair. For an extended blur
+                // interval, allow three updates for reference presentation.
+                restoreCapture = std::max(firstCapture + 224, update + 3);
+                if (!displayProbe && !saveResolve(*cache, "resolved.png"))
+                    ++run.failures;
+                if (run.isolated)
+                    cache->clearPending();
+            }
+            auto report = [run, update, first = cache->recording, target = cache->target,
+                           actorMisses = cache->actorMisses, particleMisses = cache->particleMisses,
+                           meshMisses = cache->meshMisses, restore = restoreCapture,
+                           bridged = cache->stats.submitted - run.submissionsAtStart](Completions gpu) {
+                if (run.direct)
+                    std::fprintf(stderr, "[eagl-output] outputs=%u copies=%u tokens=%u finishes=%u bursts=%llu published=%u registered=%u\n",
+                                 run.outputs, run.copiesRequested, run.tokens, run.finishes, (unsigned long long)run.bursts,
+                                 gpu.published, run.registered);
+                std::fprintf(stderr, "[eagl-stream] first=%u end=%u begun=%u submitted=%u failures=%u "
+                             "draws=%u triangles=%u reused=%u hits=%u skipped=%u differences=%u "
+                             "actors=%u hud=%u quads=%u fast_quads=%u actor_misses=%u particle_misses=%u "
+                             "immediate_misses=%u mesh_misses=%u completed=%u failed=%u "
+                             "copies=%u blends=%u levels=%u comparisons=%u restore=%u "
+                             "isolated=%u lists=%u primitives=%u vertices=%u bridged=%u "
+                             "views=%u moving=%u paired=%u timed=%u total_us=%llu peak_us=%u over_budget=%u width=%u height=%u samples=%u\n",
+                             first, update, run.begun, run.submitted, run.failures,
+                             run.draws, run.triangles, run.reused, run.hits, run.skipped, run.differences,
+                             run.actors, run.hud, run.quads, run.fastQuads, actorMisses, particleMisses,
+                             run.immediateMisses, meshMisses, gpu.completed, gpu.failed,
+                             run.copies, run.blends, run.levels, run.comparisons, restore,
+                             unsigned(run.isolated), run.lists, run.primitives, run.vertices,
+                             bridged, run.views, run.moving, run.paired,
+                             gpu.timed, static_cast<unsigned long long>(gpu.totalUs), gpu.peakUs,
+                             gpu.overBudget, target.width, target.height, target.samples);
+            };
+            if (displayProbe) {
+                // The VI already owns the final output texture on the same
+                // queue. Retire its producer independently. Capture counts
+                // by value so the worker never touches the next frame.
+                retiring = std::async(std::launch::async,
+                    [scene = std::move(cache->scene), report]() mutable {
+                        report(drain(*scene));
+                        scene.reset();
+                    });
+            } else {
+                report(gpu);
+            }
+            run = {};
+            cache->phase = Cache::Phase::Idle;
+            cache->recording = 0;
+            cache->scene.reset();
+            return;
+        }
+        if (cache->phase == Cache::Phase::Ready) {
+            cache->phase = Cache::Phase::Idle;
+            const auto tick = std::exchange(cache->recording, 0u);
+            const auto [w, h, samples, trueColor] = cache->target;
+            std::vector<uint32_t> pixels(w * h);
+            SceneStats stats;
+            const auto path = captureDirectory / ("scene-" + std::to_string(tick) + ".png");
+            const bool ok = finish(*cache->scene, stats, pixels) &&
+                Common::ConvertRGBAToRGBAndSavePNG(path.string(),
+                    reinterpret_cast<const uint8_t *>(pixels.data()), w, h, w * 4, 2);
+            std::fprintf(stderr, "[eagl-scene] update=%u draws=%u skipped=%u triangles=%u "
+                         "meshes=%u reused=%u uploads=%u hits=%u levels=%u differences=%u "
+                         "width=%u height=%u samples=%u saved=%d clears=%u actors=%u actor_misses=%u "
+                         "quads=%u particle_misses=%u "
+                         "colors=%u arrays=%u hud=%u glyphs=%u immediate_misses=%u mesh_misses=%u "
+                         "unclaimed=%u static_draws=%u fast_quads=%u replay_draws=%u changed_rgb=%u general_us=%u optimized_us=%u\n",
+                         tick, stats.draws, stats.skipped,
+                         stats.triangles, stats.meshes, stats.reused, stats.uploads, stats.hits,
+                         stats.levels, stats.differences, w, h, samples, ok, stats.clears,
+                         stats.actors, cache->actorMisses, stats.quads, cache->particleMisses,
+                         stats.colors, stats.arrays, stats.hud, stats.glyphs, stats.immediateMisses,
+                         cache->meshMisses, cache->audit.differences(), cache->staticDraws, stats.fastQuads,
+                         stats.replayDraws, stats.changedRGB,
+                         stats.generalUs, stats.optimizedUs);
+        }
+        const bool stream = continuous && offset == lead;
+        const bool prepare = displayProbe && update == firstCapture;
+        if ((!request && !stream && !prepare) || cache->phase != Cache::Phase::Idle)
+            return;
+        // Bounded diagnostics compare the raw resolve to a display-size
+        // screenshot without resampling. Continuous play uses liveSurface.
+        const auto ratio = enhanced::play::ratios[std::clamp(desktop.activeAspect.load(), 0, 3)];
+        const unsigned h = 448 * desktop.scale;
+        const Surface size{(h * ratio.w + ratio.h / 2) / ratio.h, h, unsigned(desktop.activeSamples),
+                           g_ActiveConfig.bForceTrueColor};
+        if (prepare) {
+            preparing = size;
+            prepared = std::async(std::launch::async, prepareDisplay, size);
+            return;
+        }
+        if (stream || !cache->scene || cache->target != size) {
+            cache->target = size;
+            if (displayProbe && prepared.valid() && preparing == size) {
+                cache->scene = prepared.get();
+                if (cache->scene)
+                    std::fprintf(stderr, "[eagl-display] prepared=1 update=%u\n", update);
+            } else {
+                cache->scene = makeScene(size, stream && isolated ? nullptr : compareLevel,
+                                         stream ? Output::Private : Output::CompareRGB);
+            }
+        }
+        if (cache->scene) {
+            run.active = stream;
+            run.window = window;
+            run.isolated = stream && isolated;
+            run.checkRestore = stream && checkRestore;
+            run.verifyViews = stream && verifyViews;
+            if (stream && direct) {
+                run.direct = canScanOut() && attachQueue(*cache->scene, outputQueue());
+                if (!run.direct)
+                    ++run.failures;
+            }
+            run.submissionsAtStart = cache->stats.submitted;
+            cache->audit = {};
+            cache->staticDraws = 0;
+            cache->meshMisses = cache->particleMisses = cache->actorMisses = 0;
+            cache->recording = update;
+            cache->phase = Cache::Phase::Waiting;
+        }
+    }
 
     void record(const enhanced::Session &desktop, Core::System &system,
                 moderngekko::Runtime &runtime, uint64_t wall, uint64_t cpu) {
         const auto metal = enhanced::perf::activity();
         const auto update = desktop.logical.load();
         const auto previous = std::exchange(lastUpdate, update);
+        // The next full EAGL scene leads the displayed game image. Capture
+        // the request and a fixed two-update follow-up on both replay paths.
+        const bool sampling = desktop.profiling && firstCapture && update != previous;
+        const auto offset = update - firstCapture;
+        const bool capture = sampling && !displayProbe && offset <= 120 && offset % 60 == 0;
+        const bool followUp = sampling && offset <= 122 && offset % 60 == 2;
+        if (sampling || enhanced::eagl::directPlay())
+            sampleScene(desktop, update, capture);
+        const unsigned restore = enhanced::eagl::mode() == enhanced::eagl::Mode::Off ?
+                                 firstCapture + 224 : restoreCapture;
+        const bool restored = sampling && checkRestore && restore && (update == restore || update == restore + 2);
+        const bool output = sampling && checkRestore && outputSample(offset);
+        if (!displayProbe && (capture || followUp || restored || output) && g_frame_dumper) {
+            const auto name = "frame-" + std::to_string(update) + ".png";
+            g_frame_dumper->SaveScreenshot((captureDirectory / name).string());
+        }
         if (!update) {
             history.reset();
             return;
@@ -563,10 +976,20 @@ int run(const std::vector<fs::path> &discs, const Options &options) {
     Config::SetBase(Config::MAIN_STATICRECOMP_IDLE_PC, 0x8025a250u);
     // Draw with general shaders while Metal builds specialized pipelines.
     // Enhanced prepares known pipelines before the first frame.
+    // In isolated image comparisons, a pipeline finishing one frame
+    // earlier can change the reference itself. Use the specialized shader
+    // from the first draw on both sides. Timed replays keep normal behavior.
+    const bool compareFrames = options.enhanced && desktop.profiling &&
+                               std::getenv("RISING_SUN_CAPTURE_UPDATE");
     Config::SetBase(Config::GFX_SHADER_COMPILATION_MODE,
-                    ShaderCompilationMode::AsynchronousUberShaders);
+                    compareFrames ? ShaderCompilationMode::Synchronous :
+                                    ShaderCompilationMode::AsynchronousUberShaders);
+    if (compareFrames)
+        std::fprintf(stderr, "[capture] synchronous pipelines\n");
     Config::SetBase(Config::GFX_SHADER_COMPILER_THREADS, 3);
     Config::SetBase(Config::GFX_WAIT_FOR_SHADERS_BEFORE_STARTING, options.enhanced);
+    if (desktop.testing && options.enhanced && std::getenv("RISING_SUN_OFFSCREEN"))
+        Config::SetCurrent(Config::MAIN_AUDIO_MUTED, true);
     Config::SetBase(Config::MAIN_AUTO_DISC_CHANGE, false);
     Config::SetBase(Config::MAIN_OVERCLOCK_ENABLE, false);
     Config::SetBase(Config::MAIN_EMULATION_SPEED, 1.0f);
@@ -610,7 +1033,15 @@ int run(const std::vector<fs::path> &discs, const Options &options) {
         // outside single-player missions, including the front end and movies.
         {
             field = GetVideoEvents().vi_end_field_event.Register([&desktop, aspect = 0,
-                                                                  current = enhanced::Budget{1, 1}]() mutable {
+                    prime = enhanced::eagl::directPlay(), current = enhanced::Budget{1, 1}]() mutable {
+                // Start on the CPU thread during boot. The first eligible
+                // BeginFrame still checks the target and qualifies two scenes.
+                if (prime) {
+                    prime = false;
+                    const auto size = enhanced::eagl::liveSurface(desktop, g_ActiveConfig.iMultisamples,
+                                                                  g_ActiveConfig.bForceTrueColor);
+                    enhanced::eagl::livePreparation().start(size);
+                }
                 auto &system = Core::System::GetInstance();
                 desktop.ready = g_static_recomp_core && g_static_recomp_core->IsModuleActive();
                 auto play = desktop.ready ? play_state(system) : PlayState{};

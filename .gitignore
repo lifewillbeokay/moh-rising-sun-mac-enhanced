@@ -37,3 +37,6 @@
 !/tests/materials.mm
 !/tests/skinning.mm
 !/tests/scene.mm
+!/tests/eagl.mm
+!/tests/eagl_transport.mm
+!/tests/renderer_options.mm

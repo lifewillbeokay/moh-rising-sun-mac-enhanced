@@ -25,7 +25,8 @@ struct Scene {
     unsigned samples = 1;
     bool native = false;
     MRCOwned<MTLRenderPassDescriptor *> descriptor;
-    enum Pass { None, Scene3D, Copy, Screen } pass = None;
+    DisplayCopies::Copy direct;
+    enum Pass { None, Scene3D, Copy, Screen, DirectScreen } pass = None;
     unsigned epoch = 0, vo = 0, po = 0;
     bool valid = false, ready = false, consumed = false, redirected = false;
 
@@ -43,19 +44,24 @@ struct Scene {
     }
     void begin(MTLRenderPassDescriptor *src, bool efb) {
         pass = None;
+        direct = {};
         const int mode = requested();
         if (mode < Smooth) {
             if (color.image)
                 reset();
             return;
         }
-        if (display.cooldown) {
+        const auto generation = play::session->motionEpoch.load();
+        auto texture = src.colorAttachments[0].texture;
+        const bool screen = directScreen(mode) && display.writing && !efb &&
+            display.writing->real.Get() == texture;
+        const bool offered = screen && display.direct.pending(play::session->logical, generation);
+        if (!offered && display.cooldown) {
             if (valid || history.last || history.attempted)
                 history.reset();
             valid = ready = false;
             return;
         }
-        const auto generation = play::session->motionEpoch.load();
         const unsigned count = mode == Native ? display.budget.limit(play::session->displayHz) : 1;
         if (epoch != generation || native != (mode == Native) || samples != count) {
             reset();
@@ -63,7 +69,6 @@ struct Scene {
             samples = count;
             native = mode == Native;
         }
-        auto texture = src.colorAttachments[0].texture;
         if (!texture || src.colorAttachments[1].texture || src.colorAttachments[0].resolveTexture)
             return;
         if (!efb && (src.depthAttachment.texture || src.stencilAttachment.texture))
@@ -83,8 +88,10 @@ struct Scene {
             pass = Scene3D;
         } else if (copyingDisplay && color.image) {
             pass = Copy;
+        } else if (offered && display.writing->samples[0]) {
+            pass = DirectScreen;
         } else if (display.writing && display.writing->real.Get() == texture &&
-                   display.writing->samples[0] && ready) {
+                   display.writing->samples[0] && ready && play::session->logical - history.last <= 1) {
             for (unsigned i = 1; i < samples; ++i)
                 if (!display.writing->samples[i])
                     return;
@@ -105,7 +112,7 @@ struct Scene {
             desc.depthAttachment.texture = depth.image;
             if (desc.stencilAttachment.texture)
                 desc.stencilAttachment.texture = depth.image;
-        } else if (pass == Screen) {
+        } else if (pass == Screen || pass == DirectScreen) {
             desc.colorAttachments[0].texture = display.writing->samples[0];
         }
     }
@@ -221,6 +228,14 @@ struct Scene {
                 redirected = true;
                 tex = (resolve || direct) ? color.image.Get() : resolved.image.Get();
                 consumed = !resolve;
+            } else if (i == 0 && pass == DirectScreen) {
+                if (!direct.source)
+                    direct = display.direct.take(tex);
+                // Another pending VI image can have views when this one has none.
+                if (direct.count && tex == direct.source.Get()) {
+                    tex = direct.images[0];
+                    consumed = true;
+                }
             } else if (i == 0 && pass == Screen && tex == xfb.source) {
                 tex = xfb.image;
                 consumed = true;
@@ -310,6 +325,30 @@ struct Scene {
         const auto kind = pass;
         pass = None;
         auto desc = std::move(descriptor);
+        if (kind == DirectScreen) {
+            // DirectScreen is the reference fallback for nonstandard output.
+            ready = valid = false;
+            if (!consumed || !direct.count || direct.count > samples)
+                return;
+            NativePass packet;
+            packet.count = direct.count;
+            for (unsigned i = 0; i < packet.count; ++i) {
+                auto &view = packet.views[i];
+                if (!display.writing->samples[i])
+                    return;
+                view.pass = MRCTransfer((MTLRenderPassDescriptor *)[desc.Get() copy]);
+                view.pass.Get().colorAttachments[0].texture = display.writing->samples[i];
+                view.input = direct.images[i];
+            }
+            packet.bytes.swap(bytes);
+            packet.draws.swap(draws);
+            packet.encode(cmd, false);
+            display.views = {packet.count, play::session->displayHz.load()};
+            if (play::session->profiling)
+                std::fprintf(stderr, "[eagl-screen] update=%u source=%u views=%u\n",
+                             play::session->logical.load(), direct.tick, packet.count);
+            return;
+        }
         if (kind == Copy && !redirected)
             return;
         if (kind == Screen && !consumed)
@@ -336,13 +375,13 @@ struct Scene {
                 return;
         }
         if (kind == Screen) {
-            display.views = ready ? samples : 0;
+            display.views = {ready ? samples : 0};
             ready = false;
         }
         if (native) {
             if (!publish(cmd, kind, std::move(desc))) {
                 valid = ready = false;
-                display.views = 0;
+                display.views = {};
             }
             return;
         }

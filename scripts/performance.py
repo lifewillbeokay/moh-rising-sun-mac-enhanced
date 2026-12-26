@@ -205,6 +205,9 @@ def launch(case, directory, binary, state, discover=False, *, on_start=None, ext
                    "RISING_SUN_NO_NATIVE_OPT", "RISING_SUN_BATCH_STATS", "RISING_SUN_PRESENTATION",
                    "RISING_SUN_NO_NATIVE_RENDERER", "RISING_SUN_NO_NATIVE_GEOMETRY",
                    "RISING_SUN_NO_NATIVE_MATERIALS", "RISING_SUN_NO_NATIVE_SKINNING",
+                   "RISING_SUN_EAGL", "RISING_SUN_EAGL_STREAM", "RISING_SUN_EAGL_UNTIL",
+                   "RISING_SUN_EAGL_PROFILE_PAIRS", "RISING_SUN_EAGL_SAVE_TEST",
+                   "RISING_SUN_CAPTURE_UPDATE", "RISING_SUN_OFFSCREEN", "RISING_SUN_LAYOUT_TEST",
                    "RISING_SUN_MATERIAL_STATS", "RISING_SUN_SKIN_STATS"}
         if set(extra_env) - allowed:
             raise ValueError("Unexpected benchmark switches")
@@ -224,6 +227,11 @@ def launch(case, directory, binary, state, discover=False, *, on_start=None, ext
     if len(discs) < case["disc"]:
         raise ValueError("Missing required disc")
     seconds = 22 if discover else 19 + math.ceil((case["end"] - case["start"]) / 27)
+    # The CPU exits at PROFILE_END. Isolated comparisons also decode the
+    # reference, wait on GPU readback and write images. Give the watchdog
+    # more time without shortening the measured update window.
+    if not discover and "RISING_SUN_CAPTURE_UPDATE" in env:
+        seconds += 60
     log = directory / "boot.log"
     with log.open("w") as out:
         command = [binary, "--smoke", str(seconds), *discs]

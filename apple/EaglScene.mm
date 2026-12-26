@@ -1,0 +1,1157 @@
+// SPDX-License-Identifier: GPL-3.0-or-later
+#import <Metal/Metal.h>
+#include "EaglMotion.hpp"
+#include "EaglTexture.hpp"
+#include "EaglShader.hpp"
+#include <unordered_map>
+#include <vector>
+
+namespace enhanced::eagl {
+// Particle batches, text and immediate draws live only through this
+// submission. Keep their bytes in disjoint ranges of the frame slot.
+// Rewind only after the GPU has retired every view using that slot.
+struct UploadPage {
+    static constexpr unsigned Capacity = 2 * 1024 * 1024;
+    id<MTLBuffer> buffer;
+    unsigned used = 0;
+
+    bool append(id<MTLDevice> device, const Mesh &m, const uint16_t *indices, unsigned count,
+                unsigned &vertexOffset, unsigned &indexOffset) {
+        const size_t vertices = size_t(m.vertices) * m.src.format.stride();
+        const size_t bytes = count * sizeof(uint16_t);
+        const size_t size = (vertices + bytes + 15) & ~size_t(15);
+        if (size > Capacity - used)
+            return false;
+        if (!buffer)
+            buffer = [device newBufferWithLength:Capacity options:MTLResourceStorageModeShared];
+        if (!buffer)
+            return false;
+        vertexOffset = used;
+        indexOffset = used + vertices;
+        auto *base = static_cast<uint8_t *>(buffer.contents);
+        std::memcpy(base + vertexOffset, m.data(), vertices);
+        std::memcpy(base + indexOffset, indices, bytes);
+        used += size;
+        return true;
+    }
+};
+
+// One indexed draw per mesh. Restart the winding at every strip. Do not
+// join adjacent strips with actual triangles or change transparent ordering.
+struct Buffers {
+    id<MTLBuffer> vertices, indices;
+    unsigned count = 0, vertexOffset = 0, indexOffset = 0;
+
+    Buffers(id<MTLDevice> device, const Mesh &m, UploadPage *page) {
+        std::array<uint16_t, 3 * MaxVertices> data;
+        unsigned base = 0;
+        for (unsigned i = 0; i < m.runs; ++i) {
+            for (unsigned v = 2; v < m.strips[i].count; ++v) {
+                data[count++] = base + v - 2 + (v & 1);
+                data[count++] = base + v - 1 - (v & 1);
+                data[count++] = base + v;
+            }
+            base += m.strips[i].count;
+        }
+        if (page && page->append(device, m, data.data(), count, vertexOffset, indexOffset)) {
+            vertices = indices = page->buffer;
+            return;
+        }
+        // Persistent meshes and spillover draws own independent buffers.
+        vertices = [device newBufferWithBytes:m.data() length:m.vertices * m.src.format.stride()
+                                       options:MTLResourceStorageModeShared];
+        indices = [device newBufferWithBytes:data.data() length:count * sizeof(uint16_t)
+                                      options:MTLResourceStorageModeShared];
+    }
+};
+
+struct Texture {
+    Image image;
+    std::vector<uint8_t> tiles, palette;
+    id<MTLTexture> data;
+    bool matches(const Image &img, texture::Input src) const {
+        return image == img && std::ranges::equal(tiles, src.tiles) &&
+               std::ranges::equal(palette, src.palette);
+    }
+    size_t bytes() const { return tiles.size() + palette.size() + data.allocatedSize; }
+};
+
+enum class Program { General, Solid, Particle, FogParticle, Count };
+constexpr unsigned ProgramCount = static_cast<unsigned>(Program::Count);
+
+// These vertices already include the emitter pose. Neither shader writes
+// depth or varies with the camera interpolation between the two views.
+constexpr bool sharedParticle(Program program) {
+    return program == Program::Particle || program == Program::FogParticle;
+}
+
+// No guest pointers, FIFO state or mutable Mesh objects survive capture.
+// A nil pipeline is an ordered depth clear. Resource replacement in the
+// same frame leaves the earlier bindings alive until their last submission.
+struct Packet {
+    std::shared_ptr<const Buffers> mesh;
+    id<MTLRenderPipelineState> pipeline, reference;
+    id<MTLDepthStencilState> depth;
+    id<MTLTexture> images[3];
+    id<MTLSamplerState> samplers[3];
+    MTLCullMode cull;
+    Program program;
+    unsigned layers, blend;
+};
+struct alignas(256) Parameters { Uniforms value; };
+static_assert(sizeof(Parameters) == 1024);
+struct Frame {
+    std::vector<Packet> packets;
+    std::vector<Parameters> parameters;
+    void clear() {
+        packets.clear();
+        parameters.clear();
+    }
+};
+
+struct Scene {
+    ~Scene() {
+        if (encoder)
+            [encoder endEncoding];
+    }
+    Surface size;
+    SampleOffsets offsets{};
+    CompareLevel compare;
+    id<MTLDevice> device;
+    id<MTLCommandQueue> queue;
+    id<MTLLibrary> library;
+    id<MTLTexture> color, depth, output;
+    id<MTLTexture> spares[3]{};
+    id<MTLCommandBuffer> command;
+    id<MTLRenderCommandEncoder> encoder;
+    id<MTLRenderPipelineState> pipelines[ProgramCount][6]{};
+    struct Pair {
+        id<MTLTexture> color, depth;
+        id<MTLRenderPipelineState> clear, resolve;
+        id<MTLRenderPipelineState> pipelines[ProgramCount][6]{};
+        MTLSamplePosition positions[4]{};
+        bool attempted = false, ready = false;
+    } pair;
+    bool shared[3]{};
+    Frame frame;
+    ViewHistory motion;
+    bool verifyViews = false;
+    id<MTLTexture> views[3][motion::MaxExtra]{};
+    unsigned counts[3]{};
+    id<MTLTexture> history;
+    id<MTLRenderPipelineState> blendHistory, copyHistory, depthClear;
+    Blur previous{}, blur{};
+    bool recording = false;
+    id<MTLDepthStencilState> depths[16]{};
+    id<MTLSamplerState> samplers[3][3][3][3]{};
+    std::unordered_map<uint32_t, Texture> textures;
+    size_t resident = 0;
+    SceneStats stats;
+    Output kind = Output::Readback;
+    // The queue serializes draws against the same private attachments.
+    // A published image stays readable for diagnostics through the next
+    // BeginFrame. Only the VI cache may recycle its backing allocation.
+    id<MTLTexture> published;
+    id<MTLCommandBuffer> pending[3]{};
+    bool exchanged[3]{};
+    id<MTLBuffer> constants[3]{};
+    UploadPage uploads[3]{};
+    unsigned next = 0;
+    Completions completions;
+    void retire(unsigned i) {
+        auto buffer = pending[i];
+        if (!buffer)
+            return;
+        [buffer waitUntilCompleted];
+        pending[i] = nil;
+        const bool sent = std::exchange(exchanged[i], false);
+        if (buffer.status != MTLCommandBufferStatusCompleted) {
+            ++completions.failed;
+            return;
+        }
+        ++completions.completed;
+        completions.published += sent;
+        const double start = buffer.GPUStartTime, end = buffer.GPUEndTime;
+        if (start > 0 && end > start && end - start < 1000) {
+            const auto us = static_cast<unsigned>(std::round((end - start) * 1e6));
+            ++completions.timed;
+            motion.timing(us, counts[i], shared[i]);
+            completions.totalUs += us;
+            completions.peakUs = std::max(completions.peakUs, us);
+            completions.overBudget += end - start > 1. / 60;
+        }
+    }
+    // The material can omit its normal stream. Track the last normal
+    // supplied by EAGL, independently of the reference vertex loader.
+    std::array<float, 4> lastNormal{};
+    std::vector<uint32_t> scratch;
+
+    id<MTLTexture> upload(const Image &img, Bytes ram) {
+        const auto src = texture::source(img, ram);
+        if (!src)
+            return nil;
+        auto it = textures.find(img.address);
+        if (it != textures.end() && it->second.matches(img, src)) {
+            ++stats.hits;
+            return it->second.data;
+        }
+
+        // Never overwrite an image in flight. The command buffer retains
+        // earlier bindings, even for two uploads to the same address.
+        auto desc = [MTLTextureDescriptor texture2DDescriptorWithPixelFormat:MTLPixelFormatRGBA8Unorm
+                                width:img.width height:img.height mipmapped:NO];
+        desc.mipmapLevelCount = img.levels;
+        desc.storageMode = MTLStorageModeShared;
+        desc.usage = MTLTextureUsageShaderRead;
+        auto data = [device newTextureWithDescriptor:desc];
+        if (!data)
+            return nil;
+        unsigned offset = 0;
+        for (unsigned i = 0; i < img.levels; ++i) {
+            const auto l = texture::level(img, i);
+            scratch.resize(l.paddedWidth * l.paddedHeight);
+            if (!texture::decode(img, i, src, scratch))
+                return nil;
+            if (compare) {
+                ++stats.comparisons;
+                const Bytes bytes{reinterpret_cast<const uint8_t *>(scratch.data()), scratch.size() * 4};
+                if (!compare(img, i, src.tiles.subspan(offset, l.bytes()), src.palette, bytes))
+                    ++stats.differences;
+            }
+            [data replaceRegion:MTLRegionMake2D(0, 0, l.width, l.height) mipmapLevel:i
+                      withBytes:scratch.data() bytesPerRow:l.paddedWidth * 4];
+            offset += l.bytes();
+            ++stats.levels;
+        }
+        if (it != textures.end()) {
+            resident -= it->second.bytes();
+            textures.erase(it);
+        }
+        Texture entry{img, {src.tiles.begin(), src.tiles.end()},
+                      {src.palette.begin(), src.palette.end()}, data};
+        if (resident + entry.bytes() > 64 * 1024 * 1024) {
+            textures.clear();
+            resident = 0;
+        }
+        resident += entry.bytes();
+        textures.emplace(img.address, std::move(entry));
+        ++stats.uploads;
+        return data;
+    }
+
+    id<MTLSamplerState> sampler(const Sampler &s) {
+        if (s.u > 2 || s.v > 2 || !s.filter || s.filter > 3 || s.mip > 2)
+            return nil;
+        auto &entry = samplers[s.u][s.v][s.filter - 1][s.mip];
+        if (!entry) {
+            constexpr MTLSamplerAddressMode wrap[] = {MTLSamplerAddressModeClampToEdge,
+                MTLSamplerAddressModeRepeat, MTLSamplerAddressModeMirrorRepeat};
+            auto desc = [MTLSamplerDescriptor new];
+            desc.sAddressMode = wrap[s.u];
+            desc.tAddressMode = wrap[s.v];
+            desc.minFilter = desc.magFilter = s.filter == 1 ? MTLSamplerMinMagFilterNearest
+                                                           : MTLSamplerMinMagFilterLinear;
+            desc.mipFilter = s.mip == 0 ? MTLSamplerMipFilterNotMipmapped :
+                             s.mip == 1 ? MTLSamplerMipFilterNearest : MTLSamplerMipFilterLinear;
+            if (s.filter == 3)
+                desc.maxAnisotropy = 4;
+            entry = [device newSamplerStateWithDescriptor:desc];
+        }
+        return entry;
+    }
+
+    id<MTLRenderPipelineState> material(unsigned blend, Program program = Program::General,
+                                        bool paired = false) {
+        if (blend >= std::size(pipelines[0]))
+            return nil;
+        auto &bank = paired ? pair.pipelines : pipelines;
+        auto &entry = bank[static_cast<unsigned>(program)][blend];
+        if (!entry) {
+            auto p = [MTLRenderPipelineDescriptor new];
+            NSString *vertex = program == Program::Particle ? @"particleTransform" : @"transform";
+            p.vertexFunction = [library newFunctionWithName:vertex];
+            NSString *function = program == Program::Particle ? @"particleRGB" :
+                                 program == Program::FogParticle ? @"fogParticle" :
+                                 program == Program::Solid ? @"solid" : @"shade";
+            if (paired && !sharedParticle(program))
+                function = program == Program::Solid ? @"pairedSolid" : @"pairedShade";
+            p.fragmentFunction = [library newFunctionWithName:function];
+            p.rasterSampleCount = paired ? 4 : size.samples;
+            p.depthAttachmentPixelFormat = depth.pixelFormat;
+            auto c = p.colorAttachments[0];
+            c.pixelFormat = output.pixelFormat;
+            c.blendingEnabled = blend != 0;
+            if (blend) {
+                c.sourceRGBBlendFactor = blend == 5 ? MTLBlendFactorOne :
+                    blend == 4 ? MTLBlendFactorDestinationColor : MTLBlendFactorSourceAlpha;
+                c.destinationRGBBlendFactor = blend == 1 ? MTLBlendFactorOneMinusSourceAlpha :
+                    blend == 2 || blend == 5 ? MTLBlendFactorOne : MTLBlendFactorZero;
+                if (blend == 5)
+                    c.rgbBlendOperation = MTLBlendOperationReverseSubtract;
+            }
+            NSError *error = nil;
+            entry = [device newRenderPipelineStateWithDescriptor:p error:&error];
+            if (!entry)
+                NSLog(@"EAGL pipeline %@", error);
+        }
+        return entry;
+    }
+
+    id<MTLDepthStencilState> depthState(unsigned test, bool write) {
+        // EAGL near is -1, far is 0. Negating Z reverses the comparison.
+        constexpr MTLCompareFunction functions[]{
+            MTLCompareFunctionNever, MTLCompareFunctionGreater, MTLCompareFunctionEqual,
+            MTLCompareFunctionGreaterEqual, MTLCompareFunctionLess, MTLCompareFunctionNotEqual,
+            MTLCompareFunctionLessEqual, MTLCompareFunctionAlways};
+        if (test >= std::size(functions))
+            return nil;
+        auto &entry = depths[test + 8 * write];
+        if (!entry) {
+            auto desc = [MTLDepthStencilDescriptor new];
+            desc.depthCompareFunction = functions[test];
+            desc.depthWriteEnabled = write;
+            entry = [device newDepthStencilStateWithDescriptor:desc];
+        }
+        return entry;
+    }
+
+    id<MTLTexture> target(MTLPixelFormat format, unsigned samples, MTLStorageMode storage,
+                          bool array = false) {
+        auto d = [MTLTextureDescriptor texture2DDescriptorWithPixelFormat:format
+                                  width:size.width height:size.height mipmapped:NO];
+        d.storageMode = storage;
+        d.usage = MTLTextureUsageRenderTarget;
+        if ((samples == 1 || storage == MTLStorageModePrivate) && format == MTLPixelFormatRGBA8Unorm)
+            d.usage |= MTLTextureUsageShaderRead;
+        d.sampleCount = samples;
+        d.textureType = samples > 1 ? MTLTextureType2DMultisample :
+                        array ? MTLTextureType2DArray : MTLTextureType2D;
+        return [device newTextureWithDescriptor:d];
+    }
+};
+
+std::shared_ptr<Scene> makeScene(Surface size, CompareLevel compare, Output output) {
+    @autoreleasepool {
+        auto scene = std::make_shared<Scene>();
+        auto &s = *scene;
+        s.size = size;
+        s.compare = compare;
+        s.device = MTLCreateSystemDefaultDevice();
+        if (!size.width || !size.height || size.width > 8192 || size.height > 8192 ||
+            ![s.device supportsTextureSampleCount:size.samples])
+            return {};
+        // Query the real view's sample pattern once. The paired pass
+        // duplicates these positions, even though it stores four samples.
+        if (size.samples == 2 || size.samples == 4) {
+            MTLSamplePosition positions[4];
+            [s.device getDefaultSamplePositions:positions count:size.samples];
+            for (unsigned i = 0; i < size.samples; ++i) {
+                s.offsets.x[i] = positions[i].x - .5f;
+                s.offsets.y[i] = positions[i].y - .5f;
+            }
+        }
+        s.queue = [s.device newCommandQueue];
+        NSError *error = nil;
+        s.library = [s.device newLibraryWithSource:[NSString stringWithUTF8String:shader]
+                                           options:nil error:&error];
+        if (!s.library) {
+            NSLog(@"EAGL shader %@", error);
+            return {};
+        }
+        s.kind = output;
+        s.output = s.target(MTLPixelFormatRGBA8Unorm, 1,
+                            output == Output::Private ? MTLStorageModePrivate : MTLStorageModeShared);
+        // Keep the MSAA surface local to a single render pass on Apple
+        // GPUs. The full-screen triangle has Z = 0 and no color writes.
+        // Comparison replays keep a backed attachment for the split pass.
+        auto clear = [MTLRenderPipelineDescriptor new];
+        clear.vertexFunction = [s.library newFunctionWithName:@"screenTriangle"];
+        clear.rasterSampleCount = size.samples;
+        clear.depthAttachmentPixelFormat = MTLPixelFormatDepth32Float;
+        clear.colorAttachments[0].pixelFormat = MTLPixelFormatRGBA8Unorm;
+        clear.colorAttachments[0].writeMask = MTLColorWriteMaskNone;
+        if (clear.vertexFunction && s.depthState(7, true))
+            s.depthClear = [s.device newRenderPipelineStateWithDescriptor:clear error:nullptr];
+        const bool transient = output == Output::Private && s.depthClear &&
+                               [s.device supportsFamily:MTLGPUFamilyApple1];
+        const auto storage = transient ? MTLStorageModeMemoryless : MTLStorageModePrivate;
+        if (size.samples > 1)
+            s.color = s.target(MTLPixelFormatRGBA8Unorm, size.samples, storage);
+        s.depth = s.target(MTLPixelFormatDepth32Float, size.samples, storage);
+        if (!s.queue || (size.samples > 1 && !s.color) || !s.depth || !s.output || !s.material(0))
+            return {};
+        return scene;
+    }
+}
+
+// The presentation shader expects a one-layer array. Native history
+// sampling and MSAA resolves use a 2D view of that same allocation.
+static bool usableOutput(Scene &s, id<MTLTexture> array) {
+    constexpr auto usage = MTLTextureUsageRenderTarget | MTLTextureUsageShaderRead;
+    if (!array || array.device != s.device || array.textureType != MTLTextureType2DArray ||
+        array.pixelFormat != MTLPixelFormatRGBA8Unorm || array.storageMode != MTLStorageModePrivate ||
+        array.width != s.size.width || array.height != s.size.height || array.arrayLength != 1 ||
+        array.mipmapLevelCount != 1 || array.sampleCount != 1 || (array.usage & usage) != usage ||
+        array.parentTexture || array == s.output.parentTexture)
+        return false;
+    return true;
+}
+
+static id<MTLTexture> resolveView(Scene &s, id<MTLTexture> array) {
+    if (!usableOutput(s, array))
+        return nil;
+    return [array newTextureViewWithPixelFormat:array.pixelFormat textureType:MTLTextureType2D
+                  levels:NSMakeRange(0, 1) slices:NSMakeRange(0, 1)];
+}
+
+bool attachQueue(Scene &s, void *queue) {
+    auto q = (__bridge id<MTLCommandQueue>)queue;
+    if (!q || q.device != s.device || s.kind != Output::Private || s.recording ||
+        s.completions.completed || s.completions.failed)
+        return false;
+    for (auto command : s.pending)
+        if (command)
+            return false;
+    @autoreleasepool {
+        auto array = s.target(MTLPixelFormatRGBA8Unorm, 1, MTLStorageModePrivate, true);
+        auto view = resolveView(s, array);
+        if (!view)
+            return false;
+        s.queue = q;
+        s.output = view;
+        return true;
+    }
+}
+
+// Swap whole allocations with the VI pool. No pixel transfer or extra
+// command buffer. Recording the next pose may have started by this point.
+void *exchangeOutput(Scene &s, void *spare) {
+    @autoreleasepool {
+        const auto last = (s.next + std::size(s.pending) - 1) % std::size(s.pending);
+        if (!s.pending[last] || s.exchanged[last] || !s.output.parentTexture)
+            return nullptr;
+        auto view = resolveView(s, (__bridge id<MTLTexture>)spare);
+        if (!view)
+            return nullptr;
+        s.published = s.output;
+        s.output = view;
+        s.exchanged[last] = true;
+        return (__bridge void *)s.published.parentTexture;
+    }
+}
+
+// The VI and compatibility cache can keep a frame past a ring wrap.
+// Return it only on final release. Bound storage even after a long stall.
+bool recycleOutput(Scene &s, void *image) {
+    auto array = (__bridge id<MTLTexture>)image;
+    if (!usableOutput(s, array))
+        return false;
+    for (auto spare : s.spares)
+        if (array == spare)
+            return false;
+    for (auto &spare : s.spares)
+        if (!spare) {
+            spare = array;
+            return true;
+        }
+    return false;
+}
+
+void *rotateOutput(Scene &s, bool &reused) {
+    reused = false;
+    for (auto &spare : s.spares) {
+        if (!spare)
+            continue;
+        auto image = exchangeOutput(s, (__bridge void *)spare);
+        if (image) {
+            spare = nil;
+            reused = true;
+        }
+        return image;
+    }
+    auto array = s.target(MTLPixelFormatRGBA8Unorm, 1, MTLStorageModePrivate, true);
+    return exchangeOutput(s, (__bridge void *)array);
+}
+
+// Borrow the last completed submission's private resolves until its
+// display copy has been registered. BeginFrame may already have run.
+void *intermediate(Scene &s, unsigned index) {
+    const auto last = (s.next + std::size(s.pending) - 1) % std::size(s.pending);
+    if (!s.pending[last] || index >= s.counts[last])
+        return nullptr;
+    return (__bridge void *)s.views[last][index];
+}
+
+static bool passWithFreshDepth(Scene &s, MTLLoadAction action, id<MTLTexture> output, bool last) {
+    @autoreleasepool {
+        auto pass = [MTLRenderPassDescriptor renderPassDescriptor];
+        auto c = pass.colorAttachments[0];
+        c.texture = s.size.samples > 1 ? s.color : output;
+        c.clearColor = MTLClearColorMake(0, 0, 0, 0);
+        c.loadAction = action;
+        // Metal forbids a plain store with an attached resolve texture.
+        // Only the final pass can resolve the multisampled color.
+        const bool resolve = last && s.size.samples > 1;
+        c.storeAction = resolve ? MTLStoreActionMultisampleResolve : MTLStoreActionStore;
+        if (resolve)
+            c.resolveTexture = output;
+        pass.depthAttachment.texture = s.depth;
+        pass.depthAttachment.loadAction = MTLLoadActionClear;
+        pass.depthAttachment.clearDepth = 0;
+        pass.depthAttachment.storeAction = MTLStoreActionDontCare;
+        s.encoder = [s.command renderCommandEncoderWithDescriptor:pass];
+        return s.encoder != nil;
+    }
+}
+
+bool begin(Scene &s, unsigned tick, unsigned hz, bool verifyViews) {
+    if (s.recording)
+        return false;
+    s.frame.clear();
+    s.retire(s.next);
+    s.uploads[s.next].used = 0;
+    s.verifyViews = verifyViews && s.kind == Output::Private;
+    s.motion.start(tick, s.kind == Output::Private ? hz : 0);
+    s.recording = true;
+    s.stats = {};
+    s.blur = {};
+    s.lastNormal = {};
+    return true;
+}
+
+bool clearDepth(Scene &s) {
+    if (!s.recording)
+        return false;
+    if (s.stats.draws) {
+        s.frame.packets.emplace_back();
+        ++s.stats.clears;
+    }
+    return true;
+}
+
+static id<MTLRenderPipelineState> historyPipeline(Scene &s, bool blend) {
+    auto p = [MTLRenderPipelineDescriptor new];
+    p.vertexFunction = [s.library newFunctionWithName:@"screenTriangle"];
+    NSString *copy = s.size.trueColor ? @"historyCopyRGB8" : @"historyCopy";
+    p.fragmentFunction = [s.library newFunctionWithName:blend ? @"historyBlend" : copy];
+    auto c = p.colorAttachments[0];
+    c.pixelFormat = s.output.pixelFormat;
+    if (blend) {
+        p.rasterSampleCount = s.size.samples;
+        p.depthAttachmentPixelFormat = s.depth.pixelFormat;
+        c.blendingEnabled = true;
+        c.sourceRGBBlendFactor = MTLBlendFactorSourceAlpha;
+        c.destinationRGBBlendFactor = MTLBlendFactorOneMinusSourceAlpha;
+    }
+    return [s.device newRenderPipelineStateWithDescriptor:p error:nullptr];
+}
+
+// Two real 2x sample patterns share one render pass. Depth testing,
+// blending and writes remain independent for all four samples. Only the
+// immutable billboards use the same clip coordinates and one invocation
+// of the particle shader for both views.
+static bool preparePair(Scene &s) {
+    auto &pair = s.pair;
+    if (std::exchange(pair.attempted, true))
+        return pair.ready;
+    if (s.kind != Output::Private || s.size.samples != 2 || !s.depthClear ||
+        ![s.device supportsFamily:MTLGPUFamilyApple1] ||
+        !s.device.programmableSamplePositionsSupported || ![s.device supportsTextureSampleCount:4])
+        return false;
+    [s.device getDefaultSamplePositions:pair.positions count:2];
+    pair.positions[2] = pair.positions[0];
+    pair.positions[3] = pair.positions[1];
+    const auto color = MTLPixelFormatRGBA8Unorm;
+    auto pass = [MTLRenderPipelineDescriptor new];
+    pass.vertexFunction = [s.library newFunctionWithName:@"screenTriangle"];
+    pass.rasterSampleCount = 4;
+    pass.depthAttachmentPixelFormat = MTLPixelFormatDepth32Float;
+    pass.colorAttachments[0].pixelFormat = color;
+    pass.colorAttachments[0].writeMask = MTLColorWriteMaskNone;
+    pair.clear = [s.device newRenderPipelineStateWithDescriptor:pass error:nullptr];
+    auto resolve = [MTLRenderPipelineDescriptor new];
+    resolve.vertexFunction = pass.vertexFunction;
+    resolve.fragmentFunction = [s.library newFunctionWithName:@"resolvePair"];
+    resolve.colorAttachments[0].pixelFormat = color;
+    resolve.colorAttachments[1].pixelFormat = color;
+    pair.resolve = [s.device newRenderPipelineStateWithDescriptor:resolve error:nullptr];
+    if (!pair.clear || !pair.resolve)
+        return false;
+    for (unsigned blend = 0; blend < std::size(pair.pipelines[0]); ++blend) {
+        if (!s.material(blend, Program::General, true) || !s.material(blend, Program::Solid, true) ||
+            ((blend == 1 || blend == 2) && (!s.material(blend, Program::Particle, true) ||
+                                          !s.material(blend, Program::FogParticle, true))))
+            return false;
+    }
+    pair.color = s.target(color, 4, MTLStorageModePrivate);
+    pair.depth = s.target(MTLPixelFormatDepth32Float, 4, MTLStorageModeMemoryless);
+    pair.ready = pair.color && pair.depth;
+    return pair.ready;
+}
+
+// A cold library build can span several video updates. This function
+// only touches its own Metal resources and can run before the CPU
+// thread attaches the presentation queue. No guest state crosses threads.
+std::shared_ptr<Scene> prepareDisplay(Surface size) {
+    @autoreleasepool {
+        auto scene = makeScene(size, nullptr, Output::Private);
+        if (!scene)
+            return {};
+        for (unsigned blend = 0; blend < std::size(scene->pipelines[0]); ++blend) {
+            if (!scene->material(blend) || !scene->material(blend, Program::Solid))
+                return {};
+            if ((blend == 1 || blend == 2) && (!scene->material(blend, Program::Particle) ||
+                                              !scene->material(blend, Program::FogParticle)))
+                return {};
+        }
+        preparePair(*scene);
+        scene->blendHistory = historyPipeline(*scene, true);
+        scene->copyHistory = historyPipeline(*scene, false);
+        if (!scene->blendHistory || !scene->copyHistory)
+            return {};
+        return scene;
+    }
+}
+
+bool setBlur(Scene &s, Blur blur) {
+    @autoreleasepool {
+        if (!s.recording || s.kind != Output::Private || blur.alpha > 224 || s.blur.texture)
+            return false;
+        if (!blur.texture)
+            return !blur.alpha;
+        if (!s.copyHistory)
+            s.copyHistory = historyPipeline(s, false);
+        if (!s.blendHistory)
+            s.blendHistory = historyPipeline(s, true);
+        if (!s.blendHistory || !s.copyHistory || !s.depthState(7, false))
+            return false;
+        const unsigned w = std::max(1u, s.size.width >> blur.half);
+        const unsigned h = std::max(1u, s.size.height >> blur.half);
+        if (!s.history || s.history.width != w || s.history.height != h) {
+            auto desc = [MTLTextureDescriptor texture2DDescriptorWithPixelFormat:s.output.pixelFormat
+                                             width:w height:h mipmapped:NO];
+            desc.storageMode = MTLStorageModePrivate;
+            desc.usage = MTLTextureUsageRenderTarget | MTLTextureUsageShaderRead;
+            s.history = [s.device newTextureWithDescriptor:desc];
+            if (!s.history)
+                return false;
+            s.previous = {};
+        }
+        // A save restore creates a new Scene. Also seed again on a change
+        // of target, even if the new guest texture has the same dimensions.
+        s.stats.historyBlends = blur.alpha && s.previous.texture == blur.texture &&
+                                s.previous.half == blur.half && s.previous.pixels == blur.pixels;
+        s.stats.historyCopies = 1;
+        s.blur = blur;
+        return true;
+    }
+}
+
+void rejectImmediate(Scene &s) { ++s.stats.immediateMisses; }
+
+// ParticleBatch writes one RGBA tint per billboard. A mixed strip
+// cannot be culled per vertex, as that would clip a visible triangle.
+static bool flatBillboards(const Mesh &mesh) {
+    if (mesh.vertices != 4 * mesh.runs)
+        return false;
+    const auto stride = mesh.src.format.stride();
+    for (unsigned i = 0; i < mesh.runs; ++i) {
+        if (mesh.strips[i].count != 4)
+            return false;
+        const auto *color = mesh.data() + 4 * i * stride + 24;
+        for (unsigned j = 0; j < 4; ++j) {
+            const auto *corner = color + j * stride;
+            if (j && std::memcmp(color, corner, 4))
+                return false;
+            // Perspective interpolation within a clipped triangle stays
+            // inside its UV bounds. Even a 1024-wide image at 7 fractional
+            // bits leaves ample room before signed 24-bit wrap.
+            float uv[2];
+            std::memcpy(uv, corner + 4, sizeof(uv));
+            if (!(std::abs(uv[0]) <= 32 && std::abs(uv[1]) <= 32))
+                return false;
+        }
+    }
+    return true;
+}
+
+// The two triangles of a screen sprite can share a sample position
+// only when they agree on the affine map across their diagonal.
+static bool affineSprite(const Mesh &mesh, const Draw &draw) {
+    if (!draw.orthographic || draw.method != immediate::Textured || draw.count != 1 ||
+        draw.layers[0].uv != immediate::Identity || mesh.vertices != 4 || !flatBillboards(mesh))
+        return false;
+    // Strip corners 1 and 2 form the shared edge. The two diagonals
+    // must have the same midpoint in both position and texture space.
+    const auto stride = mesh.src.format.stride();
+    for (unsigned offset : {0u, 4u, 8u, 28u, 32u}) {
+        float v[4];
+        for (unsigned i = 0; i < 4; ++i)
+            std::memcpy(&v[i], mesh.data() + i * stride + offset, sizeof(float));
+        if (double(v[0]) + v[3] != double(v[1]) + v[2])
+            return false;
+    }
+    return true;
+}
+
+bool encode(Scene &s, Mesh &mesh, const Draw &draw, Bytes ram, const Skeleton *skin,
+            const PointLights *points) {
+    @autoreleasepool {
+        ++s.stats.skipped;
+        const bool litColor = draw.method == immediate::MshColor && draw.block == 4;
+        const bool environment = draw.method == WorldEnvironment;
+        const bool litTexture = draw.block == 4 && !cameraFade(draw.method) && mesh.src.format.signedPosition &&
+                                !mesh.src.format.skinned && !mesh.src.format.colorOnly();
+        if (!s.recording || !mesh.storage || !mesh.runs || !mesh.strips ||
+            bool(points) != pointMaterial(draw) || (points && (points->count > 4 || skin)) ||
+            bool(skin) != (mesh.src.format.skinned || litColor || litTexture) || draw.count > 3 ||
+            (environment && draw.count != 2) ||
+            draw.count + 3 != mesh.src.format.fields + environment || draw.cull > 2)
+            return false;
+        const bool emitter = draw.method == ParticleVertex && draw.count == 1 &&
+                             !draw.testAlpha && !draw.writeDepth && !draw.specialLayer &&
+                             (draw.blend == 1 || draw.blend == 2) && !draw.orthographic && !skin;
+        const bool fast = emitter && s.kind != Output::Readback && !draw.fog &&
+                          !(draw.fogEnd > draw.fogStart) && draw.layers[0].uv == immediate::Identity &&
+                          flatBillboards(mesh);
+        const auto program = !draw.count ? Program::Solid : fast ? Program::Particle :
+                             emitter && draw.fog ? Program::FogParticle : Program::General;
+        auto pipeline = s.material(draw.blend, program);
+        auto reference = fast && s.kind == Output::CompareRGB ? s.material(draw.blend) : pipeline;
+        auto depth = s.depthState(draw.depth, draw.writeDepth);
+        if (!pipeline || !reference || !depth)
+            return false;
+        Uniforms p{};
+        p.model = draw.model;
+        std::copy(draw.projection.begin(), draw.projection.end(), p.projection);
+        // GX samples at 7/12 and Metal at 1/2. Express that difference in
+        // clip space for this render target, with Y inverted by the viewport.
+        constexpr float offset = 2.f * (7.f / 12.f - .5f);
+        p.projection[6] = offset / s.size.width;
+        p.projection[7] = -offset / s.size.height;
+        p.stride = mesh.src.format.stride() / 4;
+        p.layers = draw.count;
+        p.mask = draw.specialLayer;
+        if (draw.method == ParticleVertex)
+            p.mask |= 8;
+        // Both cases use four ordered corners and identity UVs.
+        // The comparison pass receives the same sample positions.
+        if ((fast && draw.blend == 2) || (s.size.samples > 1 && affineSprite(mesh, draw))) {
+            p.mask |= 512;
+            p.offsets = s.offsets;
+        }
+        if (draw.orthographic)
+            p.mask |= 16;
+        if (draw.method == immediate::Font || draw.method == immediate::Gouraud ||
+            draw.method == immediate::Textured || draw.method == immediate::ParticleGeometry)
+            p.mask |= 32;
+        if (skin) {
+            p.mask |= litColor ? 64 : litTexture ? 128 : 4;
+            p.actor = *skin;
+        }
+        if (litColor)
+            std::copy(s.lastNormal.begin(), s.lastNormal.end(), p.normal.begin());
+        if (draw.method == immediate::ParticleGeometry ||
+            (draw.count && !immediate::method(draw.method) && draw.method != ParticleVertex))
+            s.lastNormal = mesh.strips[mesh.runs - 1].normal;
+        if (environment)
+            p.mask |= 256;
+        if (cameraFade(draw.method)) {
+            p.mask |= 2;
+            p.normal = draw.normal;
+        }
+        if (points) {
+            p.normal = draw.normal;
+            p.points = *points;
+            if (!draw.count)
+                std::copy_n(s.lastNormal.begin(), 3, p.points.inheritedNormal.begin());
+        }
+        fogConstants(draw, p.fog);
+        p.alpha = draw.testAlpha ? (draw.alphaFunc << 8) | draw.alphaRef : 7 << 8;
+        id<MTLTexture> images[3];
+        id<MTLSamplerState> samplers[3];
+        for (unsigned i = 0; i < draw.count; ++i) {
+            const auto &layer = draw.layers[i];
+            p.uv[i] = layer.uv;
+            p.bias[i] = layer.sampler.bias;
+            images[i] = s.upload(layer.image, ram);
+            auto sampler = layer.sampler;
+            if (sampler.filter == 1 || layer.image.levels == 1)
+                sampler.mip = 0;
+            else if (layer.image.colors && sampler.mip == 2)
+                sampler.mip = 1;
+            samplers[i] = s.sampler(sampler);
+            if (!images[i] || !samplers[i])
+                return false;
+        }
+        const bool transient = draw.method == ParticleVertex || immediate::method(draw.method);
+        auto *page = transient ? &s.uploads[s.next] : nullptr;
+        // Never cache a frame slot on the source mesh. Its contents can
+        // change on the next batch, even within this same frame.
+        std::shared_ptr<Buffers> gpu = transient ? nullptr : mesh.gpu;
+        if (!gpu || gpu->vertices.device != s.device) {
+            gpu = std::make_shared<Buffers>(s.device, mesh, page);
+            if (!gpu->vertices || !gpu->indices)
+                return false;
+            if (!transient)
+                mesh.gpu = gpu;
+            if (page && gpu->indices == page->buffer)
+                ++s.stats.streamed;
+            ++s.stats.meshes;
+        } else {
+            ++s.stats.reused;
+        }
+        auto &packet = s.frame.packets.emplace_back();
+        packet.mesh = std::move(gpu);
+        packet.pipeline = pipeline;
+        packet.reference = reference;
+        packet.depth = depth;
+        packet.cull = draw.cull == 1 ? MTLCullModeBack : draw.cull == 2 ? MTLCullModeFront : MTLCullModeNone;
+        packet.program = program;
+        packet.blend = draw.blend;
+        packet.layers = p.layers;
+        for (unsigned i = 0; i < packet.layers; ++i) {
+            packet.images[i] = images[i];
+            packet.samplers[i] = samplers[i];
+        }
+        s.motion.record(s.frame.parameters.size(), mesh, draw, mesh.src.format.skinned ? skin : nullptr, ram,
+                        draw.count ? reinterpret_cast<uintptr_t>((__bridge void *)images[0]) : 0);
+        s.frame.parameters.emplace_back().value = p;
+        if (fast)
+            s.stats.fastQuads += mesh.runs;
+        if (draw.method == ParticleVertex)
+            s.stats.quads += mesh.runs;
+        s.stats.actors += mesh.src.format.skinned;
+        s.stats.colors += draw.method == immediate::CptColor || draw.method == immediate::MshColor;
+        s.stats.arrays += draw.method == immediate::Gouraud || draw.method == immediate::Textured ||
+                          draw.method == immediate::ParticleGeometry;
+        s.stats.hud += draw.orthographic;
+        if (draw.method == immediate::Font)
+            s.stats.glyphs += mesh.runs;
+        ++s.stats.draws;
+        --s.stats.skipped;
+        s.stats.triangles += packet.mesh->count / 3;
+        return true;
+    }
+}
+
+Completions drain(Scene &s) {
+    @autoreleasepool {
+        for (unsigned i = 0; i < std::size(s.pending); ++i)
+            s.retire((s.next + i) % std::size(s.pending));
+        return s.completions;
+    }
+}
+
+// Read the actual resolved surface after the queue is idle. No new
+// scene submission, guest access or work in the measured stream.
+bool copyResolved(Scene &s, std::span<uint32_t> pixels, unsigned view) {
+    @autoreleasepool {
+        const auto [w, h, samples, trueColor] = s.size;
+        if (s.kind != Output::Private || pixels.size() != size_t(w) * h ||
+            !s.completions.completed || s.completions.failed)
+            return false;
+        for (auto command : s.pending)
+            if (command)
+                return false;
+        const auto last = (s.next + std::size(s.pending) - 1) % std::size(s.pending);
+        if (view > s.counts[last])
+            return false;
+        auto staging = s.target(MTLPixelFormatRGBA8Unorm, 1, MTLStorageModeShared);
+        auto command = [s.queue commandBuffer];
+        auto blit = [command blitCommandEncoder];
+        if (!staging || !blit)
+            return false;
+        auto image = view ? s.views[last][view - 1] : (s.published ?: s.output);
+        [blit copyFromTexture:image toTexture:staging];
+        [blit endEncoding];
+        [command commit];
+        [command waitUntilCompleted];
+        if (command.status != MTLCommandBufferStatusCompleted)
+            return false;
+        [staging getBytes:pixels.data() bytesPerRow:w * 4 fromRegion:MTLRegionMake2D(0, 0, w, h)
+              mipmapLevel:0];
+        return true;
+    }
+}
+
+// One linear upload per scene. Never write constants in use by an
+// outstanding GPU command buffer, even when a later draw shares its mesh.
+static bool upload(Scene &s) {
+    const auto &data = s.frame.parameters;
+    const auto bytes = data.size() * sizeof(Parameters);
+    auto &count = s.counts[s.next];
+    // The four-sample pass adds a resolve and extra bandwidth. Reserve
+    // it for at least one full mesh worth of eligible particle quads.
+    const bool dense = s.motion.limit && s.stats.fastQuads >= MaxVertices / 4 &&
+                       !s.stats.historyCopies && preparePair(s);
+    s.shared[s.next] = false;
+    const bool share = dense && !s.motion.pairCooldown;
+    count = s.motion.finish(!s.stats.skipped && !s.stats.immediateMisses, s.verifyViews, dense);
+    for (unsigned i = 0; i < count; ++i) {
+        auto &view = s.views[s.next][i];
+        if (!view)
+            view = s.target(MTLPixelFormatRGBA8Unorm, 1, MTLStorageModePrivate);
+        if (!view)
+            count = 0;
+    }
+    if (!bytes)
+        return true;
+    auto &buffer = s.constants[s.next];
+    if (buffer.length < bytes * (1 + count)) {
+        constexpr size_t page = 64 * 1024;
+        const auto total = bytes * (1 + count);
+        auto larger = [s.device newBufferWithLength:((total + page - 1) / page) * page
+                                           options:MTLResourceStorageModeShared];
+        if (larger)
+            buffer = larger;
+        else {
+            count = 0;
+            if (buffer.length < bytes)
+                buffer = [s.device newBufferWithLength:bytes options:MTLResourceStorageModeShared];
+            if (!buffer)
+                return false;
+        }
+    }
+    s.shared[s.next] = share && count > 0;
+    auto *base = static_cast<Parameters *>(buffer.contents);
+    std::memcpy(base, data.data(), bytes);
+    for (unsigned i = 0; i < count; ++i) {
+        const float fraction = motion::phase(i, count);
+        auto *poses = base + (i + 1) * data.size();
+        std::memcpy(poses, data.data(), bytes);
+        for (auto &move : s.motion.moves) {
+            auto &p = poses[move.draw].value;
+            auto &target = move.slot == ViewHistory::Model ? p.model :
+                           move.slot == ViewHistory::Texture ? p.uv[0] : p.actor.rows[move.slot];
+            target = ViewHistory::at(move.previous, target, fraction);
+        }
+        if (i + 1 == count && s.shared[s.next]) {
+            for (size_t j = 0; j < data.size(); ++j) {
+                base[j].value.mask |= 3u << 16;
+                poses[j].value.mask |= 12u << 16;
+            }
+        }
+    }
+    return true;
+}
+
+static bool beginPair(Scene &s) {
+    auto pass = [MTLRenderPassDescriptor renderPassDescriptor];
+    auto color = pass.colorAttachments[0];
+    color.texture = s.pair.color;
+    color.clearColor = MTLClearColorMake(0, 0, 0, 0);
+    color.loadAction = MTLLoadActionClear;
+    color.storeAction = MTLStoreActionStore;
+    pass.depthAttachment.texture = s.pair.depth;
+    pass.depthAttachment.loadAction = MTLLoadActionClear;
+    pass.depthAttachment.clearDepth = 0;
+    pass.depthAttachment.storeAction = MTLStoreActionDontCare;
+    [pass setSamplePositions:s.pair.positions count:4];
+    s.encoder = [s.command renderCommandEncoderWithDescriptor:pass];
+    return s.encoder != nil;
+}
+
+static bool resolvePair(Scene &s) {
+    auto pass = [MTLRenderPassDescriptor renderPassDescriptor];
+    pass.colorAttachments[0].texture = s.output;
+    pass.colorAttachments[1].texture = s.views[s.next][s.counts[s.next] - 1];
+    auto enc = [s.command renderCommandEncoderWithDescriptor:pass];
+    if (!enc)
+        return false;
+    [enc setRenderPipelineState:s.pair.resolve];
+    [enc setFragmentTexture:s.pair.color atIndex:0];
+    [enc drawPrimitives:MTLPrimitiveTypeTriangle vertexStart:0 vertexCount:3];
+    [enc endEncoding];
+    return true;
+}
+
+// Replay consumes only Metal resources. Both paths bind the same constants
+// and preserve draw order across all depth clears and the final MSAA resolve.
+static bool renderView(Scene &s, bool general, id<MTLTexture> output, NSUInteger offset) {
+    const bool inPass = !general && s.depthClear;
+    unsigned splits = inPass ? 0 : s.stats.clears;
+    const bool paired = s.shared[s.next] && offset == 0;
+    const size_t pairedOffset = s.counts[s.next] * s.frame.parameters.size() * sizeof(Parameters);
+    if (!(paired ? beginPair(s) : passWithFreshDepth(s, MTLLoadActionClear, output, !splits)))
+        return false;
+    const auto buffer = s.constants[s.next];
+    // Packets retain immutable resources through submission. Compare
+    // identity only inside this encoder, never across views or clears.
+    const Packet *last = nullptr;
+    for (const auto &packet : s.frame.packets) {
+        const auto enc = s.encoder;
+        if (!packet.pipeline) {
+            last = nullptr;
+            if (inPass) {
+                [enc setRenderPipelineState:paired ? s.pair.clear : s.depthClear];
+                [enc setDepthStencilState:s.depthState(7, true)];
+                [enc setCullMode:MTLCullModeNone];
+                [enc drawPrimitives:MTLPrimitiveTypeTriangle vertexStart:0 vertexCount:3];
+                continue;
+            }
+            // Reference comparison and fallback when the depth pipeline
+            // is unavailable. Only backed attachments can take this path.
+            [enc endEncoding];
+            --splits;
+            if (!passWithFreshDepth(s, MTLLoadActionLoad, output, !splits))
+                return false;
+            continue;
+        }
+        const auto &gpu = *packet.mesh;
+        if (!last || last->pipeline != packet.pipeline) {
+            auto pipeline = paired ? s.pair.pipelines[static_cast<unsigned>(packet.program)][packet.blend] :
+                            general ? packet.reference : packet.pipeline;
+            [enc setRenderPipelineState:pipeline];
+        }
+        if (!last || last->depth != packet.depth)
+            [enc setDepthStencilState:packet.depth];
+        if (!last || last->cull != packet.cull)
+            [enc setCullMode:packet.cull];
+        if (!last || last->mesh != packet.mesh)
+            [enc setVertexBuffer:gpu.vertices offset:gpu.vertexOffset atIndex:0];
+        if (!last) {
+            [enc setVertexBuffer:buffer offset:offset atIndex:1];
+            [enc setFragmentBuffer:buffer offset:offset atIndex:0];
+        } else {
+            [enc setVertexBufferOffset:offset atIndex:1];
+            [enc setFragmentBufferOffset:offset atIndex:0];
+        }
+        for (unsigned i = 0; packet.layers && i < 3; ++i) {
+            const unsigned j = i < packet.layers ? i : 0;
+            const unsigned prior = last && i < last->layers ? i : 0;
+            if (!last || !last->layers || last->images[prior] != packet.images[j])
+                [enc setFragmentTexture:packet.images[j] atIndex:i];
+            if (!last || !last->layers || last->samplers[prior] != packet.samplers[j])
+                [enc setFragmentSamplerState:packet.samplers[j] atIndex:i];
+        }
+        // The comparison path rebinds every resource independently.
+        if (!general)
+            last = &packet;
+        [enc drawIndexedPrimitives:MTLPrimitiveTypeTriangle indexCount:gpu.count
+                         indexType:MTLIndexTypeUInt16 indexBuffer:gpu.indices indexBufferOffset:gpu.indexOffset];
+        if (paired && !sharedParticle(packet.program)) {
+            [enc setVertexBufferOffset:offset + pairedOffset atIndex:1];
+            [enc setFragmentBufferOffset:offset + pairedOffset atIndex:0];
+            [enc drawIndexedPrimitives:MTLPrimitiveTypeTriangle indexCount:gpu.count
+                             indexType:MTLIndexTypeUInt16 indexBuffer:gpu.indices indexBufferOffset:gpu.indexOffset];
+        }
+        offset += sizeof(Parameters);
+    }
+    if (s.stats.historyBlends) {
+        [s.encoder setRenderPipelineState:s.blendHistory];
+        [s.encoder setDepthStencilState:s.depthState(7, false)];
+        [s.encoder setCullMode:MTLCullModeNone];
+        [s.encoder setFragmentTexture:s.history atIndex:0];
+        const unsigned params[] = {s.size.width, s.size.height, s.blur.alpha, unsigned(s.blur.half)};
+        [s.encoder setFragmentBytes:params length:sizeof(params) atIndex:0];
+        [s.encoder drawPrimitives:MTLPrimitiveTypeTriangle vertexStart:0 vertexCount:3];
+    }
+    [s.encoder endEncoding];
+    s.encoder = nil;
+    return !paired || resolvePair(s);
+}
+
+static id<MTLCommandBuffer> submit(Scene &s, bool general) {
+    s.command = [s.queue commandBuffer];
+    const auto bytes = s.frame.parameters.size() * sizeof(Parameters);
+    // All poses sample the same previous game frame during a blur.
+    // Only the real resolve below advances the feedback texture.
+    // Submit in temporal order and pair the two closest poses at the end.
+    // Earlier poses keep their independent constants and sample pattern.
+    const unsigned separate = s.counts[s.next] - unsigned(s.shared[s.next]);
+    for (unsigned i = 0; i < separate; ++i)
+        if (!renderView(s, general, s.views[s.next][i], (i + 1) * bytes))
+            return nil;
+    if (!renderView(s, general, s.output, 0))
+        return nil;
+    auto command = s.command;
+    s.command = nil;
+    s.previous = {};
+    if (s.stats.historyCopies) {
+        auto pass = [MTLRenderPassDescriptor renderPassDescriptor];
+        auto c = pass.colorAttachments[0];
+        c.texture = s.history;
+        c.loadAction = MTLLoadActionDontCare;
+        c.storeAction = MTLStoreActionStore;
+        auto copy = [command renderCommandEncoderWithDescriptor:pass];
+        if (!copy)
+            return nil;
+        [copy setRenderPipelineState:s.copyHistory];
+        [copy setFragmentTexture:s.output atIndex:0];
+        [copy drawPrimitives:MTLPrimitiveTypeTriangle vertexStart:0 vertexCount:3];
+        [copy endEncoding];
+        s.previous = s.blur;
+    }
+    [command commit];
+    return command;
+}
+
+static bool readPixels(Scene &s, id<MTLCommandBuffer> command, std::span<uint32_t> pixels, unsigned &us) {
+    [command waitUntilCompleted];
+    if (command.status != MTLCommandBufferStatusCompleted)
+        return false;
+    const double start = command.GPUStartTime, end = command.GPUEndTime;
+    if (start > 0 && end > start && end - start < 1000)
+        us = static_cast<unsigned>(std::round((end - start) * 1e6));
+    const auto [w, h, samples, trueColor] = s.size;
+    [s.output getBytes:pixels.data() bytesPerRow:w * 4 fromRegion:MTLRegionMake2D(0, 0, w, h)
+           mipmapLevel:0];
+    return true;
+}
+
+bool finish(Scene &s, SceneStats &stats, std::span<uint32_t> pixels) {
+    @autoreleasepool {
+        if (!std::exchange(s.recording, false))
+            return false;
+        stats = s.stats;
+        if ((!pixels.empty() && (s.kind == Output::Private || pixels.size() != s.size.width * s.size.height)) ||
+            (s.kind == Output::CompareRGB && pixels.empty()) || !upload(s))
+            return false;
+        // Optional offscreen profiling only. Isolate this submission
+        // from earlier queue work without advancing the game a second
+        // time, reading pixels or updating blur history twice.
+        const bool profile = s.verifyViews && std::getenv("RISING_SUN_OFFSCREEN") &&
+                             std::getenv("RISING_SUN_EAGL_PROFILE_PAIRS");
+        if (profile) {
+            auto fence = [s.queue commandBuffer];
+            [fence commit];
+            [fence waitUntilCompleted];
+            if (fence.status != MTLCommandBufferStatusCompleted)
+                return false;
+        }
+        auto command = submit(s, false);
+        if (!command)
+            return false;
+        if (profile) {
+            [command waitUntilCompleted];
+            const double us = (command.GPUEndTime - command.GPUStartTime) * 1e6;
+            if (command.status != MTLCommandBufferStatusCompleted ||
+                !(command.GPUStartTime > 0 && us >= .5 && us < 1e9))
+                return false;
+            std::fprintf(stderr, "[eagl-profile] tick=%u views=%u gpu_us=%u\n",
+                         s.motion.tick, s.counts[s.next], unsigned(std::round(us)));
+        }
+        if (pixels.empty()) {
+            stats.views = s.counts[s.next];
+            stats.paired = s.shared[s.next];
+            stats.moving = stats.views ? s.motion.moves.size() : 0;
+            s.published = nil;
+            s.pending[s.next] = command;
+            s.next = (s.next + 1) % std::size(s.pending);
+            return true;
+        }
+        if (!readPixels(s, command, pixels, stats.optimizedUs))
+            return false;
+        if (s.kind == Output::CompareRGB) {
+            std::vector<uint32_t> other(pixels.size());
+            if (!readPixels(s, submit(s, true), other, stats.generalUs))
+                return false;
+            stats.replayDraws = stats.draws;
+            for (size_t i = 0; i < other.size(); ++i)
+                stats.changedRGB += ((pixels[i] ^ other[i]) & 0xffffffu) != 0;
+        }
+        return true;
+    }
+}
+} // namespace enhanced::eagl

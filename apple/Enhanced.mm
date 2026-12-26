@@ -252,8 +252,9 @@ Pad readPad(GCExtendedGamepad *p) {
     NSTextField *stats, *hintBar;
     bool padActive, wasPlaying, hadFocus;
     int testStep;
-    unsigned savedTick;
+    unsigned savedTick, rewindTick, writtenTick;
     int requestedScale;
+    bool nextDirectRenderer;
     int exercise;
 }
 - (void)start;
@@ -299,6 +300,7 @@ Pad readPad(GCExtendedGamepad *p) {
         @"timing" : @(int(session->timing.load())),
         @"filterMedia" : @(session->filterMedia.load()),
         @"presentation" : @(session->presentation.load()),
+        @"directRenderer" : @(nextDirectRenderer),
         @"lookGain" : @(in.lookGain),
         @"panel" : @(session->panel),
         @"prompts" : @(session->prompts),
@@ -433,7 +435,8 @@ Pad readPad(GCExtendedGamepad *p) {
             @[ @"Pause on focus loss", session->autoPause ? @"On" : @"Off" ],
             @[ @"Game timing", @[ @"Original", @"Enhanced", @"Performance" ][int(session->timing.load())] ],
             @[ @"Movies & loading art", session->filterMedia ? @"Bicubic" : @"Original" ],
-            @[ @"Smooth Motion", @[ @"Off", @"Independent · 30 FPS", @"60 FPS · Experimental", @"Native · 60–120 FPS" ][session->presentation.load()] ]
+            @[ @"Smooth Motion", @[ @"Off", @"Independent · 30 FPS", @"60 FPS · Experimental", @"Native · 60–120 FPS" ][session->presentation.load()] ],
+            @[ @"Renderer", nextDirectRenderer ? @"Direct · Experimental" : @"Reference" ]
         ][row];
     if (row == options.rows() - 1)
         return @[ @"Restore defaults", @"This tab only" ];
@@ -470,7 +473,7 @@ Pad readPad(GCExtendedGamepad *p) {
     for (NSView *child in overlay.subviews.copy)
         [child removeFromSuperview];
     const NSSize size = overlay.bounds.size;
-    const int visible = std::clamp(int((size.height - 218) / 35), 1, options.page == Display ? 13 : 12);
+    const int visible = std::clamp(int((size.height - 218) / 35), 1, options.page == Display ? options.rows() : 12);
     const CGFloat w = std::max(338., std::min(560., size.width - 36));
     const CGFloat h = 183 + visible * 35;
     NSView *sheet =
@@ -600,9 +603,13 @@ Pad readPad(GCExtendedGamepad *p) {
         label(pair[0], 31, y + 7, mid - 32, pt, white, NSTextAlignmentLeft);
         label(pair[1], mid, y + 7, w - mid - 31, pt, selected ? gold : muted, NSTextAlignmentRight);
     }
-    label(w > 465 ? @"↑ ↓  Select     ← →  Tabs     Return  Change     Delete  Clear"
-                  : @"↑ ↓  Select    ← →  Tabs    Return  Change",
-          14, h - 34, w - 28, 12, muted, NSTextAlignmentCenter);
+    NSString *footer = w > 465 ? @"↑ ↓  Select     ← →  Tabs     Return  Change     Delete  Clear"
+                               : @"↑ ↓  Select    ← →  Tabs    Return  Change";
+    if (options.page == Display && nextDirectRenderer != session->directRenderer)
+        footer = @"Quit and reopen Enhanced to switch renderers.";
+    else if (options.page == Display && options.row == Options::Renderer)
+        footer = @"Renderer changes apply on the next launch.";
+    label(footer, 14, h - 34, w - 28, 12, muted, NSTextAlignmentCenter);
 }
 - (void)assign:(int)value {
     bool changed;
@@ -701,9 +708,12 @@ Pad readPad(GCExtendedGamepad *p) {
         case 11:
             session->filterMedia = !session->filterMedia;
             break;
-        case 12:
+        case Options::SmoothMotion:
             session->presentation = (session->presentation.load() + 1) % 4;
             ++session->motionEpoch;
+            break;
+        case Options::Renderer:
+            nextDirectRenderer = !nextDirectRenderer;
             break;
         }
         [self save];
@@ -1203,12 +1213,21 @@ Pad readPad(GCExtendedGamepad *p) {
         ok &= session->filterMedia != before;
         [self choose];
         ok &= session->filterMedia == before;
-        options.row = 12;
+        options.row = Options::SmoothMotion;
         const int original = session->presentation;
         for (int i = 1; i <= 4; ++i) {
             [self choose];
             ok &= session->presentation == (original + i) % 4;
         }
+        options.move(1);
+        const auto epoch = session->motionEpoch.load();
+        const bool active = session->directRenderer;
+        [self choose];
+        ok &= options.row == Options::Renderer && nextDirectRenderer != active &&
+              session->directRenderer == active && session->presentation == original &&
+              session->motionEpoch == epoch;
+        [self choose];
+        ok &= nextDirectRenderer == active;
         [self pad:state back:true];
         [self pad:Pad {} back:false];
         ok &= !overlay && !captured && session->input.bindings == DefaultBindings;
@@ -1389,15 +1408,27 @@ Pad readPad(GCExtendedGamepad *p) {
         ++testStep;
         break;
     case 4:
-        if (n < savedTick + 42 || !saves::regular(session->states / saves::slotName(0)))
+        if (!saves::regular(session->states / saves::slotName(0)))
+            return;
+        if (!writtenTick)
+            writtenTick = n;
+        if (n < writtenTick + 42)
             return;
         [self key:100 down:true];
         ++testStep;
         break;
     case 5:
-        if (n > savedTick + 8)
+        if (!rewindTick) {
+            if (n < savedTick || n > writtenTick + 8)
+                return;
+            std::fprintf(stderr, "[options] quick_rewind=1\n");
+            rewindTick = n;
+            writtenTick = 0;
+        }
+        // Let the renderer re-enter gameplay after restoring. Opening
+        // Settings immediately would only test the two warmup frames.
+        if (n < rewindTick + 12)
             return;
-        std::fprintf(stderr, "[options] quick_rewind=1\n");
         [self key:122 down:true];
         [self key:123 down:true];
         savedTick = session->logical;
@@ -1414,7 +1445,11 @@ Pad readPad(GCExtendedGamepad *p) {
         ++testStep;
         break;
     case 7:
-        if (n < savedTick + 40 || !saves::regular(session->states / saves::slotName(1)))
+        if (!saves::regular(session->states / saves::slotName(1)))
+            return;
+        if (!writtenTick)
+            writtenTick = n;
+        if (n < writtenTick + 40)
             return;
         [self key:122 down:true];
         [self key:123 down:true];
@@ -1424,7 +1459,7 @@ Pad readPad(GCExtendedGamepad *p) {
         ++testStep;
         break;
     case 8:
-        if (n > savedTick + 8)
+        if (n < savedTick || n > writtenTick + 8)
             return;
         std::fprintf(stderr, "[options] slot_rewind=1 resumed=%d\n",
                      !session->pause.owned && !overlay);
@@ -1547,6 +1582,7 @@ Pad readPad(GCExtendedGamepad *p) {
 }
 - (void)start {
     requestedScale = session->scale;
+    nextDirectRenderer = session->directRenderer;
     // The app may still be activating. The Metal window exists before
     // NSApp.mainWindow and keyWindow are populated on a cold launch.
     for (NSWindow *candidate in NSApp.windows) {
@@ -1698,6 +1734,7 @@ void configure(Session &session) {
     else if (prefs[@"boost"] && ![prefs[@"boost"] boolValue])
         session.timing = Timing::Original;
     session.presentation = std::clamp([prefs[@"presentation"] intValue], 0, 3);
+    session.directRenderer = [prefs[@"directRenderer"] isEqual:@YES];
     session.filterMedia = [prefs[@"filterMedia"] boolValue];
     if (prefs[@"lookGain"])
         in.lookGain = std::clamp([prefs[@"lookGain"] doubleValue], 0.5, 2.0);

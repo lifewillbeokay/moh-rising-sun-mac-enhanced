@@ -48,6 +48,13 @@ Open **F1 → Display** to cycle these settings.
 | Game timing | Enhanced is the default. Try Performance if a solo mission drops to 20 FPS. Original restores GameCube timing. |
 | Movies & loading art | Choose Bicubic to smooth supported movie frames and loading art at the selected scale. Original keeps the standard filter. |
 | Smooth Motion | Off by default. Independent uses a separate display worker at the game rate. 60 FPS adds one intermediate view. Native targets up to three on a fast display. |
+| Renderer | Reference by default. Direct is experimental. Quit and reopen Enhanced to apply a change. |
+
+**Direct** draws supported solo gameplay scenes in Metal without decoding
+the GameCube graphics commands. Enhanced keeps the reference path for
+menus, transitions and unsupported scenes. You can try Direct with any
+**Smooth Motion** setting, including Off. If you see missing geometry or
+other visual issues, switch back to **Reference** and relaunch.
 
 **Performance** gives the game more time to finish CPU and graphics commands
 between video updates. It keeps the selected resolution and anti-aliasing.

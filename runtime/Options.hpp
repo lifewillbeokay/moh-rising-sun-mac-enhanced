@@ -11,6 +11,7 @@ enum Mode { Browse, Listening, Conflict, ConfirmReset, ConfirmSave };
 // only after a complete assignment under Session::mutex.
 struct Options {
     enum { Sensitivity = Count, InvertY, Aiming, Zoom, Restore };
+    enum { SmoothMotion = 12, Renderer, DisplayRows };
     Page page = KeyboardMouse;
     Mode mode = Browse;
     int row = 0, first = 0, choice = 0;
@@ -23,7 +24,7 @@ struct Options {
         if (page == KeyboardMouse)
             return Restore + 1;
         if (page == Display)
-            return 13;
+            return DisplayRows;
         if (page == Saves)
             return 12;
         return Buttons + 3; // Dead zone, look sensitivity and restore
