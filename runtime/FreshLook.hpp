@@ -86,7 +86,8 @@ struct FreshLook {
             return __builtin_bswap32(raw);
         };
         const auto first = word(0x2d2a4c);
-        if (play::Memory::contains(first, 424) && word(first - Base + 408))
+        if (play::Memory::contains(first, sizeof(guest::Viewport)) &&
+            word(first - Base + offsetof(guest::Viewport, active)))
             world.push_back(index);
     }
 

@@ -120,21 +120,30 @@ struct Source {
     bool operator==(const Source &) const = default;
 };
 
+// CPU frame location of the interpreter output in the supported methods.
+constexpr unsigned PCodeStackOffset = 8;
+
 inline Source read(play::Memory m, uint32_t sp, Format format) {
-    if (!m.ram || !m.contains(sp, 200) || format.fields < 3 || format.fields > 6 ||
-        (format.skinned && format.fields != 4))
+    using guest::PCode;
+    if (!m.ram || !m.contains(sp, PCodeStackOffset + sizeof(PCode)) ||
+        format.fields < 3 || format.fields > 6 || (format.skinned && format.fields != 4))
         return {};
-    const auto p = sp + 8;
-    const auto params = m.word(p), block = m.word(p + 12);
-    Source src{format, {}, m.word(p + 40), m.word(p + 44)};
+    const auto p = sp + PCodeStackOffset;
+    const auto params = m.word(p + offsetof(PCode, parameters));
+    const auto block = m.word(p + offsetof(PCode, block));
+    Source src{format, {}, m.word(p + offsetof(PCode, displayList)),
+               m.word(p + offsetof(PCode, displayBytes))};
     // Target bool fields occupy whole words. drawArrays has no authored list.
-    if ((format.skinned ? block != 0 : (block != 3 && block != 4)) || m.word(p + 188) ||
-        !m.contains(params, (format.skinned ? 11 : 4 + format.fields) * 8) ||
+    if ((format.skinned ? block != 0 : (block != 3 && block != 4)) ||
+        m.word(p + offsetof(PCode, drawArrays)) ||
+        !m.contains(params, (format.skinned ? 11 : 4 + format.fields) * sizeof(guest::Parameter)) ||
         !src.size || src.size > MaxList || (src.size & 31) || (src.address & 31) ||
         !m.contains(src.address, src.size))
         return {};
     constexpr Streams slots{4, 6, 5, 7, 8, 9};
-    constexpr Streams index8{120, 124, 136, 144, 148, 152};
+    constexpr Streams index8{offsetof(PCode, narrowPosition), offsetof(PCode, narrowNormal),
+                             offsetof(PCode, narrowColor), offsetof(PCode, narrowUV[0]),
+                             offsetof(PCode, narrowUV[1]), offsetof(PCode, narrowUV[2])};
     for (unsigned i = 0; i < format.fields; ++i) {
         if (format.colorOnly() && i == 1) {
             src.bases[i] = src.bases[0];
@@ -146,7 +155,7 @@ inline Source read(play::Memory m, uint32_t sp, Format format) {
             continue;
         }
         constexpr Streams skinSlots{6, 7, 0, 8};
-        const auto a = m.word(params + 8 * (format.skinned ? skinSlots[i] : slots[i]) + 4);
+        const auto a = m.word(params + guest::parameterValueOffset(format.skinned ? skinSlots[i] : slots[i]));
         const auto narrow = m.word(p + index8[i]);
         if (narrow > 1 || !m.contains(a, strides[i]))
             return {};
@@ -444,11 +453,12 @@ struct FifoWindow {
         return true;
     }
     bool compatible(play::Memory m, unsigned context) const {
-        if (!m.contains(context, 220))
+        using guest::FrameContext;
+        if (!m.contains(context, sizeof(FrameContext)))
             return false;
-        const auto p = context + 56;
-        return m.number(p + 28) == Width && m.number(p + 32) == Height &&
-               m.contains(m.word(p + 128), Stride * Height);
+        return m.number(context + offsetof(FrameContext, width)) == Width &&
+               m.number(context + offsetof(FrameContext, height)) == Height &&
+               m.contains(m.word(context + offsetof(FrameContext, framebuffer)), Stride * Height);
     }
     void boundary(bool start, unsigned queued) {
         if (start != active) {
@@ -512,24 +522,26 @@ struct FifoWindow {
 
 inline bool readBlur(play::Memory memory, unsigned context, Blur &out) {
     out = {};
-    if (!memory.contains(context, 220))
+    using guest::FrameContext;
+    if (!memory.contains(context, sizeof(FrameContext)))
         return false;
-    const unsigned p = context + 56;
-    const auto texture = memory.word(p + 148);
-    const auto amount = memory.number(p + 152);
+    const auto texture = memory.word(context + offsetof(FrameContext, blurTexture));
+    const auto amount = memory.number(context + offsetof(FrameContext, blurAmount));
     if (!texture || !(amount > 0))
         return true;
     // EndFrame calls SetEFBCopy with the source dimensions from the
     // context and the destination dimensions from this TAR's SHAPE.
-    const bool half = memory.word(p + 160) != 0;
+    const bool half = memory.word(context + offsetof(FrameContext, halfSize)) != 0;
     Layer layer{};
     const auto &img = layer.image;
     if (amount > 1.f || !readImage(memory, texture, layer) || img.format != 4 ||
-        memory.number(p + 28) != FifoWindow::Width || memory.number(p + 32) != FifoWindow::Height ||
+        memory.number(context + offsetof(FrameContext, width)) != FifoWindow::Width ||
+        memory.number(context + offsetof(FrameContext, height)) != FifoWindow::Height ||
         img.width != (FifoWindow::Width >> half) || img.height != (FifoWindow::Height >> half) ||
         !memory.contains(Base + img.address, img.width * img.height * 2))
         return false;
-    out = {texture, memory.word(p + 156) ? unsigned(amount * 224.f) : 0u, half, Base + img.address};
+    const auto ready = memory.word(context + offsetof(FrameContext, blurReady));
+    out = {texture, ready ? unsigned(amount * 224.f) : 0u, half, Base + img.address};
     return true;
 }
 
@@ -978,7 +990,7 @@ inline void captureMaterial(const Session *s, uint8_t *ramData, unsigned sp, uns
         Skeleton skeleton{};
         Draw draw{};
         if (!mesh || !mesh->storage ||
-            !actorState({ramData}, sp + 8, pc, mesh->slots, skeleton, draw))
+            !actorState({ramData}, sp + PCodeStackOffset, pc, mesh->slots, skeleton, draw))
             ++cache->actorMisses;
         else
             encode(*cache->scene, *mesh, draw, ram, &skeleton);
@@ -1001,7 +1013,7 @@ inline void captureMaterial(const Session *s, uint8_t *ramData, unsigned sp, uns
     if (mesh) {
         auto &item = cache->fifo.active ? cache->nativeDraw : cache->enqueue(*mesh);
         item.draw = {};
-        item.valid = drawState({ramData}, sp + 8, pc, src.format.fields,
+        item.valid = drawState({ramData}, sp + PCodeStackOffset, pc, src.format.fields,
                                src.format.signedPosition, item.draw);
         if (!item.valid && cache->phase == Cache::Phase::Drawing)
             ++cache->meshMisses;
@@ -1012,7 +1024,7 @@ inline void captureMaterial(const Session *s, uint8_t *ramData, unsigned sp, uns
                 const play::Memory m{ramData};
                 Skeleton lights{};
                 const bool local = pointMaterial(item.draw);
-                const unsigned params = m.word(sp + 8);
+                const unsigned params = m.word(sp + PCodeStackOffset + offsetof(guest::PCode, parameters));
                 PointLights points;
                 if (src.format.signedPosition)
                     item.draw.motionOwner = modelOwner(m, sp, transform);
@@ -1118,8 +1130,10 @@ template<class System> void capture(System *system, unsigned pc) {
             if (pc == EndFrame && cache->stream.active && cache->phase == Cache::Phase::Drawing &&
                 !readBlur(m, v, blur))
                 ++cache->stream.failures;
-            cache->frame(pc, pc == ClearView && cpu.gpr[4] == 2 && m.contains(v, 416) &&
-                          v == currentView(m) && m.word(v + 412), blur);
+            using guest::Viewport;
+            constexpr unsigned clearBytes = offsetof(Viewport, fullScreen) + sizeof(Viewport::fullScreen);
+            cache->frame(pc, pc == ClearView && cpu.gpr[4] == 2 && m.contains(v, clearBytes) &&
+                          v == currentView(m) && m.word(v + offsetof(Viewport, fullScreen)), blur);
         }
         return;
     }

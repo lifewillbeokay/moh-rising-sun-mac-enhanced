@@ -40,19 +40,23 @@ inline void pose(const skin::Packet &packet, Skeleton &s) {
 }
 
 // Actors and lit color geometry share the same directional-light record.
-// Callers have checked the complete 108-byte record and its view matrix.
+// Callers have checked the 108-byte prefix and its view matrix.
 inline void lighting(play::Memory m, uint32_t lights, const Matrix &view, Skeleton &s) {
+    using guest::DirectionalLights;
     auto intensity = [&](uint32_t addr) {
         const auto value = m.number(addr);
         return std::isfinite(value) ? std::trunc(std::clamp(value, 0.f, 1.f) * 255.f) : 0.f;
     };
     for (unsigned j = 0; j < 3; ++j) {
-        s.ambient[j] = intensity(lights + 96 + j * 4);
+        s.ambient[j] = intensity(lights + offsetof(DirectionalLights, ambient) + j * sizeof(float));
         for (unsigned i = 0; i < 3; ++i) {
-            s.colors[i][j] = intensity(lights + 48 + i * 16 + j * 4);
+            const auto offset = i * sizeof(guest::LightVector) + offsetof(guest::LightVector, components);
+            const auto color = lights + offsetof(DirectionalLights, colors) + offset;
+            const auto direction = lights + offsetof(DirectionalLights, directions) + offset;
+            s.colors[i][j] = intensity(color + j * sizeof(float));
             float v = 0;
             for (unsigned k = 0; k < 3; ++k)
-                v += view[4 * j + k] * m.number(lights + i * 16 + k * 4);
+                v += view[4 * j + k] * m.number(direction + k * sizeof(float));
             s.directions[i][j] = std::isfinite(v) ? v * 1048576.f : 0.f;
         }
     }
@@ -61,11 +65,12 @@ inline void lighting(play::Memory m, uint32_t lights, const Matrix &view, Skelet
 // Both Msh_Color and the rigid Msh_Texture families use block 4
 // for three directional lights in view space.
 inline bool objectLights(play::Memory m, uint32_t params, Skeleton &out) {
-    if (!m.contains(params, 32))
+    if (!m.contains(params, 4 * sizeof(guest::Parameter)))
         return false;
-    const auto view = m.word(params + 20), lights = m.word(params + 28);
+    const auto view = m.word(params + guest::parameterValueOffset(2));
+    const auto lights = m.word(params + guest::parameterValueOffset(3));
     Matrix basis;
-    if (!m.contains(lights, 108) || !transpose(m, view, basis))
+    if (!m.contains(lights, sizeof(guest::DirectionalLights)) || !transpose(m, view, basis))
         return false;
     lighting(m, lights, basis, out);
     return true;
@@ -73,13 +78,14 @@ inline bool objectLights(play::Memory m, uint32_t params, Skeleton &out) {
 
 inline bool actorState(play::Memory m, uint32_t record, unsigned pc, unsigned slots,
                        Skeleton &s, Draw &draw) {
-    if (!m.ram || !actorMethod(pc) || !m.contains(record, 192))
+    if (!m.ram || !actorMethod(pc) || !m.contains(record, sizeof(guest::PCode)))
         return false;
-    const auto params = m.word(record);
-    if (!m.contains(params, 88) || m.word(record + 12) != 0)
+    const auto params = m.word(record + offsetof(guest::PCode, parameters));
+    if (!m.contains(params, 11 * sizeof(guest::Parameter)) ||
+        m.word(record + offsetof(guest::PCode, block)) != 0)
         return false;
-    const auto param = [&](unsigned i) { return m.word(params + 8 * i + 4); };
-    const auto lights = param(5);
+    const auto param = [&](unsigned i) { return m.word(params + guest::parameterValueOffset(i)); };
+    const auto lights = param(5), count = m.word(params + guest::parameterCountOffset(2));
     Matrix view;
     skin::Packet palette;
     draw.method = pc;
@@ -87,9 +93,9 @@ inline bool actorState(play::Memory m, uint32_t record, unsigned pc, unsigned sl
     draw.count = 1;
     draw.layers[0].uv = {1, 0, 0, 0, 0, 1, 0, 0, 0, 0, 1, 0};
     if (!perspective(m, draw.projection) || !renderState(m, param(10), draw) ||
-        !readImage(m, param(9), draw.layers[0]) || !m.contains(lights, 108) ||
-        !transpose(m, param(4), view) || !slots || slots > m.word(params + 16) ||
-        !skin::unpack(m, param(2), m.word(params + 16), param(1), param(3), palette))
+        !readImage(m, param(9), draw.layers[0]) || !m.contains(lights, sizeof(guest::DirectionalLights)) ||
+        !transpose(m, param(4), view) || !slots || slots > count ||
+        !skin::unpack(m, param(2), count, param(1), param(3), palette))
         return false;
     draw.motionOwner = param(1); // Instance bone palette, shared by this actor's strips.
     pose(palette, s);
