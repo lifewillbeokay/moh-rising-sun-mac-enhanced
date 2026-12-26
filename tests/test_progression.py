@@ -17,6 +17,9 @@ class ProgressionTests(unittest.TestCase):
             ["c++", "-std=c++17", "-Wall", "-Wextra", "-Werror", src, "-o", cls.binary], check=True
         )
 
+    def test_message_registration_and_queue_word_layout(self):
+        subprocess.run([self.binary, "queue-layout"], check=True)
+
     def test_distinct_deaths_late_gate_and_relock(self):
         subprocess.run([self.binary, "gates"], check=True)
 

@@ -2,11 +2,14 @@
 #pragma once
 
 #include "Play.hpp"
+#include "ScriptLayout.hpp"
 #include "TriggerLayout.hpp"
 
 namespace enhanced::progression {
 using play::Memory;
 namespace trig = layout::trigger;
+namespace vm = layout::script;
+using vm::StaticObject;
 using Address = std::uint32_t;
 
 // US GR8E69 revision 0. These are dispatch boundaries in the translated game.
@@ -59,13 +62,18 @@ inline Address properties(Memory m, TriggerRef ref) {
            named(m, m.word(p + offsetof(trig::FlexPrefix, name)), ref.name) ? p : 0;
 }
 inline bool script(Memory m, Address obj, Address trigger, const char *name) {
-    if (!Memory::contains(obj, 48) || m.word(obj + 8) != trigger || m.word(obj + 36) == ~0u)
+    if (!Memory::contains(obj, sizeof(vm::Object)) || m.word(obj + vm::Trigger) != trigger ||
+        m.word(obj + vm::Identity) == ~0u)
         return false;
-    const auto c = m.word(obj);
-    return Memory::contains(c, 72) && named(m, c + 8, name) && Memory::contains(m.word(obj + 4), 32);
+    const auto c = m.word(obj + offsetof(vm::Object, scriptClass));
+    return Memory::contains(c, sizeof(vm::ClassPrefix)) &&
+           named(m, c + offsetof(vm::ClassPrefix, nameArea), name) &&
+           Memory::contains(m.word(obj + vm::Threads), sizeof(vm::Thread));
 }
-inline unsigned state(Memory m, Address obj) { return m.word(m.word(obj + 4) + 28) >> 16; }
-inline Address globals(Memory m, Address obj) { return m.word(m.word(obj + 4) + 8); }
+inline unsigned state(Memory m, Address obj) { return m.word(m.word(obj + vm::Threads) + vm::State) >> 16; }
+inline Address globals(Memory m, Address obj) {
+    return m.word(m.word(obj + vm::Threads) + offsetof(vm::Thread, context));
+}
 inline Address child(Memory m, TriggerRef ref, const char *type) {
     const auto parent = m.word(ref.address + trig::Script);
     const auto *factory = ref.address == Tank.address ? "StartHierObjOnInitialize" : "StartByIdObject";
@@ -83,27 +91,40 @@ inline Address child(Memory m, TriggerRef ref, const char *type) {
 // Never rebroadcast group messages (which can spawn or retire other actors).
 inline bool enqueue(Memory m, Address sender, Address receiver, unsigned id, unsigned context,
                     unsigned index = 0) {
-    const auto base = m.word(receiver + 4);
-    if (index > 2 || !Memory::contains(base, 32 * (index + 1)))
+    const auto base = m.word(receiver + vm::Threads);
+    if (index > 2 || !Memory::contains(base, sizeof(vm::Thread) * (index + 1)))
         return false;
-    const auto thread = base + index * 32;
-    auto link = m.word(thread + 24);
-    for (int i = 0; i < 32 && Memory::contains(link, 16); ++i, link = m.word(link + 8)) {
-        const auto reg = m.word(link);
-        if (!Memory::contains(reg, 16))
+    const Address thread = base + index * sizeof(vm::Thread);
+    auto link = m.word(thread + offsetof(vm::Thread, messages));
+    for (int i = 0; i < 32 && Memory::contains(link, sizeof(vm::Link));
+         ++i, link = m.word(link + offsetof(vm::Link, next))) {
+        const auto reg = m.word(link + offsetof(vm::Link, handler));
+        if (!Memory::contains(reg, sizeof(vm::Registration)))
             return false;
-        const auto message = m.word(reg + 8);
-        if (!Memory::contains(message, 12) || (m.word(message + 8) >> 16) != id)
+        const auto message = m.word(reg + vm::Handler);
+        if (!Memory::contains(message, sizeof(vm::Message)) || (m.word(message + vm::MessageId) >> 16) != id)
             continue;
         const auto tail = m.word(Tail), next = (tail + 1) % 1024;
         if (tail >= 1024 || m.word(Head) >= 1024 || next == m.word(Head) ||
-            (m.word(reg + 12) >> 24) != index || (m.word(reg + 4) & 0xffff) != (m.word(link + 12) & 0xffff))
+            (m.word(reg + offsetof(vm::Registration, thread)) >> 24) != index ||
+            (m.word(reg + vm::RegistrationStateWord) & 0xffff) != (m.word(link + vm::LinkStateWord) & 0xffff))
             return false;
-        const auto row = Queue + 36 * tail;
-        const Address words[] = {sender, sender, receiver, thread, m.word(sender + 8), context,
-                                 m.word(receiver + 36), message, m.word(reg + 4) << 16};
-        for (unsigned j = 0; j < 9; ++j)
-            m.putWord(row + 4 * j, words[j]);
+        // Snapshot all inputs before the first write, including when a
+        // restored script points into the queue. Publish the tail last.
+        const auto trigger = m.word(sender + vm::Trigger);
+        const auto identity = m.word(receiver + vm::Identity);
+        const auto stateWord = m.word(reg + vm::RegistrationStateWord) << 16;
+        using Entry = vm::QueueEntry;
+        const Address row = Queue + sizeof(Entry) * tail;
+        m.putWord(row + offsetof(Entry, sender), sender);
+        m.putWord(row + offsetof(Entry, target), sender);
+        m.putWord(row + offsetof(Entry, receiver), receiver);
+        m.putWord(row + offsetof(Entry, thread), thread);
+        m.putWord(row + offsetof(Entry, trigger), trigger);
+        m.putWord(row + offsetof(Entry, context), context);
+        m.putWord(row + offsetof(Entry, identity), identity);
+        m.putWord(row + offsetof(Entry, message), message);
+        m.putWord(row + offsetof(Entry, state), stateWord);
         m.putWord(Tail, next);
         return true;
     }
@@ -131,16 +152,16 @@ inline Address cookRecord(Memory m, bool init) {
     const auto obj = action(m, HandOff);
     if (!obj)
         return 0;
-    const auto p = m.word(obj) + 60;
+    const auto p = m.word(obj + offsetof(vm::Object, scriptClass)) + 60;
     const auto tag = m.word(p);
     if ((tag & ~7u) != Receipt && (tag || m.word(p + 4) || m.word(p + 8)))
         return 0;
     if (init) {
         m.putWord(p, Receipt);
         m.putWord(p + 4, obj);
-        m.putWord(p + 8, m.word(obj + 36));
+        m.putWord(p + 8, m.word(obj + vm::Identity));
     }
-    return m.word(p + 4) == obj && m.word(p + 8) == m.word(obj + 36) ? p : 0;
+    return m.word(p + 4) == obj && m.word(p + 8) == m.word(obj + vm::Identity) ? p : 0;
 }
 template <class Guest> void cookSend(const Guest &cpu, Memory m) {
     const auto src = cpu.gpr[4], trigger = cpu.gpr[5], id = cpu.gpr[3];
@@ -181,10 +202,10 @@ inline void recoverFire(Memory m) {
         if (!(pending & bit))
             return;
         if (obj) {
-            const auto base = m.word(obj + 4);
-            if (!Memory::contains(base, 32 * (thread + 1)))
+            const auto base = m.word(obj + vm::Threads);
+            if (!Memory::contains(base, sizeof(vm::Thread) * (thread + 1)))
                 return;
-            if (m.word(base + 32 * thread + 28) >> 16 == active) {
+            if (m.word(base + sizeof(vm::Thread) * thread + vm::State) >> 16 == active) {
                 auto sender = action(m, from);
                 if (!sender || !enqueue(m, sender, obj, message, 0, thread))
                     return; // registration or queue not ready
@@ -221,8 +242,8 @@ inline Address objective(Memory m) {
 // memory-card record. Never claim occupied storage.
 constexpr unsigned Tag = 0x52530000, Completed = 1 << 7, Relocked = 1 << 8;
 inline Address record(Memory m, Address obj, bool reset = false) {
-    const auto p = m.word(obj) + 60;
-    const auto tag = m.word(p), serial = m.word(obj + 36);
+    const auto p = m.word(obj + offsetof(vm::Object, scriptClass)) + 60;
+    const auto tag = m.word(p), serial = m.word(obj + vm::Identity);
     if ((tag & 0xffff0000) != Tag && (tag || m.word(p + 4) || m.word(p + 8)))
         return 0;
     if (reset || tag == 0 || m.word(p + 4) != obj || m.word(p + 8) != serial) {
@@ -237,10 +258,11 @@ inline Address record(Memory m, Address obj, bool reset = false) {
 // frame. The queue has already checked the receiver and the registration.
 template <class Guest> bool delivery(Guest &cpu, Memory m) {
     const auto reg = cpu.gpr[29], target = cpu.gpr[30];
-    if (cpu.lr != Deliver || !Memory::contains(reg, 16) || !Memory::contains(target, 48) ||
-        cpu.gpr[3] != m.word(target + 4) || !Memory::contains(m.word(reg + 8), 12))
+    if (cpu.lr != Deliver || !Memory::contains(reg, sizeof(vm::Registration)) ||
+        !Memory::contains(target, sizeof(vm::Object)) || cpu.gpr[3] != m.word(target + vm::Threads) ||
+        !Memory::contains(m.word(reg + vm::Handler), sizeof(vm::Message)))
         return false;
-    const auto id = m.word(m.word(reg + 8) + 8) >> 16;
+    const auto id = m.word(m.word(reg + vm::Handler) + vm::MessageId) >> 16;
     if (id == 278 || id == 32) {
         const auto obj = objective(m);
         if (!obj || state(m, obj) != 3)
@@ -299,11 +321,12 @@ inline void recoverGates(Memory m) {
 }
 
 inline Address escortNode(Memory m, Address tank) {
-    const auto game = m.word(tank + 32);
+    const auto game = m.word(tank + vm::Subject);
     if (!Memory::contains(game, 0xfc) || m.word(game) != 0x802e82b0)
         return 0;
     const auto n = m.word(game + 0xf8);
-    return Memory::contains(n, 0x234) && m.word(n) == 0x802e58b0 && m.word(n + 0x140) == tank ? n : 0;
+    return Memory::contains(n, sizeof(StaticObject)) && m.word(n + offsetof(StaticObject, table)) == 0x802e58b0 &&
+           m.word(n + offsetof(StaticObject, script)) == tank ? n : 0;
 }
 
 // Player checkpoints consume themselves on entry or on a later crossing.
@@ -347,7 +370,8 @@ inline void recoverEscort(Memory m) {
 template <class Guest> void graze(Guest &cpu, Memory m) {
     const auto sp = cpu.gpr[1], n = cpu.gpr[28], collision = cpu.gpr[27];
     if (cpu.lr != PathContact || cpu.gpr[29] != m.player() || !Memory::contains(sp, 0x58) ||
-        !Memory::contains(collision, 32) || !Memory::contains(n, 0x234) || m.word(n + 0x12c) != 2)
+        !Memory::contains(collision, 32) || !Memory::contains(n, sizeof(StaticObject)) ||
+        m.word(n + offsetof(StaticObject, pathState)) != 2)
         return;
     const auto tank = child(m, Tank, "TankVehicle"), contact = m.word(collision + 28);
     if (!tank || state(m, tank) != 8 || escortNode(m, tank) != n ||
@@ -357,8 +381,8 @@ template <class Guest> void graze(Guest &cpu, Memory m) {
     if (!(length > 0 && length < 1))
         return;
     const float x = m.number(sp + 0x38) / length, y = m.number(sp + 0x3c) / length;
-    const float dx = m.number(sp + 0x18) - m.number(n + 0x1a0);
-    const float dy = m.number(sp + 0x1c) - m.number(n + 0x1a4);
+    const float dx = m.number(sp + 0x18) - m.number(n + offsetof(StaticObject, pathPosition.x));
+    const float dy = m.number(sp + 0x1c) - m.number(n + offsetof(StaticObject, pathPosition.y));
     const float nx = m.number(sp + 0x28), ny = m.number(sp + 0x2c);
     const float dot = nx * x + ny * y + m.number(sp + 0x30) * m.number(sp + 0x40) / length;
     if (dot < 0 && dot > -0.12f && std::abs(x * ny - y * nx) > 0.9f &&
@@ -375,12 +399,16 @@ template <class Guest> bool tracks(Guest &cpu, Memory m) {
     const auto tank = child(m, Tank, "TankVehicle");
     if (!tank || state(m, tank) != 8 || cpu.lr != ScriptEnd)
         return false;
-    const auto n = escortNode(m, tank), t = m.word(tank + 4), sp = cpu.gpr[1];
-    if (!n || m.word(n + 0x12c) != 2 || !Memory::contains(t, 160) ||
-        m.word(t + 148) != m.word(t + 20) + 4 * 28 || !Memory::contains(sp, 24))
+    const auto n = escortNode(m, tank), t = m.word(tank + vm::Threads), sp = cpu.gpr[1];
+    if (!n || m.word(n + offsetof(StaticObject, pathState)) != 2 || !Memory::contains(t, 5 * sizeof(vm::Thread)) ||
+        !Memory::contains(sp, 24))
         return false;
-    const auto current = m.word(t + 156) >> 16;
-    const float speed = m.number(n + 0x230);
+    const Address track = t + 4 * sizeof(vm::Thread);
+    if (m.word(track + offsetof(vm::Thread, level)) !=
+        m.word(t + offsetof(vm::Thread, level)) + 4u * unsigned(sizeof(vm::Level)))
+        return false;
+    const auto current = m.word(track + vm::State) >> 16;
+    const float speed = m.number(n + offsetof(StaticObject, previousSpeed));
     const bool stop = speed == 0 && current == 1;
     if (!stop && !(speed > 0 && speed < 1 && current == 2))
         return false;
@@ -407,13 +435,13 @@ template <class Guest> bool tracks(Guest &cpu, Memory m) {
 // original transform. On load its live transform can already be rotated.
 template <class Guest> bool kitchen(Guest &cpu, Memory m) {
     const auto n = cpu.gpr[31], sp = cpu.gpr[1];
-    if (cpu.lr != AfterDelta || m.word(Mode) != 2 || !Memory::contains(n, 0x21c) ||
-        !Memory::contains(sp, 0x78) || cpu.gpr[29] != n + 0x50)
+    if (cpu.lr != AfterDelta || m.word(Mode) != 2 || !Memory::contains(n, vm::DoorExtent) ||
+        !Memory::contains(sp, 0x78) || cpu.gpr[29] != n + vm::Transform)
         return false;
-    const auto d = m.word(n + 0x140);
-    if (!Memory::contains(d, 48))
+    const auto d = m.word(n + offsetof(StaticObject, script));
+    if (!Memory::contains(d, sizeof(vm::Object)))
         return false;
-    const auto a = m.word(d + 8);
+    const auto a = m.word(d + vm::Trigger);
     if ((a != Kitchen[0].address && a != Kitchen[1].address) || !script(m, d, a, "Door"))
         return false;
     const auto p = properties(m, a == Kitchen[0].address ? Kitchen[0] : Kitchen[1]);
@@ -421,7 +449,7 @@ template <class Guest> bool kitchen(Guest &cpu, Memory m) {
     if (!p || !Memory::contains(vars, 12) || current < 3 || current > 6 ||
         m.number(vars) != -5 || m.number(vars + 4) != -90 || m.word(vars + 8) != current)
         return false;
-    const auto matrix = n + 0x50;
+    const auto matrix = n + vm::Transform;
     // The base on the serializer's stack is unused on input. Mark only a
     // paired return, consuming the marker before dispatching any event.
     constexpr unsigned Loading = 0x444f4f52;
@@ -429,7 +457,8 @@ template <class Guest> bool kitchen(Guest &cpu, Memory m) {
         if (cpu.gpr[3] != layout::player::GameSettings || cpu.gpr[4] != sp + 8 || cpu.gpr[5] != matrix)
             return false;
         for (unsigned i = 0; i < 12; ++i)
-            m.putWord(matrix + 16 * (i / 3) + 4 * (i % 3), m.word(p + 12 + 4 * i));
+            m.putWord(matrix + sizeof(vm::Row) * (i / 3) + sizeof(float) * (i % 3),
+                      m.word(p + trig::Basis + sizeof(float) * i));
         m.putWord(sp + 8, Loading);
         return false;
     }
@@ -437,17 +466,18 @@ template <class Guest> bool kitchen(Guest &cpu, Memory m) {
         return false;
     m.putWord(sp + 8, 0);
     const float x = m.number(p + trig::Basis), y = m.number(p + trig::Basis + offsetof(trig::Vector, y));
-    const float u = m.number(matrix), v = m.number(matrix + 4);
+    const float u = m.number(matrix), v = m.number(matrix + offsetof(vm::Row, y));
     // Both kitchen leaves swing clockwise by 90 degrees. Settle mid-swing
     // saves at the nearer endpoint before the game rebuilds collision bounds.
     const bool open = y * u - x * v > x * u + y * v;
     const float dx = open ? y : x, dy = open ? -x : y;
     m.put(matrix, dx);
-    m.put(matrix + 4, dy);
-    m.put(matrix + 16, -dy);
-    m.put(matrix + 20, dx);
-    m.putWord(n + 0x218, m.word(n + 0x218) & ~0x20000000u);
-    m.put(n + 0x1ec, 0);
+    m.put(matrix + offsetof(vm::Row, y), dy);
+    m.put(matrix + sizeof(vm::Row), -dy);
+    m.put(matrix + sizeof(vm::Row) + offsetof(vm::Row, y), dx);
+    const Address flags = n + offsetof(StaticObject, flags);
+    m.putWord(flags, m.word(flags) & ~0x20000000u);
+    m.put(n + offsetof(StaticObject, rotationTime), 0);
     ++counters.doors;
     const auto desired = open ? 5u : 3u;
     if (current == desired)
@@ -459,16 +489,16 @@ template <class Guest> bool kitchen(Guest &cpu, Memory m) {
     cpu.gpr[3] = d;
     cpu.gpr[4] = 41;
     cpu.gpr[5] = desired;
-    cpu.gpr[6] = m.word(a + 4);
+    cpu.gpr[6] = m.word(a + trig::Script);
     cpu.gpr[7] = 1;
     cpu.pc = Trigger;
     return true;
 }
 
 inline void gateEvent(Memory m, Address receiver, unsigned event) {
-    if (event == 264 && Memory::contains(receiver, 48)) {
+    if (event == 264 && Memory::contains(receiver, sizeof(vm::Object))) {
         for (auto gate : Gates) {
-            if (m.word(receiver + 8) != gate.address)
+            if (m.word(receiver + vm::Trigger) != gate.address)
                 continue;
             const auto door = child(m, gate, "Door"), obj = objective(m);
             if (door && state(m, door) == 2 && obj && state(m, obj) == 1 &&

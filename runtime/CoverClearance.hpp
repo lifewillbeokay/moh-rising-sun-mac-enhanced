@@ -3,6 +3,7 @@
 
 #include "Navigation.hpp"
 #include "Scenery.hpp"
+#include "TriggerLayout.hpp"
 
 namespace enhanced::cover {
 using play::Memory;
@@ -23,13 +24,17 @@ inline Counters counters;
 // GetModifiedPosition has already called GetStyle. Use the same cached field
 // offset and length-checked trigger data rather than the raw map marker.
 inline unsigned style(Memory m, Address trigger) {
-    if (!Memory::contains(trigger, 12) || !m.word(0x8031cf24))
+    namespace t = layout::trigger;
+    if (!Memory::contains(trigger, sizeof(t::Record)) || !m.word(0x8031cf24))
         return 0;
-    const auto data = m.word(trigger + 8), offset = m.word(0x8031cf20);
-    if (!Memory::contains(data, 12) || offset > 0x1000 || (offset & 3) ||
-        m.word(data + 8) < 64 + offset || !Memory::contains(data, 64 + offset))
+    const auto data = m.word(trigger + t::Properties), offset = m.word(0x8031cf20);
+    constexpr unsigned payload = sizeof(t::FlexPrefix);
+    constexpr unsigned fieldEnd = payload + sizeof(Address);
+    if (!Memory::contains(data, t::Basis) || offset > 0x1000 || (offset & 3) ||
+        m.word(data + offsetof(t::FlexPrefix, recordSize)) < fieldEnd + offset ||
+        !Memory::contains(data, fieldEnd + offset))
         return 0;
-    return m.word(data + 60 + offset);
+    return m.word(data + payload + offset);
 }
 
 template <class Guest> bool intercept(Guest &cpu) {

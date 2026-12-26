@@ -3,11 +3,15 @@
 
 #include "AILayout.hpp"
 #include "Play.hpp"
+#include "ScriptLayout.hpp"
+#include "TriggerLayout.hpp"
 #include <array>
 #include <cmath>
 
 namespace enhanced::behavior {
 namespace npc = layout::ai;
+namespace vm = layout::script;
+namespace trig = layout::trigger;
 using play::Memory;
 using Address = std::uint32_t;
 
@@ -41,16 +45,17 @@ inline bool poolBlock(Memory m, Address block) {
            block >= base && block < base + Blocks * Stride && (block - base) % Stride == 0;
 }
 inline unsigned identity(Memory m, Address object) {
-    return Memory::contains(object, 0x30) ? m.word(object + 0x24) : ~0u;
+    return Memory::contains(object, sizeof(vm::Object)) ? m.word(object + vm::Identity) : ~0u;
 }
 
 // GR8E69 weapon properties. Sound type 1 alone also covers suppressed shots.
 // Allow known bullet families only. Welrod (6) and Sten (19, 27) stay stock.
 inline bool unsuppressed(Memory m, Address props, float volume) {
-    if (!Memory::contains(props, 0x68) || m.number(props + 0x64) != volume ||
-        (m.word(props + 0x60) >> 16) == 50) // flare gun shares a pistol round
+    using Props = layout::player::WeaponPropertiesPrefix;
+    if (!Memory::contains(props, sizeof(Props)) || m.number(props + offsetof(Props, noise)) != volume ||
+        (m.word(props + offsetof(Props, soundType)) >> 16) == 50) // flare gun shares a pistol round
         return false;
-    const auto projectile = m.word(props + 0xc), bullet = projectile >> 16;
+    const auto projectile = m.word(props + offsetof(Props, bulletIndex)), bullet = projectile >> 16;
     return (projectile & 0xffff) == 1 &&
            (bullet <= 5 || bullet == 7 || (bullet >= 10 && bullet <= 12) ||
             (bullet >= 15 && bullet <= 18) || (bullet >= 20 && bullet <= 26) ||
@@ -76,8 +81,9 @@ template <class Guest> void closeGunfire(Guest &cpu, Memory m) {
         m.word(sp + 0xdc) != 0x800f4240 || m.word(sp + 0x114) != 0x8014ce24)
         return;
     const auto weapon = m.word(sp + 0x104);
-    if (!Memory::contains(weapon, 0x374) || m.word(weapon + 0x370) != m.player() ||
-        !unsuppressed(m, m.word(weapon + 0x300), volume))
+    using Held = layout::player::HeldWeaponPrefix;
+    if (!Memory::contains(weapon, sizeof(Held)) || m.word(weapon + offsetof(Held, holder)) != m.player() ||
+        !unsuppressed(m, m.word(weapon + offsetof(Held, weapon.properties)), volume))
         return;
     cpu.fpr[1] = Minimum / volume;
     ++counters.gunfire;
@@ -151,15 +157,15 @@ template <class Guest> void gunner(Guest &cpu, Memory m) {
 // FlexProp names are byte strings and need not be word-aligned.
 template <std::size_t N>
 inline bool triggerNamed(Memory m, Address script, const char (&expected)[N]) {
-    if (!Memory::contains(script, 0x30))
+    if (!Memory::contains(script, sizeof(vm::Object)))
         return false;
-    const auto trigger = m.word(script + 8);
-    if (!Memory::contains(trigger, 12))
+    const auto trigger = m.word(script + vm::Trigger);
+    if (!Memory::contains(trigger, sizeof(trig::Record)))
         return false;
-    const auto props = m.word(trigger + 8);
+    const auto props = m.word(trigger + trig::Properties);
     if (!Memory::contains(props, 4))
         return false;
-    const auto name = m.word(props);
+    const auto name = m.word(props + offsetof(trig::FlexPrefix, name));
     return name >= 0x80000000 && name <= 0x81800000 - N &&
            !std::memcmp(m.ram + (name - 0x80000000), expected, N);
 }
@@ -175,7 +181,7 @@ inline Address hotelTankScene(Memory m, Address ai, Address marker) {
         m.word(scene + offsetof(npc::TankObject, aiObject)) != ai ||
         !triggerNamed(m, m.word(ai + npc::ScriptObject), "AO_Mech_JPN_Tank_Church") ||
         !triggerNamed(m, marker, "AO_Location_Target_Town_Square_JPN") ||
-        m.word(m.word(marker + 8) + 4) != marker || m.word(marker + 0x20))
+        m.word(m.word(marker + vm::Trigger) + trig::Script) != marker || m.word(marker + vm::Subject))
         return 0;
     return scene;
 }

@@ -497,12 +497,45 @@ void translated(const char *path) {
     dlclose(lib);
 }
 #endif
+void queueLayout() {
+    Fixture f;
+    auto m = f.m;
+    // A nonzero queue slot, a decoy registration, distinct flag bytes
+    // and state IDs exercise the aligned big-endian subword reads.
+    constexpr Address row = 0x8031d164 + 36 * 3;
+    m.putWord(0x802c3508, 1);
+    m.putWord(0x802c350c, 3);
+    m.putWord(Left + 8, 0x80328d18);
+    m.putWord(Right + 4, Right + 0x100);
+    m.putWord(Right + 36, 0xcafebabe);
+    m.putWord(Right + 0x158, Reg);
+    m.putWord(Reg, Reg + 32);
+    m.putWord(Reg + 4, 0xdeadbeef);
+    m.putWord(Reg + 12, 0x5678abcd);
+    m.putWord(Reg + 36, 0x1122abcc);
+    m.putWord(Reg + 40, Reg + 64);
+    m.putWord(Reg + 44, 0x02fedc00);
+    m.putWord(Reg + 72, 0x3456ffff);
+    m.putWord(row - 4, 0x11223344);
+    m.putWord(row + 36, 0x44332211);
+    assert(!enqueue(m, Left, Right, 0x3456, 0x99, 2));
+    assert(!m.word(row) && m.word(0x802c350c) == 3);
+    m.putWord(Reg + 36, 0x1122abcd);
+    assert(enqueue(m, Left, Right, 0x3456, 0x99, 2));
+    constexpr Address words[] = {Left, Left, Right, Right + 0x140, 0x80328d18, 0x99,
+                                 0xcafebabe, Reg + 64, 0xabcd0000};
+    for (unsigned i = 0; i < 9; ++i)
+        assert(m.word(row + 4 * i) == words[i]);
+    assert(m.word(row - 4) == 0x11223344 && m.word(row + 36) == 0x44332211);
+    assert(m.word(0x802c3508) == 1 && m.word(0x802c350c) == 4);
+}
 } // namespace
 
 int main(int argc, char **argv) {
     assert(argc == 2);
     const std::string_view arg(argv[1]);
-    if (arg == "fire") fire();
+    if (arg == "queue-layout") queueLayout();
+    else if (arg == "fire") fire();
     else if (arg == "gates") gates();
     else if (arg == "escort") escort();
     else if (arg == "contact") contact();
