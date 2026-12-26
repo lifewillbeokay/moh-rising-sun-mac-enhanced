@@ -1,7 +1,9 @@
 """Enhanced input and benchmark checks without game data."""
 
+import os
 from pathlib import Path
 import subprocess
+import sys
 import tempfile
 import unittest
 
@@ -141,6 +143,25 @@ class EnhancedTests(unittest.TestCase):
                 ["c++", "-std=c++17", "-Wall", "-Wextra", "-Werror", src, "-o", exe], check=True
             )
             subprocess.run([exe], check=True)
+
+    @unittest.skipUnless(sys.platform == "darwin", "Requires AppKit")
+    def test_renderer_preference_and_launch_overrides(self):
+        root = Path(__file__).resolve().parents[1]
+        env = {k: v for k, v in os.environ.items() if not k.startswith("RISING_SUN_")}
+        with tempfile.TemporaryDirectory() as tmp:
+            # Use a unique command name to isolate NSUserDefaults from the game.
+            exe = Path(tmp) / f"renderer-{Path(tmp).name}"
+            subprocess.run([
+                "c++", "-std=c++20", "-fobjc-arc", "-Wall", "-Wextra", "-Werror",
+                "-I", root / "runtime", root / "tests/renderer_options.mm", "-o", exe,
+                "-framework", "AppKit", "-framework", "GameController", "-framework", "CoreGraphics",
+                "-framework", "QuartzCore", "-framework", "Foundation",
+            ], check=True)
+            subprocess.run([exe, "direct"], env=env, check=True)
+            for flag in ("RISING_SUN_EAGL", "RISING_SUN_NO_NATIVE_RENDERER", "RISING_SUN_NO_NATIVE_GEOMETRY"):
+                with self.subTest(flag=flag):
+                    subprocess.run([exe, "off"], env={**env, flag: "off" if flag == "RISING_SUN_EAGL" else "1"},
+                                   check=True)
 
     def test_fixed_scale_counter_and_input(self):
         log = """[enhanced] window=1 gamepad=1 snapshot=1

@@ -67,6 +67,10 @@ mission transitions and multiplayer still need more testing.
   and split screen stay in 4:3. Try **Game timing → Performance** for
   demanding battles or **Movies & loading art → Bicubic** for smoother
   upscaling. Both are optional.
+- **Renderer.** Reference is the default. To try the experimental Metal
+  path for solo gameplay, choose **F1 → Display → Renderer → Direct** and
+  reopen Enhanced. Some [image differences and frame pacing issues](docs/NativeRenderingValidation.md#integrated-direct-renderer-on-apple-m1)
+  remain. This choice works independently of Smooth Motion.
 - **Smooth Motion.** Try [Native](docs/NativeRendering.md) for extra 3D
   views at up to 120 Hz, or [60 FPS](docs/SmoothMotion.md) for one extra
   view per game update. Both are experimental and depend on GPU headroom.

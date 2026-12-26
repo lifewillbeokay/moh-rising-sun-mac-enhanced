@@ -59,6 +59,111 @@ def check_media(log, scale):
             raise ValueError(f"Missing bicubic pass {marker}")
 
 
+def check_live_boot(log, scale):
+    """Fail if opening gameplay never takes over or drops a draw after takeover."""
+    started, last, count = False, None, 0
+    copies = blends = 0
+    history = None  # The two qualification frames can prime the first blend.
+    for line in log.splitlines():
+        if not line.startswith(("[eagl-live]", "[eagl-play]")):
+            continue
+        row = {k: int(v) for k, v in re.findall(r"(\w+)=(\d+)", line)}
+        if line.startswith("[eagl-live]"):
+            if started or row.get("begin") != 1 or row.get("checked") != 2:
+                raise ValueError("Unexpected native renderer fallback during opening gameplay")
+            if (row.get("width"), row.get("height")) != (640 * scale, 448 * scale):
+                raise ValueError("Wrong native gameplay render dimensions")
+            started = True
+            continue
+        count += 1
+        if (not started or row.get("errors") != 0 or row.get("bridged") != 0 or
+                row.get("submitted") != count or row.get("registered") != count or
+                not row.get("update") or (last is not None and row["update"] != last + 1)):
+            raise ValueError("Discontinuous native output during opening gameplay")
+        if not {"history", "requests", "copies", "blends"} <= row.keys():
+            raise ValueError("Missing opening framebuffer counters")
+        active = bool(row["history"])
+        copies += int(active)
+        blended = row["blends"] - blends
+        if (row["requests"] != copies or row["copies"] != copies or
+                not 0 <= blended <= int(active) or
+                (blended and history is not None and history != row["history"])):
+            raise ValueError("Incorrect opening history copy or stale blend")
+        history, blends = row["history"], row["blends"]
+        last = row["update"]
+    if not count:
+        raise ValueError("Missing native renderer takeover during opening gameplay")
+
+
+def check_layout(row):
+    """Check the Enhanced viewport and handoff to the VI deadline."""
+    if not {"update", "timed", "mode", "samples", "compared", "equal", "x", "y", "w", "h",
+            "width", "height", "views"} <= row.keys():
+        raise ValueError("Incomplete native layout evidence")
+    x, y, w, h = (row[k] for k in ("x", "y", "w", "h"))
+    dx, dy = row["width"] - w, row["height"] - h
+    if (row["timed"] != 1 or row["mode"] not in range(4) or row["samples"] not in (1, 2, 4) or
+            row["compared"] not in (0, 1) or row["equal"] != row["compared"] or
+            row["views"] not in range(4) or min(w, h) < 1 or min(dx, dy) < 0 or
+            x != (dx + 1) // 2 or y != (dy + 1) // 2):
+        raise ValueError("Invalid native viewport, deadline or reference comparison")
+
+
+def check_layout_changes(log, features):
+    """Match a reference draw and all resolved surfaces for each tested mode."""
+    from collections import Counter
+
+    required = {(1, 2), (2, 2), (3, 2), (2, 4)} if features else {(0, 1)}
+    seen = set()
+    expected, actual = Counter(), Counter()
+    for line in log.splitlines():
+        if not line.startswith(("[eagl-layout] ", "[eagl-pixels] ")):
+            continue
+        r = {k: int(v) for k, v in re.findall(r"(\w+)=(-?\d+)", line)}
+        if line.startswith("[eagl-layout] "):
+            check_layout(r)
+            if not r["compared"]:
+                continue
+            seen.add((r["mode"], r["samples"]))
+            for view in range(r["views"] + 1):
+                expected[r["update"], view, r["width"], r["height"]] += 1
+        else:
+            if r.get("changed") != 0:
+                raise ValueError("Different final screen pixels during aspect change")
+            actual[tuple(r.get(k) for k in ("update", "view", "width", "height"))] += 1
+    if not required <= seen or expected != actual:
+        raise ValueError("Missing native layout comparison or final screen surface")
+    return sum(expected.values())
+
+
+def check_live_saves(log):
+    """Follow the quick and Settings saves through native renderer teardown."""
+    live = False
+    waiting = {}
+    released = set()
+    for line in log.splitlines():
+        if not line.startswith(("[eagl-live]", "[eagl-defer]", "[eagl-resume-save]")):
+            continue
+        row = {k: int(v) for k, v in re.findall(r"(\w+)=(\d+)", line)}
+        if line.startswith("[eagl-live]"):
+            live = row["begin"] == 1
+            if not live and (row["errors"] or row["frames"] != row["registered"] or
+                             any(not row["saves"] & (1 << slot) for slot in waiting)):
+                raise ValueError("Incomplete native save handoff")
+        elif line.startswith("[eagl-defer]"):
+            if not live:
+                raise ValueError("Deferred save outside direct rendering")
+            waiting[row["slot"]] = row["tick"]
+        else:
+            slot = row["slot"]
+            if live or not row["accepted"] or slot not in waiting or row["tick"] < waiting[slot]:
+                raise ValueError("Incorrect resumed save")
+            del waiting[slot]
+            released.add(slot)
+    if waiting or not {0, 1} <= released:
+        raise ValueError("Missing native quick or Settings save")
+
+
 def check_features(log, session, captures):
     """Check real guest effects, paused and live state restores and shutdown."""
     if any(int(gap) >= 1000 for gap in re.findall(r"\[pacing\] update=\d+ gap=(\d+)ms", log)):
@@ -358,11 +463,15 @@ def main():
                         help="Require the optional movie and loading-art filter during fresh boot")
     parser.add_argument("--features", action="store_true",
                         help="Exercise options and state slots with the first-person combat checkpoint")
+    parser.add_argument("--check-layout", action="store_true",
+                        help="Compare native layouts and all views offscreen during boot or --features")
     args = parser.parse_args()
     if args.seconds < 6:
         parser.error("Allow at least six seconds for a capture")
     if not args.classic and not args.enhanced:
         args.enhanced = not (args.press or args.baseline)
+    if args.check_layout and not (args.enhanced and (args.features or (args.benchmark and not args.deck_state))):
+        parser.error("--check-layout requires an Enhanced fresh benchmark or --features run")
     if args.filter_media and not args.benchmark:
         parser.error("--filter-media requires a fresh --benchmark")
     if args.scale and not args.enhanced:
@@ -389,6 +498,7 @@ def main():
     for variable in (
         "RISING_SUN_PRESS",
         "RISING_SUN_BENCH",
+        "RISING_SUN_LAYOUT_TEST",
         "RISING_SUN_WALK",
         "RISING_SUN_BASELINE",
         "RISING_SUN_DECK_STATE",
@@ -406,6 +516,9 @@ def main():
     ):
         env.pop(variable, None)
     env.pop("RISING_SUN_SCALE", None)
+    if args.check_layout:
+        env.update(RISING_SUN_LAYOUT_TEST="1", RISING_SUN_EAGL="direct",
+                   RISING_SUN_OFFSCREEN="1", RISING_SUN_PRESENTATION="3")
     if args.filter_media:
         env["RISING_SUN_FILTER_MEDIA"] = "1"
     if args.scale:
@@ -443,8 +556,13 @@ def main():
     captures = list(session.rglob("enhanced-*.png" if args.enhanced and bench else "classic-*.png"))
     try:
         dispatches, frames = check(text, captures)
+        if args.check_layout:
+            count = check_layout_changes(text, args.features)
+            print(f"Verified native screen layout and {count} reference surfaces.")
         if args.features:
             check_features(text, session, captures)
+            if env.get("RISING_SUN_EAGL") == "direct":
+                check_live_saves(text)
             print("Verified saves, pause, telemetry, controls, aim, zoom, HUD, aspect and MSAA.")
         elif args.deck_state:
             samples = 2 if args.wide else 1 if args.widescreen else None
@@ -500,6 +618,8 @@ def main():
                     scale = args.scale or DEFAULT_SCALE
                     if args.filter_media:
                         check_media(text, scale)
+                    if env.get("RISING_SUN_EAGL") == "direct":
+                        check_live_boot(text, scale)
                     check_budget_transition(text)
                     require_enhanced(text, metrics, scale)
                     print(

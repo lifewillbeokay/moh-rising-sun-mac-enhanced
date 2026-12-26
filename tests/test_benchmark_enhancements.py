@@ -107,6 +107,19 @@ class BenchmarkTests(unittest.TestCase):
 
         self.assertEqual(self.replay([6], launch=missing)[0], 1)
 
+    def test_eagl_stage_preserves_scene_settings_and_requires_real_submissions(self):
+        self.assertEqual(bench.switches(7), dict(bench.switches(6), RISING_SUN_EAGL="native"))
+        self.assertEqual(self.replay([7])[0], 1)
+
+        def with_samples(*args, **kwargs):
+            return fake_launch(*args, **kwargs) + (
+                "\n[eagl] update=304 captured=7 submitted=5 mismatches=0"
+                "\n[eagl] update=364 captured=15 submitted=12 mismatches=0")
+
+        status, report = self.replay([7], launch=with_samples)
+        self.assertEqual(status, 0)
+        self.assertEqual(report["runs"][0]["native_samples"]["eagl"]["submitted"], 12)
+
     def test_native_samples_ignore_pipeline_builds_and_incomplete_lines(self):
         log = """[materials] pipeline=1
 [geometry] update=2 draws=200 vertexHits=155 indexHits=193

@@ -2,15 +2,17 @@
 # pinned runtime's build without changing the dependency's working tree.
 function(add_rising_sun)
     get_filename_component(port "${CMAKE_CURRENT_FUNCTION_LIST_DIR}/.." ABSOLUTE)
-    add_executable(RisingSun "${port}/apple/Main.mm" "${port}/apple/Enhanced.mm" "${port}/runtime/Classic.cpp")
+    add_executable(RisingSun "${port}/apple/Main.mm" "${port}/apple/Enhanced.mm"
+        "${port}/apple/Eagl.mm" "${port}/apple/EaglScene.mm" "${port}/runtime/Classic.cpp")
     target_compile_features(RisingSun PRIVATE cxx_std_23)
     target_compile_definitions(RisingSun PRIVATE _ARCH_64=1 _M_ARM_64=1)
     target_include_directories(RisingSun PRIVATE "${port}/runtime"
         "${CMAKE_SOURCE_DIR}/vendor/dolphin/Source/Core"
         "${CMAKE_SOURCE_DIR}/vendor/dolphin/GXRuntime/include")
     target_link_libraries(RisingSun PRIVATE ModernGekko::Runtime core uicommon
-        "-framework Foundation" "-framework AppKit" "-framework GameController" "-framework CoreGraphics")
-    set_source_files_properties("${port}/apple/Main.mm" "${port}/apple/Enhanced.mm" PROPERTIES COMPILE_OPTIONS "-fobjc-arc")
+        "-framework Foundation" "-framework Metal" "-framework AppKit" "-framework GameController" "-framework CoreGraphics")
+    set_source_files_properties("${port}/apple/Main.mm" "${port}/apple/Enhanced.mm"
+        "${port}/apple/Eagl.mm" "${port}/apple/EaglScene.mm" PROPERTIES COMPILE_OPTIONS "-fobjc-arc")
     set_target_properties(RisingSun PROPERTIES RUNTIME_OUTPUT_DIRECTORY "${CMAKE_BINARY_DIR}/classic")
 endfunction()
 cmake_language(DEFER CALL add_rising_sun)
@@ -51,7 +53,12 @@ function(classic_idle)
         message(FATAL_ERROR "RecompCore dispatch setup not found")
     endif()
     set(needle "m_module->dispatch(&m_guest, linked_dispatch_address);")
-    string(REPLACE "${needle}" [=[if (enhanced::movie::boundary(linked_dispatch_address) &&
+    string(REPLACE "${needle}" [=[if (enhanced::eagl::staticMaterial(linked_dispatch_address) &&
+              enhanced::dispatch::active && !lockstep_enabled && !m_has_rel_modules &&
+              !m_direct_boundary_enabled && !m_guest.host_call && !IsDebuggingEnabled() &&
+              !ppc.m_enable_dcache && !ppc.Exceptions)
+            enhanced::eagl::captureStatic(m_guest);
+          if (enhanced::movie::boundary(linked_dispatch_address) &&
               !lockstep_enabled && !m_has_rel_modules && !m_direct_boundary_enabled &&
               !IsDebuggingEnabled() && !ppc.m_enable_dcache && !ppc.Exceptions)
             enhanced::movie::correct(m_guest);
@@ -89,7 +96,7 @@ function(classic_idle)
     endif()
     include("${CMAKE_CURRENT_FUNCTION_LIST_DIR}/Dispatch.cmake")
     set(overlay "${CMAKE_BINARY_DIR}/classic_run.cpp")
-    file(CONFIGURE OUTPUT "${overlay}" CONTENT "#include \"Worker.hpp\"\n#include \"Dispatch.hpp\"\n#include \"Interrupts.hpp\"\n#include \"Native.hpp\"\n#include \"Navigation.hpp\"\n#include \"Behavior.hpp\"\n#include \"Progression.hpp\"\n#include \"Companions.hpp\"\n#include \"Scoring.hpp\"\n#include \"MovieClock.hpp\"\n@hooked@" @ONLY)
+    file(CONFIGURE OUTPUT "${overlay}" CONTENT "#include \"Worker.hpp\"\n#include \"Dispatch.hpp\"\n#include \"Interrupts.hpp\"\n#include \"Native.hpp\"\n#include \"Navigation.hpp\"\n#include \"Behavior.hpp\"\n#include \"Progression.hpp\"\n#include \"Companions.hpp\"\n#include \"Scoring.hpp\"\n#include \"MovieClock.hpp\"\n#include \"Eagl.hpp\"\n@hooked@" @ONLY)
     set_source_files_properties("${src}" TARGET_DIRECTORY core PROPERTIES HEADER_FILE_ONLY TRUE)
     set_source_files_properties("${overlay}" TARGET_DIRECTORY core PROPERTIES
         INCLUDE_DIRECTORIES "${CMAKE_CURRENT_FUNCTION_LIST_DIR}/../runtime")
@@ -131,6 +138,7 @@ function(enhanced_arm64)
     endif()
     set(patched "${linked}")
     include("${CMAKE_CURRENT_FUNCTION_LIST_DIR}/Skinning.cmake")
+    include("${CMAKE_CURRENT_FUNCTION_LIST_DIR}/Eagl.cmake")
     set(overlay "${CMAKE_BINARY_DIR}/enhanced_arm64.cpp")
     file(CONFIGURE OUTPUT "${overlay}" CONTENT "#include \"Dispatch.hpp\"\n@patched@" @ONLY)
     set_source_files_properties("${src}" TARGET_DIRECTORY core PROPERTIES HEADER_FILE_ONLY TRUE)
@@ -194,6 +202,25 @@ cmake_language(DEFER CALL enhanced_cache_lines)
 function(enhanced_gather)
     enhanced_source(core Core/PowerPC/MMU.cpp
         31f62c611efa0a76565e222b9dcd207db18af986aa083f1992dbe67c4c48c58e Gather.hpp
+        [=[#include "Core/PowerPC/MMU.h"]=]
+        [=[#include "Core/PowerPC/MMU.h"
+#include "Eagl.hpp"]=]
+        [=[void MMU::Reset()
+{]=]
+        [=[void MMU::Reset()
+{
+  if (auto* s = enhanced::play::session; s && s->profiling)
+    std::fprintf(stderr, "[eagl-mmu] enabled=1\n");]=]
+        [=[u32 EFB_Read(const u32 addr)
+{]=]
+        [=[u32 EFB_Read(const u32 addr)
+{
+  enhanced::eagl::framebufferAccess(addr, false);]=]
+        [=[void EFB_Write(u32 data, u32 addr)
+{]=]
+        [=[void EFB_Write(u32 data, u32 addr)
+{
+  enhanced::eagl::framebufferAccess(addr, true);]=]
         [=[  Memcheck(address, var, true, sizeof(T));]=]
         [=[  static_assert(GPFifo::GATHER_PIPE_SIZE == 32);
   if (enhanced::gather::append(enhanced::dispatch::active, address, static_cast<T>(var),
@@ -302,6 +329,19 @@ function(enhanced_saves)
 endfunction()
 cmake_language(DEFER CALL enhanced_saves)
 
+# Finish the requested screenshot before testing IsFrameDumping again.
+# Otherwise a worker that has not consumed the request yet can enqueue
+# the intervening frame under the next screenshot's name.
+function(enhanced_frame_comparison)
+    enhanced_source(videocommon VideoCommon/FrameDumper.cpp
+        c2104316edf52c265dc220a5ab7eabd9dcf29724567c91ced4763482ea238834 cstdlib
+        "  m_frame_dump_needs_flush = false;"
+        [=[  m_frame_dump_needs_flush = false;
+  if (std::getenv("RISING_SUN_CAPTURE_UPDATE") && std::getenv("RISING_SUN_OFFSCREEN"))
+    FinishFrameData();]=])
+endfunction()
+cmake_language(DEFER CALL enhanced_frame_comparison)
+
 function(enhanced_hud)
     # The text and sprite passes use negative depth scales. Preserve the
     # full-screen depth clears that precede world and weapon rendering.
@@ -320,6 +360,11 @@ cmake_language(DEFER CALL enhanced_hud)
 function(enhanced_pause_title)
     enhanced_source(moderngekko DolphinNoGUI/PlatformMacos.mm
         ad5d4a156f737cdca1d3fca3935ead6b991469e1df30de3319a0b4f97b271fa9 Play.hpp
+        "[NSApp setActivationPolicy:NSApplicationActivationPolicyRegular];"
+        [=[const bool offscreen = enhanced::play::session && enhanced::play::session->testing &&
+      std::getenv("RISING_SUN_OFFSCREEN");
+  [NSApp setActivationPolicy:offscreen ? NSApplicationActivationPolicyAccessory :
+                                     NSApplicationActivationPolicyRegular];]=]
         [=[@implementation AppDelegate]=]
         [=[@implementation AppDelegate
 // The runtime owns the event loop. Let it drain audio and state writes
@@ -339,7 +384,14 @@ function(enhanced_pause_title)
   [m_window makeMainWindow];
   [NSApp activateIgnoringOtherApps:YES];]=]
         [=[if (enhanced::play::session && enhanced::play::session->testing)
+  {
+    if (offscreen)
+    {
+      m_window.alphaValue = 0;
+      m_window.ignoresMouseEvents = YES;
+    }
     [m_window orderBack:nil];
+  }
   else
   {
     [m_window makeKeyAndOrderFront:NSApp];
@@ -512,13 +564,66 @@ function(enhanced_xfb)
         fd24659fb68b5114d4d37284771af0c0193e73c17a3ebc2745daf3039142d832 Xfb.hpp
         [=[#include "VideoCommon/TextureCacheBase.h"]=]
         [=[#include "VideoCommon/TextureCacheBase.h"
-#include "Motion.hpp"]=]
+#include "Motion.hpp"
+#include "EaglScanout.hpp"]=]
+        [=[void TextureCacheBase::Invalidate()
+{]=]
+        [=[void TextureCacheBase::Invalidate()
+{
+  enhanced::eagl::videoFrames() = {};]=]
+        [=[bool TextureCacheBase::Initialize()
+{]=]
+        [=[bool TextureCacheBase::Initialize()
+{
+  // Expose only compatibility bookkeeping to native scanout.
+  enhanced::eagl::registerFrame = [](TextureCacheBase& pool, enhanced::eagl::Cache& owner,
+                                      unsigned address) {
+    return enhanced::eagl::scanOut(owner, address,
+        [&](TCacheEntry& entry) {
+          entry.textures_by_hash_iter = pool.m_textures_by_hash.end();
+          entry.id = pool.m_last_entry_id++;
+        },
+        pool.FindOverlappingTextures(address, enhanced::eagl::FifoWindow::Size),
+        [&](auto it) { return pool.InvalidateTexture(it, true); }, pool.m_textures_by_address);
+  };]=]
+        "  RcTcacheEntry entry;
+  if (copy_to_vram)"
+        [=[  if (auto* s = enhanced::play::session; s && s->profiling)
+    std::fprintf(stderr, "[eagl-copy] update=%u xfb=%u ram=%u vram=%u depth=%u fmt=%u "
+                 "half=%u width=%u height=%u stride=%u addr=%u access=%u\n",
+                 s->logical.load(), unsigned(is_xfb_copy), unsigned(copy_to_ram), unsigned(copy_to_vram),
+                 unsigned(is_depth_copy), unsigned(dstFormat), unsigned(scaleByHalf), width, height,
+                 dstStride, dstAddr, unsigned(g_ActiveConfig.bEFBAccessEnable));
+  auto* native = is_xfb_copy && !copy_to_ram && !scaleByHalf &&
+          g_backend_info.api_type == APIType::Metal && !g_ActiveConfig.bGraphicMods ?
+          enhanced::eagl::publishing : nullptr;
+  if (native && (!native->stream.direct || native->stream.submitted == native->stream.outputs))
+    native = nullptr;
+  if (native)
+  {
+    scaled_tex_w = native->target.width;
+    scaled_tex_h = native->target.height;
+  }
+  RcTcacheEntry entry;
+  if (copy_to_vram)]=]
         [=[      CopyEFBToCacheEntry(entry, is_depth_copy, srcRect, scaleByHalf, linear_filter, dstFormat,]=]
-        [=[      enhanced::motion::copyingDisplay = is_xfb_copy;
-      CopyEFBToCacheEntry(entry, is_depth_copy, srcRect, scaleByHalf, linear_filter, dstFormat,]=]
-        [=[                          GetVRAMCopyFilterCoefficients(filter_coefficients));]=]
-        [=[                          GetVRAMCopyFilterCoefficients(filter_coefficients));
-      enhanced::motion::copyingDisplay = false;]=]
+        [=[      if (native)
+      {
+        if (enhanced::eagl::publishXFB(*native->scene, *entry))
+          ++native->stream.outputs;
+        else
+          ++native->stream.failures;
+      }
+      else
+      {
+        enhanced::motion::copyingDisplay = is_xfb_copy;
+        CopyEFBToCacheEntry(entry, is_depth_copy, srcRect, scaleByHalf, linear_filter, dstFormat,]=]
+        [=[                          isIntensity, gamma, clamp_top, clamp_bottom,
+                          GetVRAMCopyFilterCoefficients(filter_coefficients));]=]
+        [=[                            isIntensity, gamma, clamp_top, clamp_bottom,
+                            GetVRAMCopyFilterCoefficients(filter_coefficients));
+        enhanced::motion::copyingDisplay = false;
+      }]=]
         [=[      UninitializeXFBMemory(dst, dstStride, bytes_per_row, num_blocks_y);]=]
         [=[      if (enhanced::dispatch::enabled)
         enhanced::xfb::fill(dst, dstStride, bytes_per_row, num_blocks_y);
@@ -539,13 +644,126 @@ function(enhanced_metal_timing)
         else
           ImGui::TextColored(ImVec4(r, g, b, 1.0f), "FPS:%7.2lf", fps);
       }]=])
+    # Keep the VI clock and source selection. Supported frames bypass
+    # backend utility drawing, backbuffer binding and presentation.
+    enhanced_source(videocommon VideoCommon/Present.cpp
+        24a30dd28073f7a3cf84c6efb27447ff5ac08fdcb9c2bcd0107711afc7978793 Screen.hpp
+        [=[#include "Present.h"]=]
+        [=[#include "VideoCommon/Present.h"
+#include <imgui.h>
+#include "EaglScanout.hpp"]=]
+        [=[    m_xfb_entry =
+        g_texture_cache->GetXFBTexture(xfb_addr, fb_width, fb_height, fb_stride, &m_xfb_rect);]=]
+        [=[    m_xfb_entry = enhanced::eagl::fetchFrame(xfb_addr, fb_width, fb_height, fb_stride, &m_xfb_rect);
+    if (!m_xfb_entry)
+      m_xfb_entry =
+          g_texture_cache->GetXFBTexture(xfb_addr, fb_width, fb_height, fb_stride, &m_xfb_rect);]=]
+        [=[  g_vertex_manager->Flush();
+
+  UpdateDrawRectangle();]=]
+        [=[  bool finalized = false, compared = false, equal = false;
+  std::optional<enhanced::motion::ScreenLayout> layout;
+  auto reference = [&] {
+  g_vertex_manager->Flush();
+  UpdateDrawRectangle();]=]
+        [=[    RenderXFBToScreen(render_target_rc, m_xfb_entry->texture.get(), render_source_rc);]=]
+        [=[    if (layout)
+    {
+      const auto& a = render_source_rc;
+      const auto& b = render_target_rc;
+      compared = true;
+      equal = layout->source == enhanced::motion::ScreenRect{a.left, a.top, a.right, a.bottom} &&
+              layout->target == enhanced::motion::ScreenRect{b.left, b.top, b.right, b.bottom};
+    }
+    RenderXFBToScreen(render_target_rc, m_xfb_entry->texture.get(), render_source_rc);]=]
+        [=[    m_onscreen_ui->Finalize();]=]
+        [=[    if (!finalized)
+      m_onscreen_ui->Finalize();]=]
+        [=[  // Present to the window system.]=]
+        [=[  };
+  bool standalone = false;
+  const auto serial = enhanced::eagl::videoFrames().presentation(m_xfb_entry);
+  if (serial && !m_surface_changed.IsSet() && !m_surface_resized.IsSet() &&
+      g_backend_info.api_type == APIType::Metal)
+  {
+    if (auto source = enhanced::motion::screenSource(serial))
+      layout = enhanced::eagl::outputLayout(*source, m_backbuffer_width, m_backbuffer_height,
+          Core::System::GetInstance().GetVideoInterface().GetAspectRatio());
+  }
+  if (layout)
+  {
+    if (m_onscreen_ui)
+    {
+      m_onscreen_ui->Finalize();
+      finalized = true;
+    }
+    standalone = enhanced::motion::composeScreen(serial, *layout,
+        finalized ? ImGui::GetDrawData() : nullptr, reference);
+  }
+  if (!standalone)
+    reference();
+  else
+  {
+    const auto& dst = layout->viewport;
+    m_target_rectangle = {dst.x, dst.y, dst.right, dst.bottom};
+    g_Config.fAspectRatioHackW = g_Config.fAspectRatioHackH = 1;
+    g_controller_interface.SetAspectRatioAdjustment(layout->inputScale);
+  }
+
+  // Present to the window system.]=]
+        [=[      const auto present_time = GetUpdatedPresentationTime(present_info->intended_present_time);]=]
+        [=[      const auto due = present_info->intended_present_time;
+      const auto present_time = standalone ?
+          enhanced::motion::screenDeadline(Clock::now(), due, m_presentation_time_offset,
+              g_ActiveConfig.bImmediateXFB || Config::Get(Config::MAIN_RUSH_FRAME_PRESENTATION),
+              Config::Get(Config::MAIN_SMOOTH_EARLY_PRESENTATION)) :
+          GetUpdatedPresentationTime(due);]=]
+        [=[    g_gfx->PresentBackbuffer();
+  }
+
+  if (m_xfb_entry)]=]
+        [=[    if (standalone)
+    {
+      enhanced::motion::submitScreen(*layout, present_info != nullptr, compared, equal);
+    }
+    else
+      g_gfx->PresentBackbuffer();
+  }
+
+  // Enhanced owns the window. The host resize callback here is a no-op.
+  if (!standalone && m_xfb_entry)]=]
+        [=[  g_gfx->EndUtilityDrawing();]=]
+        [=[  if (!standalone)
+    g_gfx->EndUtilityDrawing();]=])
+    target_link_libraries(videometal PRIVATE imgui)
     enhanced_source(videometal VideoBackends/Metal/MTLGfx.mm
         4321849065052be71571541050e4d64205f7a1adb5dfab42ad9b9618f48ca948 MetalTiming.hpp
         [=[#include "VideoBackends/Metal/MTLGfx.h"]=]
         [=[#include "VideoBackends/Metal/MTLGfx.h"
-#include "DisplayMetal.hpp"]=]
+#include "DisplayMetal.hpp"
+#include "Eagl.hpp"]=]
+        "Metal::Gfx::Gfx(MRCOwned<CAMetalLayer*> layer)"
+        [=[#include "ScreenOutput.hpp"
+
+Metal::Gfx::Gfx(MRCOwned<CAMetalLayer*> layer)]=]
         [=[Metal::Gfx::~Gfx() = default;]=]
-        [=[Metal::Gfx::~Gfx() { enhanced::motion::display.drain(); }]=]
+        [=[Metal::Gfx::~Gfx() { enhanced::motion::setSurface(nil); }]=]
+        [=[  if (g_presenter)
+    g_presenter->SetBackbuffer(info);]=]
+        [=[  enhanced::motion::setSurface(m_layer);
+  if (g_presenter)
+    g_presenter->SetBackbuffer(info);]=]
+        [=[    CheckForSurfaceChange();
+    CheckForSurfaceResize();]=]
+        [=[    // An offscreen comparison or unsupported UI may already have a slot.
+    if (auto* slot = enhanced::motion::display.writing)
+    {
+      m_backbuffer->UpdateBackbufferTexture(slot->real);
+      SetAndClearFramebuffer(m_backbuffer.get(), clear_color);
+      return true;
+    }
+    CheckForSurfaceChange();
+    CheckForSurfaceResize();]=]
         [=[m_drawable = MRCRetain([m_layer nextDrawable]);]=]
         [=[if (auto image = enhanced::motion::display.begin(m_layer))
     {

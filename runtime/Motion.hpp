@@ -2,6 +2,7 @@
 #pragma once
 #include "Play.hpp"
 #include <array>
+#include <atomic>
 #include <cmath>
 #include <cstdint>
 #include <vector>
@@ -9,6 +10,12 @@
 namespace enhanced::motion {
 enum Mode { Direct, Independent, Smooth, Native };
 constexpr unsigned MaxExtra = 3;
+inline bool directScreen(int mode) {
+    return mode == Independent || mode == Smooth || mode == Native;
+}
+inline unsigned sceneHz(int mode, int hz) {
+    return mode == Native && hz > 0 ? unsigned(hz) : mode == Smooth ? 60 : 0;
+}
 constexpr unsigned extraViews(int hz) {
     return hz >= 120 ? 3 : hz >= 90 ? 2 : 1;
 }
@@ -37,6 +44,49 @@ struct ViewBudget {
             clear = 0;
         }
         return 0;
+    }
+};
+// A 59.94 Hz source on a 60 Hz screen consumes one extra refresh every
+// ~500 updates. Observe the lead of actual real drawables, not a guessed
+// panel frequency. An inactive or locked screen cannot request extra work.
+struct alignas(16) Presented {
+    unsigned tick = 0, epoch = 0;
+    double lead = 0;
+};
+inline std::atomic<Presented> lastPair{};
+
+struct RefreshDrift {
+    unsigned seen = 0, low = 0, high = 0, corrected = 0, trimmed = 0;
+    enum Action { Keep, Add, Trim };
+    Action adjust(Presented sample, unsigned tick, unsigned epoch, bool room = true) {
+        if (!sample.tick || tick - sample.tick > 5 || sample.epoch != epoch ||
+            !(sample.lead > 0 && sample.lead < .250)) {
+            low = high = 0;
+            return Keep;
+        }
+        if (seen == sample.tick)
+            return Keep;
+        if (sample.tick - seen > 3)
+            low = high = 0;
+        seen = sample.tick;
+        // Stay between three and five refresh periods. A burst of short
+        // updates after a load can leave several frames queued even once
+        // game timing is stable. Drain one optional view, then allow the
+        // in-flight slots and their presentation callbacks to retire.
+        low = room && sample.lead < 3. / 60 ? low + 1 : 0;
+        high = sample.lead > 5. / 60 ? high + 1 : 0;
+        if (trimmed && tick - trimmed < 12)
+            return Keep;
+        if (high >= 4) {
+            trimmed = tick;
+            high = 0;
+            return Trim;
+        }
+        if (low < 4 || (corrected && tick - corrected < 180))
+            return Keep;
+        corrected = tick;
+        low = 0;
+        return Add;
     }
 };
 inline std::atomic<int> shownTenths{0};

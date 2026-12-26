@@ -11,8 +11,8 @@ ROOT = Path(__file__).resolve().parents[1]
 ICON_SHA256 = "3518e35eab8c5e28e38049802bf87750dabd658e075fe032a8688abf12f44c14"
 SOURCE = re.compile(
     r"(?:README\.md|AGENTS\.md|LICENSE|\.gitignore|"
-    r"(?:tests/(?:media|motion|geometry|materials|skinning|scene)\.mm|tests/(?:worker|enhanced|batch|dispatch|native|navigation|behavior|progression|scoring)\.cpp|docs/[\w-]+\.md|scripts/[\w-]+\.(?:py|sh)|tests/test_[\w-]+\.py|"
-    r"config/GR8E69\.json|apple/(?:(?:Classic|Batch|Dispatch|Geometry|Skinning)\.cmake|Info\.plist|(?:Main|Enhanced)\.mm)|"
+    r"(?:tests/(?:media|motion|geometry|materials|skinning|scene|eagl|eagl_transport|renderer_options)\.mm|tests/(?:worker|enhanced|batch|dispatch|native|navigation|behavior|progression|scoring)\.cpp|docs/[\w-]+\.md|scripts/[\w-]+\.(?:py|sh)|tests/test_[\w-]+\.py|"
+    r"config/GR8E69\.json|apple/(?:(?:Classic|Batch|Dispatch|Geometry|Skinning|Eagl)\.cmake|Info\.plist|(?:Main|Enhanced|Eagl|EaglScene)\.mm)|"
     r"runtime/[\w-]+\.(?:cpp|hpp)))"
 )
 

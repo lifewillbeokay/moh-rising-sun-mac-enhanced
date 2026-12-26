@@ -1,0 +1,342 @@
+// SPDX-License-Identifier: GPL-3.0-or-later
+#pragma once
+
+#include "Play.hpp"
+#include <algorithm>
+#include <array>
+#include <bit>
+#include <cmath>
+#include <cstddef>
+#include <cstdint>
+
+namespace enhanced::eagl {
+using Matrix = std::array<float, 12>;
+using Projection = std::array<float, 6>;
+
+// All addresses below are offsets into MEM1. Never retain host pointers
+// into a game's mutable scene graph or assume a TAR is immutable.
+struct Image {
+    uint32_t address = 0, palette = 0;
+    unsigned width = 0, height = 0, format = 0, levels = 0;
+    unsigned paletteFormat = 0, colors = 0;
+    bool operator==(const Image &) const = default;
+    bool valid() const {
+        if (!width || !height || width > 1024 || height > 1024 || !levels ||
+            levels > unsigned(std::bit_width(std::max(width, height))))
+            return false;
+        if (format == 8 || format == 9 || format == 10)
+            return paletteFormat <= 2 && colors && colors <= (format == 8 ? 16u : format == 9 ? 256u : 16384u);
+        return colors == 0 && (format <= 6 || format == 14);
+    }
+};
+struct Sampler {
+    unsigned u = 0, v = 0, filter = 0, mip = 0;
+    float bias = 0;
+    bool operator==(const Sampler &) const = default;
+};
+struct Layer {
+    Image image;
+    Sampler sampler;
+    Matrix uv;
+};
+struct Draw {
+    Matrix model, normal{};
+    bool orthographic = false;
+    float fogStart = 0, fogEnd = 0;
+    uint32_t fogRGBA = 0;
+    Projection projection;
+    std::array<Layer, 3> layers;
+    unsigned method = 0, block = 0, count = 0;
+    unsigned depth = 0, blend = 0, alphaRef = 0, alphaFunc = 0, cull = 0;
+    bool writeDepth = false, testAlpha = false, fog = false, specialLayer = false;
+};
+
+// For the campaign perspective projection, B = far / (far - near)
+// lies between 1 and 2. The game shifts depth by two bits, keeps the
+// high 20 bits of A and C and scales B by 8388638 (not a power of two).
+// Derive them from the EAGL lens before any graphics commands are issued.
+// Other projections retain the eye-space interpolation.
+inline void fogConstants(const Draw &draw, float (&out)[4]) {
+    out[0] = draw.fogStart;
+    out[1] = draw.fogEnd;
+    out[2] = std::bit_cast<float>(draw.fogRGBA);
+    out[3] = 0;
+    const float range = draw.fogEnd - draw.fogStart;
+    const float b = 1.f - draw.projection[4];
+    if (draw.orthographic || !(range > 0 && b > 1 && b < 2 && draw.projection[5] < 0))
+        return;
+    const auto truncate = [](float n) {
+        return std::bit_cast<float>(std::bit_cast<uint32_t>(n) & 0xfffff000u);
+    };
+    out[0] = truncate(-draw.projection[5] / (4 * range)) * 16777216.f;
+    out[1] = truncate(draw.fogStart / range);
+    out[3] = std::trunc(b * 4194319.f);
+}
+
+inline bool transpose(play::Memory m, uint32_t address, Matrix &matrix) {
+    if (!m.contains(address, 64))
+        return false;
+    for (unsigned r = 0; r < 3; ++r)
+        for (unsigned c = 0; c < 4; ++c) {
+            auto &value = matrix[4 * r + c];
+            value = m.number(address + 4 * (4 * c + r));
+            if (!(std::abs(value) < 1e7f))
+                return false;
+        }
+    return true;
+}
+
+// GR8E69 multiplies a translated identity by the view matrix for Cpt
+// materials. Its paired-single dot product starts at Y, then fuses X and Z.
+// Msh receives the combined object-to-view transform directly.
+inline bool modelMatrix(play::Memory m, uint32_t matrix, uint32_t origin, Matrix &out) {
+    if (!transpose(m, matrix, out))
+        return false;
+    if (!origin)
+        return true;
+    if (!m.contains(origin, 12))
+        return false;
+    const float x = m.number(origin), y = m.number(origin + 4), z = m.number(origin + 8);
+    for (unsigned i = 0; i < 12; i += 4) {
+        const float xy = std::fma(x, out[i], y * out[i + 1]);
+        out[i + 3] = std::fma(z, out[i + 2], xy) + out[i + 3];
+        if (!(std::abs(out[i + 3]) < 1e7f))
+            return false;
+    }
+    return true;
+}
+
+// The world and the first-person model share a render context. Follow
+// RenderContextBase::GetCurrentViewPort when the world view has ended.
+inline uint32_t currentView(play::Memory m) {
+    const auto first = m.word(0x802d2a4c);
+    if (!m.contains(first, 424))
+        return 0;
+    if (m.word(first + 408))
+        return first;
+    const auto owner = m.word(first + 12);
+    const auto data = m.contains(owner, 12) ? m.word(owner + 8) : 0;
+    const auto view = m.contains(data, 12) ? m.word(data + 8) : 0;
+    return m.contains(view, 424) && m.word(view + 12) == owner && m.word(view + 408) ? view : 0;
+}
+
+inline bool perspective(play::Memory m, Projection &out) {
+    // ViewPortPrivate at +12, projection at +332.
+    const uint32_t v = currentView(m);
+    if (!m.contains(v, 424) || m.word(v + 16) || !m.word(v + 408) ||
+        m.number(v + 400) != -1 || m.number(v + 404) != 0)
+        return false;
+    constexpr unsigned indices[]{0, 2, 5, 6, 10, 11};
+    for (unsigned i = 0; i < out.size(); ++i) {
+        out[i] = m.number(v + 344 + 4 * indices[i]);
+        if (!std::isfinite(out[i]))
+            return false;
+    }
+    return out[0] > 0 && out[2] > 0;
+}
+
+namespace immediate {
+constexpr unsigned CptColor = 0x801b68cc;
+}
+
+// Return addresses after ProcessPCode in GR8E69. Only Cpt_Texture1Envmap
+// generates a second set of coordinates from the normal. The other named
+// environment variants retain their authored streams.
+constexpr unsigned WorldEnvironment = 0x801bb46c, WorldTwoUV = 0x801c08a4;
+constexpr unsigned RigidFade1 = 0x801d2c78, RigidFade2 = 0x801d4930, RigidEnvironment = 0x801d624c;
+constexpr bool cameraFade(unsigned method) {
+    return method == 0x801c22cc || method == 0x801c3fe4 || method == RigidFade1 || method == RigidFade2;
+}
+
+// Block 4 world strips use vertex RGB as ambient and up to four
+// positional lights. Falloff materials use a different parameter layout.
+constexpr bool pointMaterial(const Draw &draw) {
+    return draw.block == 4 && (draw.method == WorldEnvironment || draw.method == WorldTwoUV ||
+                               draw.method == immediate::CptColor || draw.method == 0x801c5704 ||
+                               draw.method == 0x801b7e68 || draw.method == 0x801b98a8 ||
+                               draw.method == 0x801bceac || draw.method == 0x801bef64);
+}
+struct alignas(16) PointLights {
+    std::array<std::array<float, 4>, 4> positions{};
+    std::array<unsigned, 4> rgb{};
+    unsigned count = 0;
+    std::array<float, 3> inheritedNormal{};
+};
+static_assert(sizeof(PointLights) == 96 && offsetof(PointLights, inheritedNormal) == 84);
+
+inline bool pointLights(play::Memory m, unsigned params, Draw &draw, PointLights &out) {
+    // CompBlock004Moh3_Cpt_Color places the light list right after
+    // the origin. Textured strips also have UV and material arguments.
+    const bool color = draw.method == immediate::CptColor;
+    if (!pointMaterial(draw) || color != (draw.count == 0) || draw.count > 3)
+        return false;
+    const auto slot = color ? 8u : draw.method == WorldEnvironment ? 13u : 10 + draw.count * 2;
+    if (!m.contains(params, (slot + 1) * 8))
+        return false;
+    const auto arg = [&](unsigned i) { return m.word(params + i * 8 + 4); };
+    const auto lights = arg(3), indices = arg(slot);
+    Matrix view;
+    if (!m.contains(indices, 4) || !transpose(m, arg(1), draw.normal) || !transpose(m, arg(2), view))
+        return false;
+    out = {};
+    for (unsigned i = 0; i < 4; ++i) {
+        if (!m.contains(indices + 4 * i, 4))
+            return false;
+        const unsigned index = m.word(indices + 4 * i);
+        if (index == UINT32_MAX)
+            break;
+        if (!m.contains(lights, 32) || index >= (0x81800000u - lights) / 32)
+            return false;
+        const unsigned entry = lights + 32 * index;
+        const float radius = m.number(entry + 12);
+        if (!std::isfinite(radius) || radius == 0)
+            return false;
+        auto &p = out.positions[i];
+        for (unsigned j = 0; j < 3; ++j) {
+            const float channel = m.number(entry + 4 * j);
+            if (!std::isfinite(channel))
+                return false;
+            out.rgb[i] |= unsigned(std::clamp(channel, 0.f, 255.f)) << (8 * j);
+            float value = view[4*j+3];
+            for (unsigned k = 0; k < 3; ++k)
+                value = std::fma(view[4*j+k], m.number(entry + 16 + 4*k), value);
+            if (!std::isfinite(value))
+                return false;
+            p[j] = value;
+        }
+        // At half the radius the game requests a quarter of the
+        // intensity. A negative reference distance disables attenuation.
+        p[3] = radius < 0 ? 0 : 12.f / (radius * radius);
+        if (!std::isfinite(p[3]))
+            return false;
+        ++out.count;
+    }
+    return true;
+}
+
+inline bool readImage(play::Memory m, uint32_t tar, Layer &out) {
+    if (!m.contains(tar, 88))
+        return false;
+    const auto shape = m.word(tar + 4);
+    if (!m.contains(shape, 20))
+        return false;
+    // EAGL SHAPE pixels are inline or at a relative offset. Check the
+    // authored header against the TAR in case the shape was just swapped.
+    const auto dims = m.word(shape + 4), id = m.word(shape) >> 24;
+    const auto d = m.word(tar + 44);
+    const uint64_t pixels = uint64_t(shape) +
+        (m.word(shape + 12) & 0x10000000 ? m.word(shape + 16) : 16);
+    auto &img = out.image;
+    img.width = dims >> 16;
+    img.height = dims & 65535;
+    img.format = m.word(tar + 12);
+    img.levels = m.word(tar + 8);
+    img.address = (m.word(tar + 48) & 0xffffff) << 5;
+    if (id != 16 + img.format || pixels != uint64_t(0x80000000) + img.address ||
+        (d & 0xffffff) != ((img.format << 20) | ((img.height - 1) << 10) | (img.width - 1)))
+        return false;
+    if (m.word(tar + 84)) {
+        img.paletteFormat = (m.word(tar + 68) >> 10) & 3;
+        img.palette = (m.word(tar + 72) & 0x1fffff) << 5;
+        img.colors = m.word(tar + 76) >> 16;
+    }
+    auto &s = out.sampler;
+    s = {m.word(tar + 28), m.word(tar + 32), m.word(tar + 16),
+         m.word(tar + 20), m.number(tar + 24)};
+    return img.valid() && img.address < 0x1800000 && img.palette < 0x1800000 &&
+           s.u <= 2 && s.v <= 2 && s.filter >= 1 && s.filter <= 3 && s.mip <= 2 &&
+           std::isfinite(s.bias) && std::abs(s.bias) <= 8;
+}
+
+// Pre-expanded triangle arrays use the same state layout as authored strips.
+inline bool renderState(play::Memory m, uint32_t state, Draw &out, bool arrays = false,
+                        bool emitter = false) {
+    if (!m.contains(state, 60) || (m.word(state) != 0x98 && !(arrays && m.word(state) == 0x90)))
+        return false;
+    if (out.fog || emitter) {
+        const auto view = currentView(m);
+        const auto context = view ? m.word(view + 12) : 0;
+        const auto ext = m.contains(context, 4) ? m.word(context) : 0;
+        // ParticleRender switches the active context per emitter, even
+        // when two consecutive systems share the same texture.
+        if (emitter)
+            out.fog = m.contains(ext, 24) && m.word(ext) != 0;
+        if (out.fog && m.contains(ext, 24) && m.word(ext + 12) == 2) {
+            const float start = m.number(ext + 4), end = m.number(ext + 8);
+            if (std::isfinite(start) && std::isfinite(end) && end > start) {
+                out.fogStart = start;
+                out.fogEnd = end;
+                out.fogRGBA = m.word(ext + 16);
+            }
+        }
+    }
+    out.depth = m.word(state + 4);
+    out.blend = m.word(state + 20) == 1 ? m.word(state + 8) : 0;
+    // Custom GX_BM_SUBTRACT ignores the supplied factors and always
+    // subtracts source from destination. This occurs on carrier decals.
+    if (out.blend == 6 && m.word(state + 24) == 3)
+        out.blend = 5;
+    out.alphaRef = m.word(state + 12);
+    out.alphaFunc = m.word(state + 16);
+    out.testAlpha = m.word(state + 48) != 0;
+    const auto direction = m.word(state + 40), writes = m.word(state + 44);
+    const bool clockwise = direction ? direction == 2 : m.word(0x802ce2d0) != 0;
+    out.cull = !m.word(state + 52) ? 0 : clockwise ? 2 : 1;
+    out.writeDepth = writes ? writes == 1 : m.word(0x802ce2d4) != 0;
+    if (out.depth > 7 || out.alphaFunc > 7 || out.alphaRef > 255 ||
+        out.blend > 6 || direction > 2 || writes > 2)
+        return false;
+    return true;
+}
+
+inline bool drawState(play::Memory m, uint32_t record, uint32_t pc, unsigned fields,
+                      bool rigid, Draw &out) {
+    if (!m.ram || fields < 4 || fields > 6 || !m.contains(record, 192))
+        return false;
+    const uint32_t params = m.word(record);
+    const unsigned n = fields - 3, stateSlot = 7 + n;
+    const bool environment = pc == WorldEnvironment;
+    if (environment && (rigid || n != 1))
+        return false;
+    const unsigned origin = stateSlot + 1 + n + environment;
+    const unsigned fogSlot = origin + !rigid;
+    const unsigned uvSlot = fogSlot + 2;
+    if (!m.contains(params, (uvSlot + n) * 8))
+        return false;
+    const auto param = [&](unsigned slot) { return m.word(params + slot * 8 + 4); };
+    const auto state = param(stateSlot), fog = param(fogSlot);
+    if (!m.contains(fog, 12) ||
+        (!rigid && !param(origin)) || !modelMatrix(m, param(rigid ? 1 : 2),
+                                                  rigid ? 0 : param(origin), out.model) ||
+        !perspective(m, out.projection))
+        return false;
+    out.method = pc;
+    out.block = m.word(record + 12);
+    out.count = n;
+    out.fog = m.number(fog) == 1;
+    if ((cameraFade(pc) || environment) && !transpose(m, param(1), out.normal))
+        return false;
+    out.specialLayer = n == 3 && m.number(fog + 8) == 6;
+    if (!renderState(m, state, out))
+        return false;
+    for (unsigned i = 0; i < n; ++i)
+        if (!transpose(m, param(uvSlot + i), out.layers[i].uv) ||
+            !readImage(m, param(stateSlot + 1 + i), out.layers[i]))
+            return false;
+    if (environment) {
+        auto &reflection = out.layers[1];
+        if (!readImage(m, param(10), reflection))
+            return false;
+        reflection.sampler.u = reflection.sampler.v = 0;
+        reflection.sampler.filter = 2;
+        // TEXMTX9 maps signed normal X and inverted Y into the unit square.
+        reflection.uv = {0, 0, 0, .5f, 0, 0, 0, .5f, 0, 0, 0, 1};
+        for (unsigned i = 0; i < 3; ++i) {
+            reflection.uv[i] = .5f * out.normal[i];
+            reflection.uv[4+i] = -.5f * out.normal[4+i];
+        }
+        out.count = 2;
+    }
+    return true;
+}
+} // namespace enhanced::eagl

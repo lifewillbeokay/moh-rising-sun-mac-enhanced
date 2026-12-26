@@ -15,11 +15,11 @@ else:
     import performance as perf
 
 
-STAGES = ("baseline", "batch", "dispatch", "native", "independent", "smooth", "scene")
+STAGES = ("baseline", "batch", "dispatch", "native", "independent", "smooth", "scene", "eagl")
 
 
 def switches(stage):
-    env = dict(RISING_SUN_BATCH_STATS="1", RISING_SUN_PRESENTATION=str(max(0, stage - 3)))
+    env = dict(RISING_SUN_BATCH_STATS="1", RISING_SUN_PRESENTATION=str(min(3, max(0, stage - 3))))
     for number, name in enumerate(("BATCH", "DISPATCH", "NATIVE"), 1):
         if stage < number:
             env[f"RISING_SUN_NO_{name}_OPT"] = "1"
@@ -27,6 +27,8 @@ def switches(stage):
         env["RISING_SUN_NO_NATIVE_RENDERER"] = "1"
     else:
         env.update(RISING_SUN_MATERIAL_STATS="1", RISING_SUN_SKIN_STATS="1")
+    if stage >= 7:
+        env["RISING_SUN_EAGL"] = "native"
     return env
 
 
@@ -72,9 +74,9 @@ def native_samples(log):
     # reset on a restore. Preserve the final complete sample of each
     # subsystem separately from the per-update, windowed display metrics.
     samples = {}
-    for match in re.finditer(r"^\[(geometry|materials|skin)\] (.+)$", log, re.M):
+    for match in re.finditer(r"^\[(geometry|materials|skin|eagl)\] (.+)$", log, re.M):
         row = {k: int(v) for k, v in re.findall(r"(\w+)=(\d+)", match[2])}
-        if "draws" in row:
+        if "draws" in row or (match[1] == "eagl" and "submitted" in row and "mismatches" in row):
             samples[match[1]] = row
     return samples
 
@@ -109,15 +111,21 @@ def trial(result, directory, binary):
     state = perf.LIBRARY / (case["sha256"] + ".sav")
     log = perf.launch(case, directory, binary, state, extra_env=result["switches"])
     display = result["display"] = presentation(log, case)
-    if stage == 6:
+    if stage >= 6:
         result["native_samples"] = native_samples(log)
+    if stage >= 7:
+        samples = [(int(t), int(n)) for t, n in re.findall(
+            r"^\[eagl\] update=(\d+) .*? submitted=(\d+) ", log, re.M)
+            if case["start"] <= int(t) <= case["end"]]
+        if len(samples) < 2 or samples[-1][1] <= samples[0][1]:
+            errors.append("No EAGL mesh submissions confirmed in the measured interval")
     if display["presented_fps"] is None:
         errors.append("Insufficient presentation timestamps")
     if display["missing_real"]:
         errors.append(f"Missing real frame callbacks: {display['missing_real']}")
     if stage >= 5 and not (display["pairs"] and display["middle"] and display["changed"]):
         errors.append("No evidence of paired scenes and presented intermediate frames")
-    if stage == 6 and not (display["scene_draws"] and display["scene_poses"]):
+    if stage >= 6 and not (display["scene_draws"] and display["scene_poses"]):
         errors.append("No native scene passes with motion")
     if stage < 5 and display["middle"]:
         errors.append("Unexpected intermediate frames")
@@ -183,7 +191,7 @@ def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("names", nargs="*", help="Defaults to all registered checkpoints")
     parser.add_argument("--stages", nargs="+", type=int, choices=range(len(STAGES)),
-                        default=list(range(len(STAGES))),
+                        default=list(range(7)),
                         help="Cumulative stages: " + ", ".join(f"{i} {n}" for i, n in enumerate(STAGES)))
     parser.add_argument("--binary", type=Path, default=perf.BINARY)
     parser.add_argument("--repeat", type=int, default=1, help="Even rounds reverse stage order")
