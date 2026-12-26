@@ -164,7 +164,7 @@ The fresh-card benchmark exercises the application menu's Settings command,
 opens **View → Display Settings…** from the front end and from another
 tab, and tests mouse capture, FPS and performance toggles. It checks
 sensitivity, inversion, stick dead zone, controller name, restore defaults
-and all three Smooth Motion choices through the overlay.
+and the round trip between Off and Adaptive in the Smooth Motion row.
 Use the [presentation benchmark](SmoothMotion.md) to
 exercise actual on-screen motion. The feature run also checks the controller
 callback before the timer can poll, F9, the mapped input guide, captured

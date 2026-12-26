@@ -47,13 +47,13 @@ Open **F1 → Display** to cycle these settings.
 | Pause on focus loss | Pause while another app has focus. Settings always pause play. |
 | Game timing | Enhanced is the default. Try Performance if a solo mission drops to 20 FPS. Original restores GameCube timing. |
 | Movies & loading art | Choose Bicubic to smooth supported movie frames and loading art at the selected scale. Original keeps the standard filter. |
-| Smooth Motion | Off by default. Independent uses a separate display worker at the game rate. 60 FPS adds one intermediate view. Native targets up to three on a fast display. |
+| Smooth Motion | Off by default. Adaptive draws extra frames to match your display up to 120 FPS. |
 | Renderer | Reference by default. Direct is experimental. Quit and reopen Enhanced to apply a change. |
 
 **Direct** draws supported solo gameplay scenes in Metal without decoding
 the GameCube graphics commands. Enhanced keeps the reference path for
-menus, transitions and unsupported scenes. You can try Direct with any
-**Smooth Motion** setting, including Off. If you see missing geometry or
+menus, transitions and unsupported scenes. Direct works with both **Off**
+and **Adaptive**. If you see missing geometry or
 other visual issues, switch back to **Reference** and relaunch.
 
 **Performance** gives the game more time to finish CPU and graphics commands
@@ -68,11 +68,14 @@ of the source. In-engine scenes use the ordinary 3D resolution setting.
 The black panel around objectives follows the first and last lines. The
 yellow flash after defending the California covers the full widescreen view.
 
-**Smooth Motion** is experimental. Select **Native** for the
-[Metal scene renderer](NativeRendering.md). On a 60, 90 or 120 Hz screen
-it targets roughly 60, 90 or 120 presentations per second, respectively.
-**60 FPS** keeps the original single intermediate view. The game continues to process input and simulate the world at
-about 30 updates per second. Some characters, effects and UI elements
+**Smooth Motion** has two settings. **Off** shows the original game frames.
+[Adaptive](NativeRendering.md) adds intermediate frames to target 60, 90
+or 120 FPS on a 60, 90 or 120 Hz screen. This feature is experimental.
+If you previously selected Independent, Enhanced uses Off. If you selected
+60 FPS or Native, Enhanced uses Adaptive.
+
+The game continues to process input and simulate the world at about
+30 updates per second. Some characters, effects and UI elements
 still move at that rate. The app skips intermediate views during heavy
 GPU load or scene changes. If motion looks uneven or controls feel late,
 choose **Off**. See the [measurements and limits](SmoothMotion.md).
