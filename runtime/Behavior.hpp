@@ -218,8 +218,8 @@ template <class Guest> void tankArrival(Guest &cpu, Memory m) {
 
     auto squared = [&](Address a, Address b) {
         const float x = m.number(a) - m.number(b);
-        const float y = m.number(a + 4) - m.number(b + 4);
-        const float z = m.number(a + 8) - m.number(b + 8);
+        const float y = m.number(a + offsetof(npc::XYZ, y)) - m.number(b + offsetof(npc::XYZ, y));
+        const float z = m.number(a + offsetof(npc::XYZ, z)) - m.number(b + offsetof(npc::XYZ, z));
         return x * x + y * y + z * z;
     };
     const Address position = ai + npc::Position, destination = scene + offsetof(npc::TankObject, pathDest);

@@ -81,6 +81,13 @@ struct HudPrefix {
 struct MatrixRow {
     float x, y, z, w;
 };
+struct Camera {
+    std::byte beforeWorld[0x50];
+    MatrixRow localToWorld[4];
+    std::byte afterWorld[0x2c0 - 0x90];
+};
+static_assert(std::is_standard_layout_v<Camera> && sizeof(Camera) == 0x2c0);
+static_assert(offsetof(Camera, localToWorld) == 0x50);
 struct PlayerPrefix {
     std::byte beforeWorld[0x50];
     MatrixRow localToWorld[4];
@@ -95,7 +102,7 @@ struct PlayerPrefix {
     std::byte beforeWeapon[0xe70 - 0xdc4];
     std::uint32_t currentWeapon;
     std::byte beforeCamera[0x1150 - 0xe74];
-    std::byte camera[0x1410 - 0x1150];
+    Camera camera;
     HudPrefix hud;
     std::byte beforeLookAtTime[0x1d20 - 0x1c54];
     float lookAtTime;
@@ -118,13 +125,18 @@ static_assert(std::is_standard_layout_v<HudPrefix> && sizeof(HudPrefix) == 0x844
 static_assert(offsetof(HudPrefix, hitStatus) == 0x7b0 && offsetof(HudPrefix, player) == 0x840);
 static_assert(offsetof(HudPrefix, letterboxState) == 0x818);
 constexpr std::uint32_t WorldPosition = offsetof(PlayerPrefix, localToWorld[3]);
-static_assert(sizeof(MatrixRow) == 16 && WorldPosition == 0x80);
+static_assert(std::is_standard_layout_v<MatrixRow> && sizeof(MatrixRow) == 16 && WorldPosition == 0x80);
+static_assert(offsetof(MatrixRow, x) == 0 && offsetof(MatrixRow, y) == 4);
+static_assert(offsetof(MatrixRow, z) == 8 && offsetof(MatrixRow, w) == 12);
 static_assert(std::is_standard_layout_v<PlayerPrefix> && sizeof(PlayerPrefix) == 0x1e00);
 static_assert(offsetof(PlayerPrefix, yaw) == 0x274 && offsetof(PlayerPrefix, pitch) == 0x278);
 static_assert(offsetof(PlayerPrefix, pathFlags) == 0xd44 && offsetof(PlayerPrefix, flags) == 0xd4c);
 static_assert(offsetof(PlayerPrefix, deathTimer) == 0xdc0);
 static_assert(offsetof(PlayerPrefix, currentWeapon) == 0xe70);
 static_assert(offsetof(PlayerPrefix, camera) == 0x1150 && offsetof(PlayerPrefix, hud) == 0x1410);
+constexpr unsigned CameraForward = offsetof(PlayerPrefix, camera.localToWorld[1]);
+constexpr unsigned CameraEye = offsetof(PlayerPrefix, camera.localToWorld[3]);
+static_assert(CameraForward == 0x11b0 && CameraEye == 0x11d0);
 static_assert(offsetof(PlayerPrefix, hud.letterboxState) == 0x1c28);
 static_assert(offsetof(PlayerPrefix, lookAtTime) == 0x1d20);
 static_assert(offsetof(PlayerPrefix, lookAtActive) == 0x1d24);

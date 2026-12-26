@@ -1151,6 +1151,24 @@ void moduleReturns(const char *file) {
         assert(cpu.pc == until && cpu.lr == (link ? link : until));
     };
     {
+        // Distinct rows catch confusion between the player and camera, or eye and forward.
+        const auto cameraRow = [&](Address pc, Address offset, Address expected) {
+            CPUState cpu{};
+            begin(cpu, pc);
+            cpu.gpr[3] = Player + 0x1150;
+            cpu.gpr[4] = Result;
+            run(cpu, stop);
+            for (unsigned i = 0; i < 12; i += 4) {
+                assert(m.word(Result + i) == m.word(Player + expected + i));
+                assert(m.word(Result + i) == m.word(Player + offset + i));
+            }
+        };
+        write(m, Player + 0x11b0, {1, 2, 3});
+        write(m, Player + 0x11d0, {-4, -5, -6});
+        cameraRow(0x8012bdf0, layout::player::CameraEye, 0x11d0);
+        cameraRow(0x8012be90, layout::player::CameraForward, 0x11b0);
+    }
+    {
         // The inner distance return is a dispatch boundary. The outer
         // same-chunk call can be linked directly by the translator.
         CPUState cpu{};

@@ -3,6 +3,7 @@
 
 #include "Dispatch.hpp"
 #include "NativeEngine.hpp"
+#include "PlayerLayout.hpp"
 #include <cstdint>
 #include <cstring>
 
@@ -77,9 +78,15 @@ template <class Guest> inline bool systemTime(Guest &cpu, play::Memory mem) {
 }
 
 template <class Guest> inline bool cameraAxis(Guest &cpu, play::Memory mem) {
-    // Position, right, up and forward. Retain the two temporary vectors
+    // Position, right, forward and up. Retain the two temporary vectors
     // on the guest stack and the lfs result in both paired-single lanes.
-    constexpr unsigned offsets[] = {128, 80, 96, 112};
+    using CameraRecord = layout::player::Camera;
+    using layout::player::MatrixRow;
+    constexpr unsigned offsets[] = {
+        offsetof(CameraRecord, localToWorld[3]), offsetof(CameraRecord, localToWorld[0]),
+        offsetof(CameraRecord, localToWorld[1]), offsetof(CameraRecord, localToWorld[2])};
+    constexpr unsigned yOffset = offsetof(MatrixRow, y), zOffset = offsetof(MatrixRow, z);
+    constexpr unsigned xyzBytes = offsetof(MatrixRow, w);
     const auto index = (cpu.pc - Camera) / AxisStride;
     if (index >= 4 || cpu.pc != Camera + index * AxisStride || !(cpu.msr & 0x2000) ||
         cpu.lr - 0x8012b6a0u < 4096)
@@ -88,11 +95,11 @@ template <class Guest> inline bool cameraAxis(Guest &cpu, play::Memory mem) {
     const auto sp = r[1] - 40, src = r[3] + offsets[index], dst = r[4];
     constexpr unsigned base = 0x802a0000;
     const auto w = base + 30348 + 4 * index;
-    if (!data(sp, 40) || !data(src, 12) || !data(dst, 12) ||
-        (src < sp + 40 && src + 12 > sp) || (dst < sp + 40 && dst + 12 > sp) ||
+    if (!data(sp, 40) || !data(src, xyzBytes) || !data(dst, xyzBytes) ||
+        (src < sp + 40 && src + xyzBytes > sp) || (dst < sp + 40 && dst + xyzBytes > sp) ||
         (w < sp + 40 && w + 4 > sp))
         return false;
-    const auto x = mem.word(src), y = mem.word(src + 4), z = mem.word(src + 8);
+    const auto x = mem.word(src), y = mem.word(src + yOffset), z = mem.word(src + zOffset);
     const auto pad = mem.word(w);
     if (!simpleFloat(x) || !simpleFloat(y) || !simpleFloat(z) || !simpleFloat(pad))
         return false;
@@ -101,18 +108,18 @@ template <class Guest> inline bool cameraAxis(Guest &cpu, play::Memory mem) {
     r[9] = base;
     cpu.fpr[12] = cpu.ps1[12] = mem.number(src);
     cpu.fpr[11] = cpu.ps1[11] = mem.number(w);
-    cpu.fpr[13] = cpu.ps1[13] = mem.number(src + 4);
-    cpu.fpr[0] = cpu.ps1[0] = mem.number(src + 8);
+    cpu.fpr[13] = cpu.ps1[13] = mem.number(src + yOffset);
+    cpu.fpr[0] = cpu.ps1[0] = mem.number(src + zOffset);
     mem.putWord(sp, r[1]);
     for (auto slot : {sp + 8, sp + 24}) {
         mem.putWord(slot, x);
-        mem.putWord(slot + 4, y);
-        mem.putWord(slot + 8, z);
-        mem.putWord(slot + 12, pad);
+        mem.putWord(slot + yOffset, y);
+        mem.putWord(slot + zOffset, z);
+        mem.putWord(slot + offsetof(MatrixRow, w), pad);
     }
     mem.putWord(dst, x);
-    mem.putWord(dst + 4, y);
-    mem.putWord(dst + 8, z);
+    mem.putWord(dst + yOffset, y);
+    mem.putWord(dst + zOffset, z);
     cpu.pc = cpu.lr & ~3u;
     cpu.downcount -= 20;
     return true;

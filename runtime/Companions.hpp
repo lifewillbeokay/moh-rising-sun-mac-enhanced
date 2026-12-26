@@ -130,8 +130,8 @@ inline bool blocks(Point eye, Point front, Point feet, float limit) {
 
 inline bool obstructs(Memory m, Address player, Address ai) {
     // The same world-space camera rows used by the first-person weapon.
-    auto eye = navigation::read(m, player + 0x11d0);
-    auto front = navigation::read(m, player + 0x11b0);
+    auto eye = navigation::read(m, player + layout::player::CameraEye);
+    auto front = navigation::read(m, player + layout::player::CameraForward);
     auto feet = navigation::read(m, ai + npc::Position);
     if (!blocks(eye, front, feet, 5.5f))
         return false;
@@ -346,7 +346,7 @@ bool aim(Guest &cpu, Memory m, Address a, Observation &o, Address p, float now) 
     cpu.gpr[28] = Checking;
     cpu.gpr[29] = ~Checking;
     cpu.fpr[30] = cpu.fpr[1];
-    cpu.gpr[3] = p + 0x11d0;
+    cpu.gpr[3] = p + layout::player::CameraEye;
     cpu.gpr[4] = soldier + offsetof(npc::SoldierObject, world2.center);
     cpu.gpr[5] = p;
     cpu.gpr[6] = soldier;

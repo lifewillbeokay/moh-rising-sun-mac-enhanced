@@ -18,6 +18,11 @@ using namespace enhanced::eagl;
 
 int main() {
     constexpr unsigned end = 0x81800000;
+    // The 3x4 host pose is the transpose of the first three guest columns.
+    constexpr unsigned cells[3][4] = {{0, 16, 32, 48}, {4, 20, 36, 52}, {8, 24, 40, 56}};
+    for (unsigned i = 0; i < 3; ++i)
+        for (unsigned j = 0; j < 4; ++j)
+            assert(guest::GlobalView + guest::viewCell(i, j) == 0x803ff1f4 + cells[i][j]);
     std::vector<unsigned char> ram(0x1800000);
     const enhanced::play::Memory mem{ram.data()};
     const auto put = [&](unsigned address, unsigned value) {

@@ -81,13 +81,13 @@ struct ViewHistory {
             d.method == immediate::Font || !mesh.src.size || mesh.slots > skin::Slots)
             return;
         auto &camera = history.camera;
-        constexpr unsigned view = 0x3ff1f4;
+        constexpr unsigned view = guest::GlobalView - Base;
         if (!camera.seen && ram.size() >= view + sizeof(guest::Matrix4)) {
             motion::Pose basis;
             for (unsigned i = 0; i < 3; ++i)
                 for (unsigned j = 0; j < 4; ++j) {
                     uint32_t word;
-                    std::memcpy(&word, ram.data() + view + guest::matrixCell(4*j+i), sizeof(word));
+                    std::memcpy(&word, ram.data() + view + guest::viewCell(i, j), sizeof(word));
                     basis[i][j] = std::bit_cast<float>(__builtin_bswap32(word));
                 }
             camera.observe(basis);
