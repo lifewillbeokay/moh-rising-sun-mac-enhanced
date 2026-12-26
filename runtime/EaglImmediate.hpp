@@ -246,7 +246,8 @@ inline bool arrays(play::Memory m, const Session &s, uint32_t sp, unsigned pc, D
     if (count <= local.size()) {
         auto *bytes = reinterpret_cast<uint8_t *>(local.data());
         if (tex && draw.orthographic) {
-            if (!presentation::anchorHud(s, bytes, count) && count == 4)
+            if (!presentation::anchorHud(s, bytes, count) && count == 4 &&
+                !presentation::fitSubtitle(presentation::dialogue, bytes, 12))
                 presentation::expandPanel(presentation::panel, bytes, 12);
         } else if (!tex && draw.orthographic && count == 4) {
             std::array<uint8_t, 64> compact;

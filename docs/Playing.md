@@ -65,8 +65,9 @@ the on-screen measurements.
 **Bicubic** preserves the game's framing. Text, progress indicators and
 icons draw separately. Low-resolution footage still has the detail limits
 of the source. In-engine scenes use the ordinary 3D resolution setting.
-The black panel around objectives follows the first and last lines. The
-yellow flash after defending the California covers the full widescreen view.
+In solo play, the black panels behind objectives and dialogue fit the
+visible lines. A single subtitle takes up one row. The yellow flash after
+defending the California covers the full widescreen view.
 
 **Smooth Motion** has two settings. **Off** shows the original game frames.
 [Adaptive](NativeRendering.md) adds intermediate frames to target 60, 90

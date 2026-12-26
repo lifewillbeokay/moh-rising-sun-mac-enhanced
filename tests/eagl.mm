@@ -1550,6 +1550,18 @@ void sprites() {
     enhanced::presentation::panel = {64, 76, 9};
     assert(read() && component(mesh, 0, 4) == 9 && component(mesh, 1, 4) == 76);
     assert(f.memory.number(f.pos + 4) == 0 && f.memory.number(f.pos + 16) == 64);
+    // Both strips can be submitted on the same frame, in either aspect.
+    for (unsigned i = 0; i < 4; ++i)
+        f.memory.put(f.pos + 12 * i + 4, i % 2 ? 448 : 307);
+    enhanced::presentation::dialogue = {393, 425};
+    for (bool wide : {true, false}) {
+        f.session.wide = wide;
+        assert(read() && component(mesh, 0, 4) == 393 && component(mesh, 1, 4) == 425);
+        assert(f.memory.number(f.pos + 4) == 307 && f.memory.number(f.pos + 16) == 448);
+    }
+    f.session.wide = true;
+    enhanced::presentation::dialogue = {};
+    assert(read() && component(mesh, 0, 4) == 307 && component(mesh, 1, 4) == 448);
     enhanced::presentation::panel = {};
     f.word(f.p + 24, 2);
     for (unsigned i = 0; i < 4; ++i) {

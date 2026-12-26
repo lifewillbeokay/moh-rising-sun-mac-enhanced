@@ -1070,6 +1070,8 @@ int run(const std::vector<fs::path> &discs, const Options &options) {
                 desktop.single = play.mission && player;
                 enhanced::presentation::panel = desktop.single ? enhanced::presentation::popup(mem)
                                                                : enhanced::presentation::Panel{};
+                enhanced::presentation::dialogue = desktop.single && view
+                    ? enhanced::presentation::subtitle(mem) : enhanced::presentation::Subtitle{};
                 const bool foot = play.mission && mem.onFoot(player);
                 if (desktop.onFoot.exchange(foot) != foot) {
                     std::lock_guard lock(desktop.mutex);

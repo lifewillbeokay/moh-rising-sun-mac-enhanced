@@ -476,7 +476,7 @@ function(enhanced_menu_quad)
   }
   if (enhanced::play::session &&
       (enhanced::play::session->pausedView || enhanced::play::session->wide ||
-       enhanced::presentation::panel.bottom > 0) &&
+       enhanced::presentation::panel.bottom > 0 || enhanced::presentation::dialogue.bottom > 0) &&
       xfmem.projection.type == ProjectionType::Orthographic &&
       m_index_generator.GetNumVerts() == 4)
   {
@@ -494,7 +494,9 @@ function(enhanced_menu_quad)
       if (enhanced::play::session->pausedView)
         enhanced::play::widenPauseShade(*enhanced::play::session, m_base_buffer_pointer,
                                         decl.colors[0].offset);
-      else if (enhanced::presentation::expandPanel(enhanced::presentation::panel,
+      else if (!enhanced::presentation::fitSubtitle(enhanced::presentation::dialogue,
+                                                   m_base_buffer_pointer, decl.colors[0].offset) &&
+               enhanced::presentation::expandPanel(enhanced::presentation::panel,
                                                   m_base_buffer_pointer, decl.colors[0].offset) &&
                enhanced::play::session->featureTest)
         std::fprintf(stderr, "[options] popup=1 bottom=%.0f\n", enhanced::presentation::panel.bottom);
