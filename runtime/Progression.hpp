@@ -2,9 +2,11 @@
 #pragma once
 
 #include "Play.hpp"
+#include "TriggerLayout.hpp"
 
 namespace enhanced::progression {
 using play::Memory;
+namespace trig = layout::trigger;
 using Address = std::uint32_t;
 
 // US GR8E69 revision 0. These are dispatch boundaries in the translated game.
@@ -49,10 +51,12 @@ inline bool named(Memory m, Address p, const char *name) {
 }
 inline Address properties(Memory m, TriggerRef ref) {
     const auto a = ref.address;
-    if ((a - Triggers) / 12 >= m.word(TriggerCount) || !(m.word(a) & 0x40000000))
+    if ((a - Triggers) / sizeof(trig::Record) >= m.word(TriggerCount) ||
+        !(m.word(a + trig::Flags) & trig::Flex))
         return 0;
-    const auto p = m.word(a + 8);
-    return Memory::contains(p, 60) && named(m, m.word(p), ref.name) ? p : 0;
+    const auto p = m.word(a + trig::Properties);
+    return Memory::contains(p, sizeof(trig::FlexPrefix)) &&
+           named(m, m.word(p + offsetof(trig::FlexPrefix, name)), ref.name) ? p : 0;
 }
 inline bool script(Memory m, Address obj, Address trigger, const char *name) {
     if (!Memory::contains(obj, 48) || m.word(obj + 8) != trigger || m.word(obj + 36) == ~0u)
@@ -63,7 +67,7 @@ inline bool script(Memory m, Address obj, Address trigger, const char *name) {
 inline unsigned state(Memory m, Address obj) { return m.word(m.word(obj + 4) + 28) >> 16; }
 inline Address globals(Memory m, Address obj) { return m.word(m.word(obj + 4) + 8); }
 inline Address child(Memory m, TriggerRef ref, const char *type) {
-    const auto parent = m.word(ref.address + 4);
+    const auto parent = m.word(ref.address + trig::Script);
     const auto *factory = ref.address == Tank.address ? "StartHierObjOnInitialize" : "StartByIdObject";
     if (!properties(m, ref) || !script(m, parent, ref.address, factory) || state(m, parent) != 4)
         return 0;
@@ -116,7 +120,7 @@ constexpr TriggerRef Fires[] = {{0x803285e0, "TCFireTrigCreationX154_11"},
 constexpr TriggerRef Damage{0x803282ec, "ac_trigg_DirectDamageTrigger01"};
 
 inline Address action(Memory m, TriggerRef ref) {
-    const auto obj = m.word(ref.address + 4);
+    const auto obj = m.word(ref.address + trig::Script);
     return properties(m, ref) && script(m, obj, ref.address, "Action_Message") ? obj : 0;
 }
 
@@ -196,7 +200,7 @@ inline void recoverFire(Memory m) {
     if (pending & Second)
         repair(Second, child(m, Fires[1], "FireTrigger"), 2, 1, ClearSecond, 43);
     if (pending & Heat) {
-        auto obj = m.word(Damage.address + 4);
+        auto obj = m.word(Damage.address + trig::Script);
         if (properties(m, Damage) && script(m, obj, Damage.address, "DirectDamageTrigger"))
             repair(Heat, obj, 1, 2, DisableDamage, 52);
     }
@@ -204,7 +208,7 @@ inline void recoverFire(Memory m) {
 }
 
 inline Address objective(Memory m) {
-    const auto obj = m.word(Square.address + 4);
+    const auto obj = m.word(Square.address + trig::Script);
     if (!properties(m, Square) || !script(m, obj, Square.address, "Objective_OnGroupDeath"))
         return 0;
     const auto vars = globals(m, obj);
@@ -327,7 +331,7 @@ inline void recoverEscort(Memory m) {
         waiting < 2 || waiting > 8)
         return;
     for (auto ref : Crossings) {
-        const auto p = properties(m, ref), sensor = m.word(ref.address + 4);
+        const auto p = properties(m, ref), sensor = m.word(ref.address + trig::Script);
         if (!p || !Memory::contains(p, 104) || m.word(p + 92) != waiting ||
             !script(m, sensor, ref.address, "VehiclePathCheckpoint") || state(m, sensor) != 2)
             continue;
@@ -432,7 +436,7 @@ template <class Guest> bool kitchen(Guest &cpu, Memory m) {
     if (m.word(sp + 8) != Loading)
         return false;
     m.putWord(sp + 8, 0);
-    const float x = m.number(p + 12), y = m.number(p + 16);
+    const float x = m.number(p + trig::Basis), y = m.number(p + trig::Basis + offsetof(trig::Vector, y));
     const float u = m.number(matrix), v = m.number(matrix + 4);
     // Both kitchen leaves swing clockwise by 90 degrees. Settle mid-swing
     // saves at the nearer endpoint before the game rebuilds collision bounds.

@@ -25,6 +25,10 @@ struct Guest {
 using namespace enhanced;
 using namespace enhanced::native;
 constexpr unsigned Stack = 0x81600000, Output = 0x80900000, Object = 0x80800000;
+// Independent offsets from the translated instructions. Keep the test RAM
+// fixture separate from the production type definitions under test.
+constexpr unsigned SlotBytes = 0x8ec, TableOffset = 0x60, ActionBytes = 12;
+constexpr unsigned MaxDevices = 4, EventCount = 181;
 constexpr unsigned PCs[] = {TimeStart, TimeRead, TimeEnd, Camera, Camera + AxisStride,
                             Camera + 2 * AxisStride, Camera + 3 * AxisStride, Fill, FillLoop,
                             engine::DeviceCount, engine::PortNumber, engine::GetValue, engine::EventTable,
@@ -113,19 +117,19 @@ void fillTests() {
 
 void actionTests() {
     engine::measure = true;
-    ram[Object - 0x80000000 + 4 * engine::SlotBytes] = 2;
+    ram[Object - 0x80000000 + MaxDevices * SlotBytes] = 2;
     auto count = setup(engine::DeviceCount);
     assert(handle(count) && count.gpr[3] == 2 && count.downcount == -2);
-    for (unsigned slot = 0; slot < 4; ++slot) {
-        const auto pad = Object + slot * engine::SlotBytes;
+    for (unsigned slot = 0; slot < MaxDevices; ++slot) {
+        const auto pad = Object + slot * SlotBytes;
         for (unsigned type : {0u, 2u, 254u, 255u}) {
             ram[pad - 0x80000000] = type;
             auto port = setup(engine::PortNumber);
             port.gpr[4] = slot;
             assert(handle(port) && port.gpr[3] == type && port.downcount == -5);
             auto cpu = setup(engine::GetValue);
-            const auto index = slot ? engine::EventCount - 1 : 0;
-            const auto field = pad + engine::TableOffset + engine::ActionBytes * index + 8;
+            const auto index = slot ? EventCount - 1 : 0;
+            const auto field = pad + TableOffset + ActionBytes * index + 8;
             mem.putWord(field, 0xdeadbeef);
             cpu.gpr[4] = slot;
             cpu.gpr[5] = index;
@@ -150,6 +154,12 @@ void actionTests() {
     auto &n = engine::counters;
     assert(n.counts == 1 && n.ports == 16 && n.actions == 16 && n.devices == 16 &&
            n.results == 16 && !n.fallback);
+    // The manager validation ends at the word containing the count.
+    // A full prefix ending at the last byte of MEM1 is valid.
+    auto cpu = setup(engine::DeviceCount);
+    cpu.gpr[3] = 0x81800000 - 0x23b4;
+    mem.putWord(0x817ffffc, 0x03123456);
+    assert(handle(cpu) && cpu.gpr[3] == 3);
 }
 
 void positionTests() {
@@ -247,11 +257,14 @@ void guards() {
     reject(setup(engine::DeviceCount));
     assert(engine::counters.fallback == 1 && engine::counters.counts == 0);
     engine::enabled = true;
+    cpu = setup(engine::DeviceCount);
+    cpu.gpr[3] = 0x81800000 - 0x23b0;
+    reject(cpu);
     cpu = setup(engine::GetValue);
-    cpu.gpr[4] = 4;
+    cpu.gpr[4] = MaxDevices;
     reject(cpu);
     cpu.gpr[4] = 1;
-    cpu.gpr[5] = engine::EventCount;
+    cpu.gpr[5] = EventCount;
     reject(cpu);
     cpu.gpr[5] = 0;
     cpu.gpr[1] = Object + 24;
@@ -262,7 +275,7 @@ void guards() {
     cpu = setup(engine::GetValueReturn);
     reject(cpu); // no known local return on the stack
     mem.putWord(Stack + 12, engine::GetValue + 24);
-    cpu.gpr[31] = engine::EventCount;
+    cpu.gpr[31] = EventCount;
     reject(cpu);
     mem.putWord(Stack + 12, 0);
     cpu = setup(engine::GetPosition);
@@ -348,16 +361,16 @@ void compareModule(const StaticRecompModuleDesc &module) {
                 // position representations. Include overlapping vectors.
                 cpu.lr = 0x80100000u | (rng() & 0xffff);
                 cpu.gpr[3] = Object;
-                cpu.gpr[4] = i % engine::MaxDevices;
-                cpu.gpr[5] = rng() % engine::EventCount;
-                seed(Object + engine::MaxDevices * engine::SlotBytes, rng());
-                seed(Object + cpu.gpr[4] * engine::SlotBytes, rng());
+                cpu.gpr[4] = i % MaxDevices;
+                cpu.gpr[5] = rng() % EventCount;
+                seed(Object + MaxDevices * SlotBytes, rng());
+                seed(Object + cpu.gpr[4] * SlotBytes, rng());
                 if (pc == engine::EventTable)
                     seed(Object, (i % 256) << 24);
                 if (pc == engine::GetValueReturn) {
-                    cpu.gpr[3] = i & 1 ? Object + engine::TableOffset : 0;
-                    cpu.gpr[31] = rng() % engine::EventCount;
-                    seed(Object + engine::TableOffset + cpu.gpr[31] * engine::ActionBytes + 8, rng());
+                    cpu.gpr[3] = i & 1 ? Object + TableOffset : 0;
+                    cpu.gpr[31] = rng() % EventCount;
+                    seed(Object + TableOffset + cpu.gpr[31] * ActionBytes + 8, rng());
                     seed(Stack + 12, engine::GetValue + 24);
                     seed(Stack + 28, cpu.lr);
                 }

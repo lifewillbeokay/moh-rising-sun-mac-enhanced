@@ -2,6 +2,7 @@
 #pragma once
 
 #include "Avoidance.hpp"
+#include "TriggerLayout.hpp"
 #include <array>
 #include <functional>
 #include <queue>
@@ -257,11 +258,12 @@ struct Crossing {
 };
 
 inline bool trigger(Memory m, Address object, Point &p) {
-    if (!Memory::contains(object, 12))
+    namespace t = layout::trigger;
+    if (!Memory::contains(object, sizeof(t::Record)))
         return false;
-    const auto data = m.word(object + 8);
-    const unsigned offset = (m.word(object) & 0x40000000) ? 48 : 16;
-    if (!Memory::contains(data, offset + 12))
+    const auto data = m.word(object + t::Properties);
+    const unsigned offset = (m.word(object + t::Flags) & t::Flex) ? t::FlexPosition : t::LegacyPosition;
+    if (!Memory::contains(data, offset + sizeof(t::Vector)))
         return false;
     p = read(m, data + offset);
     return p.valid();
