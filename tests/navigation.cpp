@@ -456,6 +456,141 @@ struct TacticsFixture : ArrivalFixture {
     }
 };
 
+struct AwarenessFixture : TacticsFixture {
+    static constexpr Address Alert = Base + 0x9800, EnemyScript = Script + 64;
+    AwarenessFixture() {
+        buddies::awareness::enabled = true;
+        m.putWord(Ally, Enemy);
+        m.putWord(Ally + 0x7b4, Ally);
+        m.putWord(Ally + 0x7bc, Script);
+        m.put(Ally + 0x698, 35);
+        m.put(Ally + 0x730, 100);
+        m.putWord(Threat + 0x28, 1);
+        m.putWord(Threat + 0x34, 1);
+        m.put(Threat + 0x3c, 5.9f);
+        m.putWord(Enemy + 12, EnemyScript);
+        m.putWord(Enemy + 0x598, 0x02040000);
+        m.putWord(Enemy + 0xb4, Ally);
+        m.putWord(Enemy + 0xd8, 1);
+        m.put(Enemy + 0x730, 15);
+        write(m, Enemy + 0x30, {29, 0, 10}); // moved one unit since the report
+        m.putWord(Soldier + 0x120, Script);
+        m.putWord(Soldier + 0x160, ~0u);
+        m.putWord(Soldier + 0x18c, Alert);
+        m.putWord(Soldier + 0x15a8, Ally);
+        constexpr char idle[] = "AI/AlertIdling/AlertLow:Alert";
+        std::memcpy(ram.data() + (Alert - 0x80000000), idle, sizeof(idle));
+        cpu.pc = 0x800a3428;
+        cpu.lr = 0x800bc96c;
+        cpu.gpr[3] = Soldier;
+        assert(buddies::boundary(cpu.pc) && !dispatch::routed(cpu.pc));
+    }
+    void hitReaction() {
+        constexpr char hit[] = "AI/HitsDeaths/HitReactions";
+        std::memcpy(cpu.ram + (Alert - 0x80000000), hit, sizeof(hit));
+        m.putWord(Soldier + 0x15c, 1);
+    }
+    void check(bool turn) {
+        auto expected = ram;
+        if (turn) {
+            write(Memory{expected.data()}, Soldier + 0x130, {28, 0, 10});
+            Memory{expected.data()}.putWord(Soldier + 0x290, 1);
+        }
+        Guest prior = cpu;
+        assert(!buddies::intercept(cpu));
+        assert(cpu.pc == prior.pc && cpu.lr == prior.lr && cpu.gpr[3] == prior.gpr[3]);
+        assert(!std::memcmp(ram.data(), expected.data(), ram.size()));
+    }
+    void reject(Address field, unsigned bad) {
+        auto saved = m.word(field);
+        m.putWord(field, bad);
+        check(false);
+        m.putWord(field, saved);
+    }
+};
+
+void gunfireAttention() {
+    AwarenessFixture f;
+    auto m = f.m;
+    f.check(true); // report location, never updated enemy position
+    write(m, Soldier + 0x130, {11, 2, 5}); // a script now owns the pending turn
+    f.check(false);
+    m.putWord(Soldier + 0x290, 0);
+    m.put(Soldier + 0x158, -1.64f);
+    f.check(false); // already facing the sound
+    m.put(Soldier + 0x158, 0);
+    // After the mounted burst, a higher-ranked self report masks a
+    // report from the remaining shooter outside the walkable network.
+    m.putWord(Player + 0xd44, 0x10008000);
+    f.check(false); // no weapon
+    m.putWord(Player + 0xe98, Source);
+    constexpr auto secondary = Threat - 64;
+    std::memcpy(f.cpu.ram + (secondary - 0x80000000), f.cpu.ram + (Threat - 0x80000000), 64);
+    m.putWord(secondary + 0x28, 0);
+    m.putWord(secondary + 0x34, 0);
+    m.put(secondary + 0x3c, 2.f);
+    m.putWord(Threat + 32, 1);
+    m.putWord(Threat + 36, Script);
+    write(m, Threat + 16, read(m, Ally + 0x30));
+    f.reject(Threat + 36, f.EnemyScript);
+    f.reject(Threat + 32, 5);
+    f.reject(Threat + 16, 0x42a00000);
+    f.reject(secondary + 40, 0x01000000);
+    f.reject(secondary + 0x3c, 0);
+    f.reject(secondary + 0x3c, 0x3f800000); // also check age of secondary reports
+    f.reject(secondary, 0);
+    f.hitReaction();
+    f.check(false); // reaction still running
+    m.putWord(Soldier + 0x2dc, 1); // name remains after state completion
+    f.reject(Soldier + 0x188, 3); // lateral path facing
+    f.reject(Soldier + 0x15c, 3); // target tracking callback
+    f.reject(Soldier + 0x160, 0); // queued callback
+    f.check(true);
+    m.putWord(Soldier + 0x290, 0);
+    m.putWord(Soldier + 0x15c, 0); // standard callback after a completed hit
+    f.check(true);
+}
+
+void gunfireGuards() {
+    AwarenessFixture f;
+    for (Address addr : {Ally + 0x1ec, Ally + 0x378, Ally + 0x37c, Ally + 0x594, Ally + 0xb0,
+                         Ally + 0xb4, Ally + 0xb8, Ally + 0xd4, Ally + 0xd8, Buddy + 0x28, Buddy + 0x40, Cover + 0x18,
+                         Cover + 0x50, Soldier + 0x15c, Soldier + 0x228, Soldier + 0x238,
+                         Soldier + 0x157c, Player + 0x1c28, Enemy + 0xb0})
+        f.reject(addr, 1);
+    for (Address addr : {Ally + 8, Ally + 16, Ally + 0x258, Ally + 0x344, Ally + 0x360, Ally + 0x698, Ally + 0x730,
+                         Ally + 0x7b4, Ally + 0x7bc, Buddy + 8, Buddy + 0x24, Soldier + 0x120, Soldier + 0x160,
+                         Soldier + 0x18c, Enemy + 12, Enemy + 0xb4, Enemy + 0xd8, Enemy + 0x730,
+                         Threat, Threat + 0x34, Threat + 0x3c, Threat + 36})
+        f.reject(addr, 0);
+    f.reject(Ally + 0x378, Ally + 0xcb0); // actively scripted
+    f.reject(Ally + 0x37c, Ally + 0xcb0); // script scheduled to start
+    f.reject(Ally + 0xb84, Threat + 4);
+    f.reject(Ally + 0xb84, Threat + 64);
+    f.reject(Threat + 32, 5);
+    f.reject(Threat + 40, 0x01000000);
+    f.reject(Threat + 40, 2);
+    f.reject(Threat + 0x3c, 0x7f800000);
+    f.reject(Threat + 0x3c, 0x40880000); // expired bearing from a stationary shooter
+    f.reject(Threat + 16, 0x7fc00000);
+    f.reject(Enemy + 0x30, 0); // source moved far from sound
+    f.reject(Enemy + 0x598, 0x01040000);
+    f.reject(f.EnemyScript + 36, ~0u);
+    f.reject(Soldier + 0x15a8, 0x817ff500);
+    f.reject(Soldier + 0x158, 0x7fc00000);
+    f.reject(Player + 0xd44, 0x200);
+    buddies::awareness::enabled = false;
+    f.check(false);
+    buddies::awareness::enabled = true;
+    buddies::followEnabled = false;
+    f.check(false);
+    buddies::followEnabled = true;
+    f.cpu.lr += 4;
+    f.check(false);
+    f.cpu.lr -= 4;
+    f.check(true);
+}
+
 void coverZone() {
     TacticsFixture f;
     auto m = f.m;
@@ -1150,6 +1285,41 @@ void moduleReturns(const char *file) {
         }
         assert(cpu.pc == until && cpu.lr == (link ? link : until));
     };
+    for (bool recovered : {false, true}) {
+        // Follow the soldier's real call and consume the request through
+        // each path callback. Supply atan2 and the synthetic constants.
+        AwarenessFixture sample;
+        if (recovered) {
+            sample.hitReaction();
+            sample.m.putWord(Soldier + 0x2dc, 1);
+        }
+        sample.check(true);
+        CPUState cpu{};
+        begin(cpu, 0x800bc948);
+        cpu.gpr[3] = Soldier;
+        cpu.ram = sample.ram.data();
+        run(cpu, 0x800a3428, 0x800bc96c);
+        assert(cpu.gpr[3] == Soldier);
+        auto mem = sample.m;
+        constexpr float pi = 3.14159265f;
+        mem.put(0x802a0000 - (recovered ? 6004 : 6036), -pi);
+        mem.put(0x802a0000 - (recovered ? 6012 : 6032), pi);
+        mem.put(0x802a0000 - (recovered ? 6000 : 6028), 2 * pi);
+        mem.put(0x802a0000 - (recovered ? 5996 : 6024), -2 * pi);
+        write(mem, Soldier + 0x100, {0, 2, 10});
+        mem.put(Result, 1.f / 30);
+        cpu.pc = 0x800a29a8;
+        cpu.lr = stop;
+        cpu.gpr[4] = Result;
+        run(cpu, 0x8026fa5c, recovered ? 0x800a2d64 : 0x800a2c1c);
+        assert(cpu.fpr[1] == -28 && cpu.fpr[2] == -2);
+        cpu.fpr[1] = std::atan2(cpu.fpr[1], cpu.fpr[2]);
+        cpu.pc = cpu.lr;
+        run(cpu, stop);
+        assert(!mem.word(Soldier + 0x290));
+        assert(std::abs(mem.number(Soldier + 0x1d4) + 2 * pi / 30) < 0.00001f);
+    }
+    play::session = &f.session;
     {
         // Distinct rows catch confusion between the player and camera, or eye and forward.
         const auto cameraRow = [&](Address pc, Address offset, Address expected) {
@@ -1378,6 +1548,10 @@ int main(int argc, char **argv) {
         yield();
     else if (test == "buddy-guards")
         buddyGuards();
+    else if (test == "gunfire-attention")
+        gunfireAttention();
+    else if (test == "gunfire-guards")
+        gunfireGuards();
     else if (test == "cover-zone")
         coverZone();
     else if (test == "investigation")

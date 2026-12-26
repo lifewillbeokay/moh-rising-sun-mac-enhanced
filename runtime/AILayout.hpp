@@ -199,7 +199,8 @@ struct ThreatSlot {
     std::int32_t used;
     std::byte gap04[0x10 - 4];
     Threat threat;
-    std::byte gap30[0x10];
+    std::int32_t rank, reacted;
+    float initialTime, score;
 };
 struct ThreatEvaluation {
     std::byte gap00[4];
@@ -225,6 +226,7 @@ static_assert(offsetof(Threat, source) == 0x14 && offsetof(Threat, tail) == 0x1c
 static_assert(std::is_standard_layout_v<ThreatSlot> && sizeof(ThreatSlot) == 0x40);
 static_assert(offsetof(ThreatSlot, threat.position) == 0x10 && offsetof(ThreatSlot, threat.source) == 0x24);
 static_assert(offsetof(ThreatSlot, threat.type) == 0x20 && offsetof(ThreatSlot, threat.directed) == 0x28);
+static_assert(offsetof(ThreatSlot, reacted) == 0x34 && offsetof(ThreatSlot, score) == 0x3c);
 static_assert(std::is_standard_layout_v<ThreatEvaluation> && sizeof(ThreatEvaluation) == 0x3d8);
 static_assert(std::is_standard_layout_v<SoldierAI> && sizeof(SoldierAI) == 0xd64);
 constexpr Address ThreatPhysicsEnd = offsetof(SoldierAI, threats.physics) + sizeof(Address);
@@ -244,11 +246,31 @@ struct Sphere {
 struct SoldierObject {
     std::byte gap00[0x4c];
     float scale;
-    std::byte gap50[0xff0 - 0x50];
+    std::byte gap50[0x120 - 0x50];
+    Address script;
+    std::byte gap124[0x130 - 0x124];
+    XYZ moveTarget;
+    std::byte gap13c[0x158 - 0x13c];
+    float yaw;
+    std::int32_t animCallback, pendingCallback;
+    std::byte gap164[0x188 - 0x164];
+    std::int32_t locomotionType;
+    Address stateName;
+    std::byte gap190[0x228 - 0x190];
+    std::int32_t hurtling;
+    std::byte gap22c[0x238 - 0x22c];
+    std::int32_t attached;
+    std::byte gap23c[0x290 - 0x23c];
+    std::int32_t moveTargetPending;
+    std::byte gap294[0x2dc - 0x294];
+    std::int32_t stateDone;
+    std::byte gap2e0[0xff0 - 0x2e0];
     Sphere world1;
     std::byte gap1010[0x20];
     Sphere world2;
-    std::byte gap1050[0x15a8 - 0x1050];
+    std::byte gap1050[0x157c - 0x1050];
+    std::int32_t turnAnglePending;
+    std::byte gap1580[0x15a8 - 0x1580];
     Address aiObject;
 };
 constexpr Address ScaleEnd = offsetof(SoldierObject, scale) + sizeof(float);
@@ -278,6 +300,12 @@ struct TankObject {
     XYZ altAimTarget;
 };
 static_assert(std::is_standard_layout_v<SoldierObject> && sizeof(SoldierObject) == 0x15ac);
+static_assert(offsetof(SoldierObject, script) == 0x120 && offsetof(SoldierObject, moveTarget) == 0x130);
+static_assert(offsetof(SoldierObject, yaw) == 0x158 && offsetof(SoldierObject, animCallback) == 0x15c);
+static_assert(offsetof(SoldierObject, pendingCallback) == 0x160 && offsetof(SoldierObject, stateName) == 0x18c);
+static_assert(offsetof(SoldierObject, locomotionType) == 0x188 && offsetof(SoldierObject, stateDone) == 0x2dc);
+static_assert(offsetof(SoldierObject, hurtling) == 0x228 && offsetof(SoldierObject, attached) == 0x238);
+static_assert(offsetof(SoldierObject, moveTargetPending) == 0x290 && offsetof(SoldierObject, turnAnglePending) == 0x157c);
 static_assert(offsetof(SoldierObject, scale) == 0x4c && offsetof(SoldierObject, world1.radius) == 0xffc);
 static_assert(offsetof(SoldierObject, world2.center) == 0x1040 && offsetof(SoldierObject, aiObject) == 0x15a8);
 static_assert(std::is_standard_layout_v<TankAI> && sizeof(TankAI) == 0x7a4);
