@@ -24,5 +24,8 @@ class SceneryTests(unittest.TestCase):
     def test_raised_geometry_and_pass_through_materials(self):
         subprocess.run([self.exe, "pose"], check=True)
 
+    def test_surface_stride_and_trailing_group_bounds(self):
+        subprocess.run([self.exe, "limits"], check=True)
+
     def test_streaming_boundaries_and_invalid_records(self):
         subprocess.run([self.exe, "hierarchy"], check=True)

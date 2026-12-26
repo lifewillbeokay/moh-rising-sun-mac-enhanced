@@ -13,6 +13,7 @@ using namespace enhanced;
 using namespace enhanced::behavior;
 
 namespace {
+constexpr Address EventPool = 0x80326d00, SharedThreat = 0x8031d040;
 constexpr Address BlocksBase = 0x80800000, Stack = 0x80900000, Player = 0x80a00000,
                   First = 0x80b00000, Second = First + 0x100, Source = First + 0x200,
                   Buddy = First + 0x300, Record = First + 0x400;
@@ -44,34 +45,86 @@ struct Fixture {
         m.putWord(0x803e6d98, Player);
         m.putWord(Buddy + 0x38, ~0u);
         m.putWord(Source + 0x24, 101);
-        m.putWord(Pool, 9);
-        m.putWord(Pool + 4, 10);
-        m.putWord(Pool + 8, 128);
-        m.putWord(Pool + 16, 1284);
-        m.putWord(Pool + 20, BlocksBase);
-        m.putWord(Pool + 24, BlocksBase);
+        m.putWord(EventPool, 9);
+        m.putWord(EventPool + 4, 10);
+        m.putWord(EventPool + 8, 128);
+        m.putWord(EventPool + 16, 1284);
+        m.putWord(EventPool + 20, BlocksBase);
+        m.putWord(EventPool + 24, BlocksBase);
         for (unsigned i = 0; i < 127; ++i)
             m.putWord(BlocksBase + i * 40 + 36, BlocksBase + (i + 1) * 40);
     }
     ~Fixture() { play::session = nullptr; }
 
     Address hear(Address listener, float x, Address source, unsigned event) {
-        m.put(Threat, x);
-        m.putWord(Threat + 16, 6);
-        m.putWord(Threat + 20, source);
-        m.putWord(Threat + 24, 0x01000000);
+        m.put(SharedThreat, x);
+        m.putWord(SharedThreat + 16, 6);
+        m.putWord(SharedThreat + 20, source);
+        m.putWord(SharedThreat + 24, 0x01000000);
         cpu.pc = cpu.lr = TimerAccepted;
         cpu.gpr[3] = cpu.gpr[27] = 0;
         cpu.gpr[28] = event;
         cpu.gpr[29] = listener;
         cpu.gpr[30] = 5;
-        cpu.gpr[31] = Threat;
+        cpu.gpr[31] = SharedThreat;
         m.putWord(Stack + 0x2c, 0x800f443c);
         assert(!intercept(cpu));
-        assert(cpu.gpr[3] == (cpu.gpr[31] != Threat));
+        assert(cpu.gpr[3] == (cpu.gpr[31] != SharedThreat));
         return cpu.gpr[31];
     }
 };
+
+void eventFields() {
+    Fixture f;
+    const auto m = f.m;
+    auto &cpu = f.cpu;
+    // Every mismatched allocator field and invalid link must leave the pool untouched.
+    auto reject = [&](Address field, unsigned value) {
+        const auto old = m.word(field);
+        m.putWord(field, value);
+        const auto before = f.ram;
+        assert(!snapshot(m) && f.ram == before);
+        m.putWord(field, old);
+    };
+    reject(EventPool, 8);
+    reject(EventPool + 4, 9);
+    reject(EventPool + 8, 127);
+    reject(EventPool + 16, 1280);
+    reject(EventPool + 20, 0x817ffffc);
+    reject(EventPool + 24, BlocksBase + 4);
+    reject(BlocksBase + 36, BlocksBase);
+    reject(BlocksBase + 36, BlocksBase + 128 * 40);
+
+    // The copied bytes stop before the source identity. The game takes
+    // its first reference after the hook returns.
+    m.putWord(SharedThreat + 28, 0xdeadbeef);
+    m.putWord(BlocksBase + 32, ~0u);
+    m.putWord(BlocksBase + 40, 0x11223344);
+    const auto block = f.hear(First, 10, Source, 48);
+    assert(block == BlocksBase && m.word(block + 28) == 101 && !m.word(block + 32));
+    assert(m.word(block + 36) == 0x534e4421 && m.word(block + 40) == 0x11223344);
+    assert(m.word(SharedThreat + 28) == 0xdeadbeef);
+
+    // Timers and queued events have different context and ownership fields.
+    m.putWord(Source + 0x24, 102);
+    cpu.pc = 0x800f6d90;
+    cpu.lr = 0x8011dfdc;
+    cpu.gpr[4] = 48;
+    cpu.gpr[5] = block;
+    cpu.gpr[31] = Record;
+    m.putWord(Record + 12, block);
+    assert(!intercept(cpu) && m.word(block + 20) == Source);
+    m.putWord(Record + 16, 1);
+    m.putWord(Record + 12, block + 40);
+    assert(!intercept(cpu) && m.word(block + 20) == Source);
+    cpu.pc = cpu.lr = 0x8011dcc8;
+    m.putWord(Record + 16, (48 << 16) | 0xabcd);
+    m.putWord(Record + 20, block);
+    assert(!intercept(cpu) && m.word(block + 20) == Source);
+    m.putWord(Record + 32, 1);
+    assert(!intercept(cpu) && !m.word(block + 20));
+    assert(m.word(block + 28) == 101 && m.word(block + 36) == 0x534e4421);
+}
 
 void hearing() {
     Fixture f;
@@ -79,8 +132,8 @@ void hearing() {
     auto &cpu = f.cpu;
     auto a = f.hear(First, 2, Source, 49);
     auto b = f.hear(Second, 32, 0, 48);
-    assert(a != b && m.word(Pool + 12) == 2 && m.word(Pool + 24) == BlocksBase + 80);
-    assert(m.number(a) == 2 && m.number(b) == 32 && m.number(Threat) == 32);
+    assert(a != b && m.word(EventPool + 12) == 2 && m.word(EventPool + 24) == BlocksBase + 80);
+    assert(m.number(a) == 2 && m.number(b) == 32 && m.number(SharedThreat) == 32);
     assert(m.word(a + 16) == 6 && m.word(a + 24) == 0x01000000 && !m.word(b + 20));
     cpu.pc = TriggerEvent;
     cpu.lr = 0x8011dfdc;
@@ -440,24 +493,24 @@ void guards() {
         assert(dispatch::NeedsYieldCheck.at((pc - dispatch::FirstChunk) >> 12));
     }
     assert(!boundary(0x8011e088)); // rejected duplicate
-    assert(f.hear(First, 2, 0, 50) == Threat);
+    assert(f.hear(First, 2, 0, 50) == SharedThreat);
     hearingEnabled = false;
-    assert(f.hear(First, 2, 0, 49) == Threat);
+    assert(f.hear(First, 2, 0, 49) == SharedThreat);
     hearingEnabled = true;
     cpu.lr = 0x8011e088;
-    assert(!intercept(cpu) && cpu.gpr[31] == Threat);
+    assert(!intercept(cpu) && cpu.gpr[31] == SharedThreat);
     cpu.lr = TimerAccepted;
     f.m.putWord(Stack + 0x2c, 0);
-    assert(!intercept(cpu) && cpu.gpr[31] == Threat);
+    assert(!intercept(cpu) && cpu.gpr[31] == SharedThreat);
     f.m.putWord(First + 0x24, ~0u);
-    assert(f.hear(First, 2, 0, 49) == Threat);
+    assert(f.hear(First, 2, 0, 49) == SharedThreat);
     f.m.putWord(First + 0x24, 1);
-    f.m.putWord(Pool + 12, 64);
-    assert(f.hear(First, 2, 0, 49) == Threat);
-    f.m.putWord(Pool + 12, 0);
+    f.m.putWord(EventPool + 12, 64);
+    assert(f.hear(First, 2, 0, 49) == SharedThreat);
+    f.m.putWord(EventPool + 12, 0);
     f.m.putWord(BlocksBase + 36, 0x81800000);
-    assert(f.hear(First, 2, 0, 49) == Threat && !f.m.word(Pool + 12));
-    assert(f.m.word(Pool + 24) == BlocksBase);
+    assert(f.hear(First, 2, 0, 49) == SharedThreat && !f.m.word(EventPool + 12));
+    assert(f.m.word(EventPool + 24) == BlocksBase);
     cpu.pc = cpu.lr = GunnerRange;
     cpu.gpr[31] = 0;
     cpu.fpr[1] = 102;
@@ -534,7 +587,7 @@ void translated(const char *file) {
                     assert(m.word(arg + 32) == 1 && !m.word(arg + 20));
                     assert(m.number(arg) == (first ? 2 : 32));
                 } else {
-                    assert(arg == Threat && m.number(arg) == (reversed ? 2 : 32));
+                    assert(arg == SharedThreat && m.number(arg) == (reversed ? 2 : 32));
                 }
                 ++deliveries;
                 cpu.gpr[3] = 0;
@@ -547,6 +600,21 @@ void translated(const char *file) {
         assert(cpu.pc == Stop);
         return cpu.gpr[3];
     };
+
+    // Rebuild the fixture pool using the translated allocator itself.
+    std::memset(cpu.ram + (EventPool - 0x80000000u), 0, 28);
+    std::memset(cpu.ram + (BlocksBase - 0x80000000u), 0, 128 * 40);
+    begin(0x800f8370);
+    cpu.gpr[3] = EventPool;
+    cpu.gpr[4] = BlocksBase;
+    cpu.gpr[5] = 36;
+    cpu.gpr[6] = 128;
+    cpu.gpr[7] = 0;
+    run();
+    assert(m.word(EventPool) == 9 && m.word(EventPool + 4) == 10);
+    assert(m.word(EventPool + 8) == 128 && m.word(EventPool + 16) == 1284);
+    assert(m.word(EventPool + 20) == BlocksBase && m.word(EventPool + 24) == BlocksBase);
+    assert(m.word(BlocksBase + 36) == BlocksBase + 40);
 
     // BSRegisterTimerEvent, KEEP_EARLIER, cancellation and BSUpdateTimer.
     constexpr Address Timers = Record + 0x500, Hash = Record + 0x100;
@@ -580,14 +648,14 @@ void translated(const char *file) {
     m.putWord(0x80326d24, Record);
     m.putWord(Record + 8, Record + 40);
     m.putWord(0x8031d074, ScriptStack);
-    m.putWord(Threat + 20, Source);
+    m.putWord(SharedThreat + 20, Source);
     auto sound = [&](Address listener, float x, unsigned event) {
         begin(0x8011e034);
-        m.put(Threat, x);
+        m.put(SharedThreat, x);
         cpu.gpr[3] = 5;
         cpu.gpr[4] = event;
         cpu.gpr[5] = listener;
-        cpu.gpr[6] = Threat;
+        cpu.gpr[6] = SharedThreat;
         cpu.gpr[7] = 1;
         run();
     };
@@ -603,26 +671,29 @@ void translated(const char *file) {
         if (hearingEnabled) {
             assert(m.word(Timers + 12) == BlocksBase && m.word(BlocksBase + 32) == 1);
             sound(First, 99, 49); // KEEP_EARLIER rejects this duplicate
-            assert(m.word(Pool + 12) == 2 && counters.snapshots == 2);
+            assert(m.word(EventPool + 12) == 2 && counters.snapshots == 2);
             sound(First, 4, 48);
-            assert(m.word(Pool + 12) == 3);
+            assert(m.word(EventPool + 12) == 3);
+            assert(m.word(BlocksBase + 80 + 36) == 0x534e4421);
             begin(0x8011e558);
             cpu.gpr[3] = 48;
             cpu.gpr[4] = First;
             run();
-            assert(m.word(Pool + 12) == 2);
+            assert(m.word(EventPool + 12) == 2);
+            assert(m.word(EventPool + 24) == BlocksBase + 80);
+            assert(m.word(BlocksBase + 80 + 36) == BlocksBase + 120);
         }
         begin(0x8011dee8);
         cpu.fpr[1] = 5;
         run();
-        assert(!deliveries && m.word(Pool + 12) == (hearingEnabled ? 2u : 0u));
+        assert(!deliveries && m.word(EventPool + 12) == (hearingEnabled ? 2u : 0u));
         if (hearingEnabled)
             assert(m.word(Record + 20) == BlocksBase && m.word(BlocksBase + 20) == Source);
         m.putWord(Source + 0x24, 102); // slot reused before script execution
         begin(0x8011d920);
         cpu.gpr[3] = 16;
         run();
-        assert(deliveries == 2 && !m.word(Pool + 12));
+        assert(deliveries == 2 && !m.word(EventPool + 12));
         assert(counters.staleSources == (hearingEnabled ? 2u : 0u));
     }
 
@@ -810,6 +881,8 @@ int main(int argc, char **argv) {
     const std::string_view test(argv[1]);
     if (test == "hearing")
         hearing();
+    else if (test == "events")
+        eventFields();
     else if (test == "gunfire")
         gunfireRange();
     else if (test == "gunner")

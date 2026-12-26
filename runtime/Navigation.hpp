@@ -2,6 +2,7 @@
 #pragma once
 
 #include "Avoidance.hpp"
+#include "NetworkLayout.hpp"
 #include "TriggerLayout.hpp"
 #include <array>
 #include <functional>
@@ -277,36 +278,45 @@ inline bool trigger(Memory m, Address object, Point &p) {
 // Walk the live network map and its per-network link lists, including only
 // registered directions. An unpaired record is not a traversable crossing.
 inline bool crossings(const Mesh &mesh, std::vector<Crossing> &edges) {
+    using layout::network::TreeLinks;
+    using layout::network::MapNode;
+    using layout::network::ListLinks;
+    using layout::network::LinkNode;
     auto m = mesh.m;
-    const auto header = m.word(0x8031cfb0), size = m.word(0x8031cfb4);
-    if (!size || size > 256 || !Memory::contains(header, 16))
+    const auto header = m.word(layout::network::HeaderSlot);
+    const auto size = m.word(layout::network::CountSlot);
+    if (!size || size > 256 || !Memory::contains(header, sizeof(TreeLinks)))
         return false;
-    std::vector<Address> stack{m.word(header + 4)};
+    std::vector<Address> stack{m.word(header + offsetof(TreeLinks, parent))};
     unsigned seen = 0, links = 0;
     while (!stack.empty()) {
         const auto node = stack.back();
         stack.pop_back();
-        if (++seen > size || !Memory::contains(node, 32))
+        if (++seen > size || !Memory::contains(node, sizeof(MapNode)))
             return false;
-        for (auto child : {m.word(node + 8), m.word(node + 12)})
+        for (auto child : {m.word(node + offsetof(MapNode, tree.left)),
+                           m.word(node + offsetof(MapNode, tree.right))})
             if (child)
                 stack.push_back(child);
-        const auto net = m.word(node + 20) >> 24;
-        const auto head = m.word(node + 28);
-        if (net != m.word(node + 16) >> 24 || !Memory::contains(head, 8))
+        // Network IDs and map keys occupy only the first byte of their words.
+        const auto net = m.word(node + offsetof(MapNode, id)) >> 24;
+        const auto head = m.word(node + offsetof(MapNode, listHead));
+        if (net != m.word(node + offsetof(MapNode, key)) >> 24 ||
+            !Memory::contains(head, sizeof(ListLinks)))
             return false;
-        for (Address l = m.word(head); l != head; l = m.word(l)) {
-            if (++links > 1024 || !Memory::contains(l, 28))
+        for (Address link = m.word(head + offsetof(ListLinks, next)); link != head;
+             link = m.word(link + offsetof(LinkNode, list.next))) {
+            if (++links > 1024 || !Memory::contains(link, sizeof(LinkNode)))
                 return false;
             Crossing c{};
-            c.entrance = m.word(l + 20);
-            c.exit = m.word(l + 12);
+            c.entrance = m.word(link + offsetof(LinkNode, toTrigger));
+            c.exit = m.word(link + offsetof(LinkNode, fromTrigger));
             if (!c.entrance || !c.exit)
                 continue;
             if (!trigger(m, c.entrance, c.in) || !trigger(m, c.exit, c.out))
                 return false;
             c.from = mesh.locate(c.in, net);
-            c.to = mesh.locate(c.out, m.word(l + 8) >> 24);
+            c.to = mesh.locate(c.out, m.word(link + offsetof(LinkNode, network)) >> 24);
             if (!c.from || !c.to)
                 return false;
             if (mesh.enabled(c.from) && mesh.enabled(c.to))
@@ -370,7 +380,8 @@ inline const Crossing *route(const Mesh &mesh, Address start, Address goal, Poin
 template <class Guest> bool destination(Guest &cpu, Memory m) {
     const auto path = cpu.gpr[28], end = cpu.gpr[27], goalSlot = cpu.gpr[26], target = cpu.gpr[31];
     if (!Memory::contains(path, sizeof(AreaWalk)) || end != path + offsetof(AreaWalk, destination) ||
-        !Memory::contains(goalSlot, sizeof(Address)) || !Memory::contains(target, sizeof(npc::XYZ)) || !m.word(0x8031cfb4))
+        !Memory::contains(goalSlot, sizeof(Address)) || !Memory::contains(target, sizeof(npc::XYZ)) ||
+        !m.word(layout::network::CountSlot))
         return false;
     const auto body = m.word(path + offsetof(AreaWalk, physics));
     const auto start = m.word(path + offsetof(AreaWalk, startNode));

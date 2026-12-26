@@ -3,6 +3,7 @@
 
 #include "AILayout.hpp"
 #include "Scenery.hpp"
+#include "ScriptLayout.hpp"
 #include <array>
 
 namespace enhanced::navigation {
@@ -141,7 +142,8 @@ inline float freeSpace(Memory m, Address ai, Point from, Point to, float now) {
                 !Memory::contains(other.ai, npc::ScriptObjectEnd))
                 continue;
             const auto script = m.word(other.ai + npc::ScriptObject);
-            if (Memory::contains(script, 40) && m.word(script + 36) != other.serial)
+            constexpr auto identityEnd = layout::script::Identity + sizeof(layout::script::Object::identity);
+            if (Memory::contains(script, identityEnd) && m.word(script + layout::script::Identity) != other.serial)
                 continue; // recycled actor
             room = std::min(room, clearance(from, to, other.destination, 0.95f));
         }

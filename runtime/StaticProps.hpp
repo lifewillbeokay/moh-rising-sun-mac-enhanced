@@ -2,9 +2,13 @@
 #pragma once
 
 #include "Play.hpp"
+#include "WorldLayout.hpp"
 
 namespace enhanced::props {
 using play::Memory;
+namespace abi = layout::world;
+using abi::Box;
+using abi::StaticObject;
 
 namespace detail {
 // Transform the swept sphere into the box's frame. Each interval between
@@ -19,14 +23,17 @@ template <class Point> bool intersects(Memory m, unsigned box, Point from, Point
             return p - std::clamp(p, -half, half);
         }
     } axes[3];
-    const float x = m.number(box + 64), y = m.number(box + 68), z = m.number(box + 72);
+    const float x = m.number(box + offsetof(Box, center.x));
+    const float y = m.number(box + offsetof(Box, center.y));
+    const float z = m.number(box + offsetof(Box, center.z));
     float cuts[8] = {0, 1};
     unsigned count = 2;
     float face = -INFINITY;
     for (unsigned i = 0; i < 3; ++i) {
         auto &a = axes[i];
-        const auto addr = box + 16 + 16 * i;
-        a = {m.number(addr), m.number(addr + 4), m.number(addr + 8), m.number(box + 4 + i * 4), 0, 0};
+        const unsigned addr = box + offsetof(Box, axes) + sizeof(abi::Row) * i;
+        a = {m.number(addr + offsetof(abi::Row, x)), m.number(addr + offsetof(abi::Row, y)),
+             m.number(addr + offsetof(abi::Row, z)), m.number(box + offsetof(Box, half) + i * sizeof(float)), 0, 0};
         if (!(std::abs(a.dot(a.x, a.y, a.z) - 1) < .001f && a.half > 0 && std::isfinite(a.half)))
             return false;
         for (unsigned j = 0; j < i; ++j)
@@ -91,12 +98,14 @@ template <class Point> bool intersects(Memory m, unsigned box, Point from, Point
 template <class Point> bool blocked(Memory m, Point from, Point to, float radius) {
     if (!m.ram || !(radius > 0 && radius <= 1))
         return false;
-    auto obj = m.word(0x803e6db4); // g_scene.firstStaticObject
-    for (unsigned n = 0; n < 256 && Memory::contains(obj, 0x210); ++n, obj = m.word(obj + 0x48)) {
-        if (m.word(obj) != 0x802e4920 || m.word(obj + 0x20c) != 0)
+    auto obj = m.word(abi::FirstStaticSlot); // g_scene.firstStaticObject
+    for (unsigned n = 0; n < 256 && Memory::contains(obj, abi::PropExtent);
+         ++n, obj = m.word(obj + offsetof(StaticObject, nextStatic))) {
+        if (m.word(obj + offsetof(StaticObject, table)) != 0x802e4920 ||
+            m.word(obj + offsetof(StaticObject, collisionId)) != 0)
             continue;
-        const unsigned box = m.word(obj + 0x13c);
-        if (Memory::contains(box, 80) && m.word(box) == 0x802e95d0 &&
+        const unsigned box = m.word(obj + offsetof(StaticObject, worldVolume0));
+        if (Memory::contains(box, sizeof(Box)) && m.word(box + offsetof(Box, table)) == 0x802e95d0 &&
             detail::intersects(m, box, from, to, radius))
             return true;
     }
