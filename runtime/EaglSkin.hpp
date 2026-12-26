@@ -91,6 +91,7 @@ inline bool actorState(play::Memory m, uint32_t record, unsigned pc, unsigned sl
         !transpose(m, param(4), view) || !slots || slots > m.word(params + 16) ||
         !skin::unpack(m, param(2), m.word(params + 16), param(1), param(3), palette))
         return false;
+    draw.motionOwner = param(1); // Instance bone palette, shared by this actor's strips.
     pose(palette, s);
     lighting(m, lights, view, s);
     return true;

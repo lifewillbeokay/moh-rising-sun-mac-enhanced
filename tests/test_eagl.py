@@ -105,6 +105,21 @@ class EaglTests(unittest.TestCase):
     def test_world_point_light_slots_attenuation_and_metal_result(self):
         self.exercise("world-lighting")
 
+    def test_soldiers_keep_one_palette_when_submission_order_or_visibility_changes(self):
+        self.exercise("moving-actors")
+
+    def test_vehicle_strips_share_the_instance_transform_and_teleport_guard(self):
+        self.exercise("moving-vehicles")
+
+    def test_billboard_identity_survives_particle_expiry_and_emitter_motion(self):
+        self.exercise("moving-particles")
+
+    def test_tracers_only_follow_unique_forward_paths(self):
+        self.exercise("moving-tracers")
+
+    def test_effect_streams_render_separate_and_paired_views_without_changing_final_pixels(self):
+        self.exercise("effect-views")
+
     def test_actor_slots_lens_orthographic_discontinuities_and_gpu_budget(self):
         self.exercise("view-history")
 

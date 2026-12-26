@@ -13,7 +13,7 @@ SOURCE = re.compile(
     r"(?:README\.md|AGENTS\.md|LICENSE|\.gitignore|"
     r"(?:tests/(?:media|motion|geometry|materials|skinning|scene|eagl|eagl_transport|renderer_options)\.mm|tests/(?:worker|enhanced|batch|dispatch|native|navigation|behavior|progression|scoring|scenery|props|probes|cover_clearance)\.cpp|tests/(?:SceneryFixture|fresh_look)\.hpp|docs/[\w-]+\.md|scripts/[\w-]+\.(?:py|sh)|tests/test_[\w-]+\.py|"
     r"config/GR8E69\.json|apple/(?:(?:Classic|Batch|Dispatch|Geometry|Skinning|Eagl)\.cmake|Info\.plist|(?:Main|Enhanced|Eagl|EaglScene)\.mm)|"
-    r"runtime/[\w-]+\.(?:cpp|hpp)))"
+    r"tests/eagl_objects\.hpp|runtime/[\w-]+\.(?:cpp|hpp)))"
 )
 
 

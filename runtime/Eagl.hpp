@@ -220,6 +220,7 @@ struct Mesh {
     uint64_t firstDraw = 0, lastDraw = 0;
     std::unique_ptr<uint8_t[]> storage;
     std::unique_ptr<Strip[]> strips;
+    std::span<const uint32_t> seeds; // Only valid during ParticleBatch::flush.
     unsigned allocation() const {
         return storage ? src.size + span + vertices * src.format.stride() + runs * sizeof(Strip) : 0;
     }
@@ -949,7 +950,7 @@ template<class Registers> bool skipBursts(Registers &cp, int &ticks) {
     return true;
 }
 
-inline void captureMaterial(const Session *s, uint8_t *ramData, unsigned sp, unsigned pc) {
+inline void captureMaterial(const Session *s, uint8_t *ramData, unsigned sp, unsigned pc, unsigned transform) {
     // Skinned draws remain on the existing gameplay path. Sample their
     // pre-upload parameters only when producing the independent scene.
     auto &cache = localCache();
@@ -1009,6 +1010,8 @@ inline void captureMaterial(const Session *s, uint8_t *ramData, unsigned sp, uns
                 const bool local = pointMaterial(item.draw);
                 const unsigned params = m.word(sp + 8);
                 PointLights points;
+                if (src.format.signedPosition)
+                    item.draw.motionOwner = modelOwner(m, sp, transform);
                 if ((lit && !objectLights(m, params, lights)) ||
                     (local && !pointLights(m, params, item.draw, points)))
                     ++cache->meshMisses;
@@ -1043,7 +1046,7 @@ template<class Guest> void captureStatic(const Guest &cpu) {
     if (mode() == Mode::Off || !s || !captureGameplay(*s) ||
         !cpu.ram || cpu.ram_size < 0x1800000 || cpu.exception || !staticMaterial(cpu.pc))
         return;
-    captureMaterial(s, cpu.ram, cpu.gpr[1], cpu.pc);
+    captureMaterial(s, cpu.ram, cpu.gpr[1], cpu.pc, cpu.gpr[27]);
     auto &cache = localCache();
     if (cache && cache->phase == Cache::Phase::Drawing)
         ++cache->staticDraws;
@@ -1116,7 +1119,7 @@ template<class System> void capture(System *system, unsigned pc) {
         }
         return;
     }
-    captureMaterial(s, memory.GetRAM(), cpu.gpr[1], pc);
+    captureMaterial(s, memory.GetRAM(), cpu.gpr[1], pc, cpu.gpr[27]);
 }
 } // namespace enhanced::eagl
 

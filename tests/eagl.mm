@@ -1116,8 +1116,11 @@ void quad(bool interrupt = false) {
     }
     auto scene = makeScene({32, 32, 1});
     assert(scene && begin(*scene));
+    f.word(emitter + 0x14c, 0x40500000);
+    f.word(0x802c1c00, 356);
     assert(batch.start(f.memory, emitter));
-    assert(batch.append(f.memory, sp));
+    assert(batch.draw.motionOwner == emitter && batch.draw.birth == 0x40500000);
+    assert(batch.append(f.memory, sp) && batch.seeds[0] == 356);
     tint(0, 127, 0);
     assert(batch.append(f.memory, sp));
     batch.flush(*scene, f.ram);
@@ -2376,6 +2379,8 @@ void scrollPixels(unsigned samples) {
     assert(!submit(5, 2.f / 32, 0).views && copyResolved(*scene, expected) && expected == current);
 }
 
+#include "eagl_objects.hpp"
+
 void viewHistory() {
     Fixture fixture;
     Mesh mesh = fixture.build();
@@ -3005,6 +3010,17 @@ int main(int argc, char **argv) {
         if (!MTLCreateSystemDefaultDevice())
             return 77;
         worldLighting();
+    } else if (action == "moving-actors" || action == "moving-vehicles")
+        movingObjects(action == "moving-actors");
+    else if (action == "moving-tracers" || action == "moving-particles")
+        movingEffects(action == "moving-tracers");
+    else if (action == "effect-views") {
+        auto device = MTLCreateSystemDefaultDevice();
+        if (![device supportsFamily:MTLGPUFamilyApple1] ||
+            !device.programmableSamplePositionsSupported || ![device supportsTextureSampleCount:4])
+            return 77;
+        effectViews(false);
+        effectViews(true);
     } else if (action == "view-history")
         viewHistory();
     else if (action == "rounding") {
