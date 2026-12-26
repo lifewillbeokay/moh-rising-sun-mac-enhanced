@@ -107,7 +107,9 @@ struct WeaponObjectPrefix {
     std::uint32_t weapon;
 };
 struct WeaponPrefix {
-    std::byte beforeAmmo[0x30c];
+    std::byte beforeProperties[0x300];
+    std::uint32_t properties;
+    std::byte beforeAmmo[8];
     std::int16_t reserveAmmo, loadedAmmo;
 };
 static_assert(std::is_standard_layout_v<ScenePrefix> && sizeof(ScenePrefix) == 0x18);
@@ -129,6 +131,23 @@ static_assert(offsetof(PlayerPrefix, lookAtActive) == 0x1d24);
 static_assert(std::is_standard_layout_v<WeaponObjectPrefix> && sizeof(WeaponObjectPrefix) == 0x2f0);
 static_assert(offsetof(WeaponObjectPrefix, weapon) == 0x2ec);
 static_assert(std::is_standard_layout_v<WeaponPrefix> && sizeof(WeaponPrefix) == 0x310);
+struct HeldWeaponPrefix {
+    WeaponPrefix weapon;
+    std::byte beforeHolder[0x370 - sizeof(WeaponPrefix)];
+    std::uint32_t holder;
+};
+struct WeaponPropertiesPrefix {
+    std::byte beforeBullet[12];
+    std::int16_t bulletIndex, projectile;
+    std::byte beforeSound[0x60 - 0x10];
+    std::int16_t soundType, other;
+    float noise;
+};
+static_assert(sizeof(HeldWeaponPrefix) == 0x374 && offsetof(HeldWeaponPrefix, holder) == 0x370);
+static_assert(offsetof(HeldWeaponPrefix, weapon.properties) == 0x300);
+static_assert(sizeof(WeaponPropertiesPrefix) == 0x68 && offsetof(WeaponPropertiesPrefix, noise) == 0x64);
+static_assert(offsetof(WeaponPropertiesPrefix, bulletIndex) == 12 && offsetof(WeaponPropertiesPrefix, projectile) == 14);
+static_assert(offsetof(WeaponPropertiesPrefix, soundType) == 0x60);
 static_assert(offsetof(WeaponPrefix, reserveAmmo) == 0x30c);
 static_assert(offsetof(WeaponPrefix, loadedAmmo) == 0x30e);
 

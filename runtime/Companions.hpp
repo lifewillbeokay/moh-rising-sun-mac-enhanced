@@ -3,8 +3,10 @@
 
 #include "Navigation.hpp"
 #include "Progression.hpp"
+#include "ScriptLayout.hpp"
 
 namespace enhanced::companions {
+namespace vm = layout::script;
 using navigation::floorHeight;
 using npc::BuddyFollow;
 
@@ -31,9 +33,10 @@ inline bool buddy(Memory m, Address ai) {
         m.word(ai + Offset + npc::Table) != 0x802e7d28 || m.word(ai + npc::Team) >> 16 != 0x0104)
         return false;
     const auto script = m.word(ai + npc::ScriptObject), follow = m.word(Follow);
-    return Memory::contains(script, 48) && m.word(script + 36) != ~0u &&
-           Memory::contains(follow, 48) && m.word(follow + 36) != ~0u &&
-           progression::named(m, m.word(follow) + 8, "BuddyFollow");
+    return Memory::contains(script, sizeof(vm::Object)) && m.word(script + vm::Identity) != ~0u &&
+           Memory::contains(follow, sizeof(vm::Object)) && m.word(follow + vm::Identity) != ~0u &&
+           progression::named(m, m.word(follow + offsetof(vm::Object, scriptClass)) +
+                                  offsetof(vm::ClassPrefix, nameArea), "BuddyFollow");
 }
 
 // Two convex cells cover the segment iff the point leaving the first
@@ -380,7 +383,7 @@ template <class Guest> bool intercept(Guest &cpu) {
     const float now = m.number(Clock);
     if (!buddy(m, ai) || !std::isfinite(now) || now < 0)
         return false;
-    auto &o = squad.observe(ai, m.word(m.word(ai + npc::ScriptObject) + 36), now, play::session->motionEpoch);
+    auto &o = squad.observe(ai, m.word(m.word(ai + npc::ScriptObject) + vm::Identity), now, play::session->motionEpoch);
     const Point player = navigation::read(m, p + layout::player::WorldPosition);
     if (tactical)
         return tactics(cpu, m, o, p, player, now);
