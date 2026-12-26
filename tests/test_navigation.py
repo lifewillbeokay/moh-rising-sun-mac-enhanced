@@ -56,6 +56,21 @@ class NavigationTests(unittest.TestCase):
     def test_progress_steering_and_retry(self):
         subprocess.run([self.binary, "recovery"], check=True)
 
+    def test_owner_retreat_and_linked_cell_clearance(self):
+        subprocess.run([self.binary, "path-clearance"], check=True)
+
+    def test_horizontal_arrival_and_oscillation(self):
+        subprocess.run([self.binary, "horizontal-arrival"], check=True)
+
+    def test_clearance_along_steps_and_squad_reservations(self):
+        subprocess.run([self.binary, "crowd"], check=True)
+
+    def test_solid_pass_through_and_blocked_sides(self):
+        subprocess.run([self.binary, "barriers"], check=True)
+
+    def test_mirrored_swept_obstacles_at_both_rates(self):
+        subprocess.run([self.binary, "mirrored"], check=True)
+
     def test_steer_around_obstacle(self):
         subprocess.run([self.binary, "obstacle"], check=True)
 

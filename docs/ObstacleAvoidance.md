@@ -1,0 +1,83 @@
+# Obstacle avoidance in Enhanced
+
+These changes extend [campaign navigation](Navigation.md) for single-player
+GR8E69 revision 0. They run on the game CPU thread. Classic, disc data,
+the translated game module and the save format stay unchanged.
+
+## Four changes
+
+1. **Walk around solid scenery.** A stalled walker compares left and right
+   within the current walkable cell. It checks the full sidestep and up to
+   0.75 units of the next stride toward the goal. The lower body sweeps
+   against loaded world triangles and ordinary static boxes, including
+   rotated boxes. Walkable slopes and pass-through surfaces stay available.
+   If neither side clears, the original route and retry remain in control.
+2. **Give squadmates room.** Check the segment against other actors and
+   companions' short-lived destinations. Allow a crowded soldier to move
+   away. A companion retry skips the failed side. A recovering walker must
+   improve its best distance by more than 0.10 units to reset the stall
+   count, up from 0.05 during ordinary movement. A cross-cell retreat
+   checks the landing and leaves the route around corners to the game.
+3. **Correct two collision distances.** When the high ray misses, the
+   lower ray in two-height tests now uses its own segment length. The
+   separate downward probe keeps its signed range. If a wall and a prop
+   both register, compare their distances on the original segment. This
+   prevents applying the wall fraction twice to a prop hit.
+4. **Check room at cover.** When an allied or enemy soldier chooses new
+   cover autonomously, check the adjusted position before ranking it.
+   Side peeks need torso and standing clearance. Upward peeks need torso
+   room so the soldier can crouch behind low cover. Only a confirmed
+   obstruction vetoes the point. Forced cover, scripts and occupied
+   positions retain the original rules.
+
+These checks approximate the soldier with spheres. Moving vehicles,
+weapon tips, limbs and other animated parts can still overlap scenery.
+
+## Regression checks
+
+Run from the project root after a local build. The translated probe and
+cover search checks use the local game module when available.
+
+```sh
+for suite in navigation scenery props probes cover_clearance; do
+    python3 -m unittest discover -s tests -p "test_${suite}.py" -v || exit 1
+done
+```
+
+The fixtures cover mirrored barriers at 30 and 60 Hz, corners, gaps between
+cells, crowded starts, reservations, failed retries, floor probes, overlapping
+wall and prop hits, low cover, adjusted soldier sizes and scripted choices.
+For a comparison, launch with `RISING_SUN_ORIGINAL_PROBES=1` or
+`RISING_SUN_ORIGINAL_COVER_CLEARANCE=1` to disable that adjustment.
+The smoke log's `[collision]` line counts lower-ray corrections, mixed-hit
+corrections, eligible cover evaluations and rejected evaluations. Repeated
+evaluations can refer to one point.
+
+## Local replay evidence
+
+A fresh disposable card reached the main menu. Copies of three Disc 1
+saves then ran muted and offscreen. Each had a neutral comparison against
+the previous build and a separate 289-update [action run](Performance.md)
+starting 12 updates after load. The action moved forward, aimed right and
+fired. These slot numbers describe the local saves used for this check.
+
+| Slot | Scene | Neutral updates | Cover checks / rejections, neutral | Checks / rejections, action | Shots fired, action |
+| --- | --- | --- | --- | --- | --- |
+| 3 | Bulldozer | 25188–26669 | 14 / 0 | 1 / 0 | 3 |
+| 4 | Boat | 1461–1910 | 13 / 5 | 13 / 5 | 1 |
+| 5 | Boat | 10932–11400 | 0 / 0 | 0 / 0 | 1 |
+
+All 2,401 neutral samples matched on update, map, level, timer, shots,
+ammo, pad and field of view. A diagnostic run in slot 4 traced the five
+rejections to two enemies evaluating the same obstructed point. Neither
+distance correction triggered in these windows. Controlled hits in the
+translated routines verified a low-only obstacle at 0.5 and a wall at
+0.4 with a prop at either 0.8 or 0.2. The nearest distances were 0.5,
+0.4 and 0.2 respectively.
+
+A separate stress test forced stall recovery for 5,478 combinations of
+recorded positions and test headings using the three scenes' collision
+data. Of 109 previous sidesteps that intersected a solid, 57 found a
+clear detour and 52 retained the original movement objective. These
+counts describe candidate choices in the stress test. They do not
+measure how often soldiers get stuck during play.

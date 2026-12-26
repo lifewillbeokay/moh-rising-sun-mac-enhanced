@@ -1,6 +1,7 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 #include "../runtime/Dispatch.hpp"
 #include "../runtime/Companions.hpp"
+#include "SceneryFixture.hpp"
 #include <cassert>
 #include <string_view>
 #ifdef CHECK_GAME_MODULE
@@ -702,6 +703,167 @@ void recovery() {
     recoveryEnabled = true;
 }
 
+void pathClearance() {
+    BuddyFixture f;
+    auto m = f.m;
+    // The walker's path, physics and locomotion records all belong to the
+    // same actor. Do not treat the moving soldier as its own obstruction.
+    const Address path = Ally + AreaPath, move = Ally + 0x1b0;
+    m.putWord(path + 8, A);
+    m.putWord(path + 0x1c, Ally + 0x20);
+    m.putWord(path + 0x20, move);
+    m.putWord(path + 0x80, A);
+    m.putWord(path + 0xb4, 1);
+    m.put(path + 0x94, 1);
+    m.putWord(path + 0xa0, 2);
+    write(m, path + 0x70, {4, 2, 10});
+    write(m, move + 16, {4, 2, 10});
+    m.put(AIClock, 0.05f);
+    f.cpu.gpr[31] = path;
+    assert(!f.at(Walk) && m.number(move + 20) > 2);
+    // The second half of the detour must not run after an arrival.
+    m.put(move + 0x34, 0.4f);
+    write(m, path + 0x70, {0.8f, 2, 11});
+    write(m, move + 16, {0.8f, 2, 11});
+    assert(!f.at(Walk) && m.number(move + 20) == 2);
+
+    // A script asking for the generic retreat can get the same wall.
+    Point out;
+    const Point actor{0, 0, 10}, player{-0.6f, 0, 10};
+    scenery_fixture::wall(m, 1, -3, 1, 0, 9, 11);
+    assert(stepAside(Mesh{m}, A, actor, player, out, Ally) == RetreatResult::Found);
+    assert(out.y > 0 && scenery::clearPath(m, actor, out));
+    scenery_fixture::wall(m, 1, -3, 1, 3, 9, 11);
+    assert(stepAside(Mesh{m}, A, actor, player, out, Ally) == RetreatResult::Blocked);
+
+    f.link(0, 1);
+    const Point start{5.6f, 0, 10}, end{6.95f, 0, 10};
+    assert(buddies::joined(Mesh{m}, A, B, start, end));
+    m.put(Vertices + 4 * 12, 6.1f);
+    m.put(Vertices + 7 * 12, 6.1f);
+    assert(!buddies::joined(Mesh{m}, A, B, start, end)); // gap between 1/4 and 1/2
+}
+
+void horizontalArrival() {
+    Fixture f;
+    auto m = f.m;
+    f.cpu.gpr[31] = Path;
+    m.putWord(Path + 0x80, A);
+    m.putWord(Path + 0xa0, 3);
+    m.put(Path + 0x9c, 1.04f);
+    m.put(Move + 0x34, 0.4f);
+    write(m, Body + 16, {0, 0, 10});
+    write(m, Path + 0x70, {0.2f, 0, 11});
+    assert(!f.at(Walk) && m.word(Path + 0xa0) == 3);
+    assert(f.at(Walk3D) && f.cpu.pc == 0x800eac10);
+
+    // Circling back 0.074 closer after opposing sidesteps is not an escape.
+    m.put(Path + 0x9c, 3.9f * 3.9f);
+    m.putWord(Path + 0xa0, 3);
+    assert(stalled(m, Path, 3.826f * 3.826f));
+    assert(!stalled(m, Path, 3.826f * 3.826f));
+    assert(m.number(Path + 0x9c) < 3.9f * 3.9f); // normal walking remains sensitive
+}
+
+void crowd() {
+    BuddyFixture f;
+    auto m = f.m;
+    const Point actor{0, 2, 10}, player{0, 0, 10}, goal{4, 2, 10};
+    auto &o = buddies::squad.observe(Ally, 0, 1, f.session.motionEpoch);
+    m.putWord(Ally, Enemy);
+    m.putWord(Enemy + 0x598, 0x02040000);
+    // Endpoints both meet the 0.9 limit. The segment passes only 0.60 away.
+    const Point p{-1.35f, 2.3f, 10}, blocker{-0.80516f, 1.56428f, 10};
+    assert(distance(actor, blocker) > 0.9f && distance(p, blocker) > 0.9f);
+    assert(clearance(actor, p, blocker, 0.9f) < -0.29f);
+    write(m, Enemy + 0x30, blocker);
+    assert(buddies::sidestep(m, o, player, 1) && o.destination.x > 0);
+    // A delayed guest request must not consume a now occupied destination.
+    m.putWord(Buddy + 0x40, 1);
+    write(m, Enemy + 0x30, o.destination);
+    m.put(AIClock, 1.1f);
+    assert(!f.move() && o.until == 0);
+    // An actor already brushing a neighbor can move out, but cannot cross.
+    write(m, Enemy + 0x30, {-0.1f, 2, 10});
+    assert(buddies::sidestep(m, o, player, 1.2f) && o.destination.x > 0);
+    write(m, Enemy + 0x30, {-0.12f, 3, 10});
+    auto choose = [&]() {
+        write(m, Move + 16, goal);
+        steer(Mesh{m}, A, actor, Move + 16, 2, Ally);
+        return read(m, Move + 16);
+    };
+    assert(choose().y < 2); // the other destination would be only 0.35 away
+    auto &other = buddies::squad.members[1];
+    other.ai = Script;
+    other.until = 3;
+    other.destination = {-0.12f, 1, 10};
+    assert(xy(choose(), goal) == 0); // both sides unavailable
+    m.putWord(Script + 12, Follow);
+    m.putWord(Follow + 36, 99);
+    assert(choose().y < 2); // the reserving actor has been recycled
+    ++f.session.motionEpoch;
+    m.putWord(Follow + 36, 0);
+    assert(choose().y < 2); // stale reservations discarded
+    m.putWord(Enemy, Ally);
+    assert(xy(choose(), goal) == 0); // corrupted list
+}
+
+void barriers() {
+    BuddyFixture f;
+    auto m = f.m;
+    auto &o = buddies::squad.observe(Ally, 0, 1, f.session.motionEpoch);
+    const Point player{0, 0, 10};
+    // An obstruction en route to an otherwise unoccupied destination.
+    scenery_fixture::wall(m, -0.6f, 1, -0.6f, 3, 9, 12);
+    assert(buddies::sidestep(m, o, player, 1) && o.destination.x > 0);
+    assert(!buddies::sidestep(m, o, player, 1.1f, true)); // only the failed side available
+    scenery_fixture::wall(m, -0.6f, 1, -0.6f, 3, 9, 12, 2);
+    assert(buddies::sidestep(m, o, player, 1) && o.destination.x < 0); // pass-through
+    // Neither sidestep has a clear return to the goal. Wait for RetryPath.
+    const Point goal{4, 2, 10};
+    scenery_fixture::wall(m, 0.5f, -1, 0.5f, 5, 9, 11);
+    write(m, Move + 16, goal);
+    steer(Mesh{m}, A, {0.2f, 2, 10}, Move + 16, 2, Ally);
+    assert(xy(read(m, Move + 16), goal) == 0);
+}
+
+void mirroredObstacle() {
+    // Match collision against the lower sphere for every attempted stride.
+    // Flipping the barrier must flip the successful detour, even when the
+    // default lateral preference would be facing the long end of the wall.
+    for (int hz : {30, 60}) {
+        for (float side : {1.f, -1.f}) {
+            Fixture f;
+            auto m = f.m;
+            scenery_fixture::wall(m, 0.5f, -0.3f * side, 0.5f, 1.3f * side, 9, 11);
+            f.cpu.gpr[31] = Path;
+            m.putWord(Path + 0x80, A);
+            m.put(Path + 0x94, 1);
+            m.put(Path + 0x9c, 16);
+            Point p{0, 0, 10}, goal{4, 0, 10};
+            write(m, Path + 0x70, goal);
+            bool blocked = false, detoured = false;
+            for (int i = 0; i < 5 * hz && xy(p, goal) > 0.5f; ++i) {
+                m.put(AIClock, float(i) / hz);
+                write(m, Body + 16, p);
+                write(m, Move + 16, goal);
+                assert(!f.at(Walk));
+                auto aim = read(m, Move + 16);
+                if (xy(aim, goal) > 0) {
+                    assert(side * aim.y < 0 && scenery::clearPath(m, p, aim));
+                    detoured = true;
+                }
+                auto next = toward(p, aim, std::min(1.f, 3.f / (hz * xy(p, aim))));
+                if (scenery::clearPath(m, p, next))
+                    p = next;
+                else
+                    blocked = true;
+            }
+            assert(blocked && detoured && xy(p, goal) <= 0.5f && m.number(Path + 0x70) == goal.x);
+        }
+    }
+}
+
 void obstacle() {
     // A short barrier directly ahead blocks a forward-biased sidestep. Feed
     // each accepted position back through the production same-cell hook.
@@ -912,6 +1074,30 @@ void moduleReturns(const char *file) {
         assert(m.word(Path + 0xa8) == enter && m.word(Path + 0xac) == exit);
         m.putWord(Path + 0xa4, 0);
     }
+    // The translated Walk call sees an arrival at a different height.
+    // A fabricated 3D miss here would divert straight to RetryPath.
+    {
+        CPUState cpu{};
+        begin(cpu, 0x800eaee4);
+        cpu.gpr[3] = Path;
+        m.put(AIClock, 12);
+        m.put(0x802c3490, 1);
+        m.putWord(Move + 0x30, 3);
+        m.put(Move + 0x34, 0.4f);
+        m.putWord(Path + 0x80, A);
+        m.putWord(Path + 0xa0, 3);
+        m.put(Path + 0x94, 12);
+        m.put(Path + 0x9c, 1.04f);
+        m.put(Move + 0x40, 16);
+        write(m, Body + 16, {0, 0, 10});
+        write(m, Path + 0x70, {0.2f, 0, 11});
+        write(m, Move + 16, {0.2f, 0, 11});
+        run(cpu, Walk);
+        assert(std::abs(cpu.fpr[1] - 0.2) < 0.001 && !intercept(cpu));
+        assert(m.word(Path + 0xa0) == 3 && module->dispatch(&cpu, cpu.pc));
+        assert(cpu.pc == progression::Trigger);
+        m.putWord(Path + 0x98, 0);
+    }
     // UpdateAStarPathWalk can return into the same translated chunk. Both
     // distance calls must expose the intervention to the actual dispatcher.
     for (auto goal : {A, B}) {
@@ -1039,6 +1225,16 @@ int main(int argc, char **argv) {
         retreat();
     else if (test == "recovery")
         recovery();
+    else if (test == "path-clearance")
+        pathClearance();
+    else if (test == "horizontal-arrival")
+        horizontalArrival();
+    else if (test == "crowd")
+        crowd();
+    else if (test == "barriers")
+        barriers();
+    else if (test == "mirrored")
+        mirroredObstacle();
     else if (test == "obstacle")
         obstacle();
     else if (test == "routes")
