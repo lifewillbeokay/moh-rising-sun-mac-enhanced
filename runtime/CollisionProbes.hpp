@@ -1,9 +1,11 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 #pragma once
 
+#include "AILayout.hpp"
 #include "Play.hpp"
 
 namespace enhanced::probes {
+namespace npc = layout::ai;
 using play::Memory;
 using Address = std::uint32_t;
 
@@ -26,7 +28,8 @@ template <class Guest> void lowerRay(Guest &cpu, Memory m) {
         !Memory::contains(sp, 0x28) || cpu.gpr[3] != sp + 0x18 || cpu.gpr[4] != sp + 8)
         return;
     const auto delta = [&](unsigned i) { return m.number(sp + 8 + i) - m.number(sp + 0x18 + i); };
-    const float dx = delta(0), dy = delta(4), dz = delta(8);
+    const float dx = delta(offsetof(npc::XYZ, x)), dy = delta(offsetof(npc::XYZ, y));
+    const float dz = delta(offsetof(npc::XYZ, z));
     const float length = std::sqrt(dx * dx + dy * dy + dz * dz);
     if (length > 0 && std::isfinite(length)) {
         cpu.fpr[1] = length;
@@ -40,15 +43,17 @@ template <class Guest> void lowerRay(Guest &cpu, Memory m) {
 // before the original comparison with f31. Keep the wall if it is nearer.
 template <class Guest> void mixedHits(Guest &cpu, Memory m) {
     const auto sp = cpu.gpr[1];
+    const Address collision = sp + 0x48, checker = sp + 0xc0;
     if (cpu.lr != Visited || cpu.gpr[31] != 1 || !Memory::contains(sp, 0x168) ||
-        cpu.gpr[30] != sp + 0xc0 || m.word(sp + 0xc0) != 0x802e7850)
+        cpu.gpr[30] != checker || m.word(checker + offsetof(npc::CollisionChecker, table)) != 0x802e7850)
         return;
-    const float wall = m.number(sp + 0x128), nearest = m.number(sp + 0x12c);
-    const float depth = m.number(sp + 0x54);
+    const float wall = m.number(checker + offsetof(npc::CollisionChecker, distance));
+    const float nearest = m.number(checker + offsetof(npc::CollisionChecker, nearest));
+    const float depth = m.number(collision + offsetof(npc::Collision, depth));
     if (!(wall > 0 && std::isfinite(wall) && nearest > 0 && nearest < wall &&
           depth > 0 && depth < 1))
         return;
-    m.put(sp + 0x12c, std::min(wall, nearest / depth));
+    m.put(checker + offsetof(npc::CollisionChecker, nearest), std::min(wall, nearest / depth));
     ++counters.mixed;
 }
 
@@ -58,7 +63,7 @@ template <class Guest> bool intercept(Guest &cpu) {
         cpu.ram_size < 0x1800000 || cpu.exception)
         return false;
     Memory m{cpu.ram};
-    if (m.player() && !m.word(0x802c1b30)) {
+    if (m.player() && !m.word(layout::player::Multiplayer)) {
         if (cpu.pc == Query)
             lowerRay(cpu, m);
         else if (cpu.pc == Visited)

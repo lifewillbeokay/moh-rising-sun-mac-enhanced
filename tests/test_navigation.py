@@ -20,6 +20,9 @@ class NavigationTests(unittest.TestCase):
     def test_legacy_and_flex_trigger_positions_at_memory_boundaries(self):
         subprocess.run([self.binary, "trigger-layouts"], check=True)
 
+    def test_ai_layout_big_endian_prefixes_and_write_ranges(self):
+        subprocess.run([self.binary, "layout-bounds"], check=True)
+
     def test_buddy_expiry_cooldown_and_bounded_retry(self):
         subprocess.run([self.binary, "contact"], check=True)
 

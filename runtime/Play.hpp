@@ -1,9 +1,12 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 #pragma once
 #include "Enhanced.hpp"
+#include "PlayerLayout.hpp"
 #include <cstring>
 
 namespace enhanced::play {
+namespace guest = layout::player;
+using guest::PlayerPrefix;
 inline Session *session = nullptr; // installed only for GR8E69 Enhanced, before core startup
 struct Ratio {
     int w, h;
@@ -48,32 +51,43 @@ struct Memory {
         unsigned mission, level, shots, timer;
     };
     Progress progress() const {
-        const auto profile = word(0x802f80c8); // g_GameSettings.profile
-        if (!contains(profile, 0x31764))
+        const auto profile = word(guest::GameSettings + offsetof(guest::SettingsPrefix, profile));
+        if (!contains(profile, sizeof(guest::ProfilePrefix)))
             return {};
-        // Live SSaveData.stats at +0xe0. The separate levelStats snapshot
-        // is the previous baseline used when calculating cumulative results.
-        const auto save = word(profile + 0x31664);
-        return {save >> 24, (save >> 16) & 255, word(profile + 0x31744) >> 16,
-                word(profile + 0x31760)};
+        // Use the live save. The separate levelStats snapshot is the
+        // previous baseline used when calculating cumulative results.
+        const auto save = word(profile + offsetof(guest::ProfilePrefix, save.mission));
+        return {save >> 24, (save >> 16) & 255,
+                word(profile + offsetof(guest::ProfilePrefix, save.stats.shotsFired)) >> 16,
+                word(profile + offsetof(guest::ProfilePrefix, save.stats.levelTimer))};
     }
     uint32_t player() const {
-        auto p = word(0x803e6d98); // g_scene.GetPlayer(0)
-        return word(0x802c1b3c) == 1 && contains(p, 0x1e00) ? p : 0;
+        const auto p = word(guest::Scene + offsetof(guest::ScenePrefix, players));
+        return word(guest::PlayerCount) == 1 && contains(p, sizeof(PlayerPrefix)) ? p : 0;
+    }
+    uint32_t pathFlags(uint32_t p) const {
+        return word(p + offsetof(PlayerPrefix, pathFlags));
+    }
+    bool inMenu() const {
+        return word(guest::PauseScreen + offsetof(guest::PausePrefix, inMenu)) != 0;
+    }
+    bool letterboxed(uint32_t p) const {
+        return word(p + offsetof(PlayerPrefix, hud.letterboxState)) != 0;
     }
     bool onFoot(uint32_t p) const {
-        if (!p || word(p + 0x1c28) || number(p + 0xdc0) > 0)
+        if (!p || letterboxed(p) || number(p + offsetof(PlayerPrefix, deathTimer)) > 0)
             return false;
-        auto flags = word(p + 0xd4c);
-        return (flags & 0xa0000000u) == 0x80000000u && !(word(p + 0xd44) & 0x8200) &&
-               !(word(p + 0x1d24) && number(p + 0x1d20) > 0);
+        auto flags = word(p + offsetof(PlayerPrefix, flags));
+        return (flags & 0xa0000000u) == 0x80000000u && !(pathFlags(p) & 0x8200) &&
+               !(word(p + offsetof(PlayerPrefix, lookAtActive)) &&
+                 number(p + offsetof(PlayerPrefix, lookAtTime)) > 0);
     }
     // GR8E69 g_keymap has 16-bit action IDs and pad codes, updated
     // in place by CGameSettings::ButtonArrayToKeymap. Key IDs 6–22
     // occupy entries 1–17. Unknown layouts must not synthesize buttons.
     PlayerButtons playerButtons() const {
         auto binding = [&](unsigned id, bool analog = false) -> int {
-            const unsigned pair = word(0x802c2f2c + (id - 5) * 4);
+            const unsigned pair = word(guest::Keymap + (id - 5) * sizeof(guest::KeyBinding));
             if ((pair >> 16) != id)
                 return Unbound;
             const unsigned code = pair & 0xffff;
@@ -92,11 +106,14 @@ struct Memory {
                 binding(15, true), binding(13, true), binding(22), binding(19)};
     }
     int ammo(uint32_t p) const {
-        auto object = word(p + 0xe70);
-        if (!contains(object, 0x2f0))
+        auto object = word(p + offsetof(PlayerPrefix, currentWeapon));
+        if (!contains(object, sizeof(guest::WeaponObjectPrefix)))
             return -1;
-        auto weapon = word(object + 0x2ec);
-        return contains(weapon, 0x310) ? int(word(weapon + 0x30c) & 0xffff) : -1;
+        auto weapon = word(object + offsetof(guest::WeaponObjectPrefix, weapon));
+        if (!contains(weapon, sizeof(guest::WeaponPrefix)))
+            return -1;
+        // The loaded count occupies the low half of the aligned ammo word.
+        return int(word(weapon + offsetof(guest::WeaponPrefix, reserveAmmo)) & 0xffff);
     }
 };
 
@@ -108,15 +125,15 @@ struct PlayState {
 inline PlayState readState(Memory mem) {
     if (!mem.ram)
         return {};
-    const auto state = mem.word(0x802c5208);
-    const auto logical = mem.word(0x802c526c);
-    const auto shell = mem.word(0x802f9ce4);
-    const bool level = !shell && (state == 2 || state == 3) && mem.word(0x803e7554) &&
-                       !mem.word(0x802c51f0) && logical > 3 && logical < 1000000;
+    const auto state = mem.word(guest::LoopState);
+    const auto logical = mem.word(guest::LogicalFrame);
+    const auto shell = mem.word(guest::GameFlow + offsetof(guest::FlowPrefix, levelIsShell));
+    const bool level = !shell && (state == 2 || state == 3) && mem.word(guest::Players) &&
+                       !mem.word(guest::StopSimulation) && logical > 3 && logical < 1000000;
     // CPauseMenu::paused overlays the mission. Its separate inMenu flag
     // also covers saving and must not enable the gameplay camera by itself.
-    const bool paused = level && mem.word(0x802f8050);
-    return {logical, shell, state, level && !paused && !mem.word(0x802f8058), paused};
+    const bool paused = level && mem.word(guest::PauseScreen + offsetof(guest::PausePrefix, paused));
+    return {logical, shell, state, level && !paused && !mem.inMenu(), paused};
 }
 
 // Start suspends gameplay while leaving the mission loaded. The game's
@@ -156,10 +173,11 @@ inline void facing(Session &s, Memory mem, uint32_t p) {
     std::lock_guard lock(s.mutex);
     if (!s.input.native)
         return;
-    const bool scoped = mem.word(p + 0xd44) & 0x08000000u;
+    const bool scoped = mem.pathFlags(p) & 0x08000000u;
     const double sample = s.input.arrived;
     auto [x, y] = s.input.aim(scoped);
-    const float yaw = mem.number(p + 0x274), pitch = mem.number(p + 0x278);
+    const float yaw = mem.number(p + offsetof(PlayerPrefix, yaw));
+    const float pitch = mem.number(p + offsetof(PlayerPrefix, pitch));
     if (!std::isfinite(yaw) || !std::isfinite(pitch))
         return;
     // Two facing updates can precede a single Direct frame. Keep the
@@ -176,8 +194,8 @@ inline void facing(Session &s, Memory mem, uint32_t p) {
     }
     if (!x && !y)
         return;
-    mem.put(p + 0x274, float(yaw + x));
-    mem.put(p + 0x278, float(pitch + y));
+    mem.put(p + offsetof(PlayerPrefix, yaw), float(yaw + x));
+    mem.put(p + offsetof(PlayerPrefix, pitch), float(pitch + y));
     mark(s, scoped ? Zoom : Aim);
 }
 
@@ -200,8 +218,8 @@ template <class Guest> bool intercept(Guest &cpu) {
     } else if (cpu.pc == 0x8012c4dc) {
         // SetPerspective takes half angles, not degrees. Preserve the
         // original zoom ratio and the size of the first-person weapon.
-        const bool world =
-            (lr == 0x8016ae8c || lr == 0x800b2050 || lr == 0x8016b4a8) && cpu.gpr[3] == p + 0x1150;
+        const bool world = (lr == 0x8016ae8c || lr == 0x800b2050 || lr == 0x8016b4a8) &&
+                           cpu.gpr[3] == p + offsetof(PlayerPrefix, camera);
         const bool gun = lr == 0x800c8be4;
         if (!world && !gun)
             return false;
@@ -218,12 +236,13 @@ template <class Guest> bool intercept(Guest &cpu) {
         const bool ammo = cpu.pc == 0x80174930 && (lr == 0x80172f28 || lr == 0x80173394);
         const bool compass = cpu.pc == 0x80175944 && (lr == 0x80172f30 || lr == 0x8017339c);
         const auto display = cpu.gpr[3];
-        if ((!ammo && !compass) || !Memory::contains(display, 0x844) ||
-            mem.word(display + 0x840) != p)
+        if ((!ammo && !compass) || !Memory::contains(display, sizeof(guest::HudPrefix)) ||
+            mem.word(display + offsetof(guest::HudPrefix, player)) != p)
             return false;
         bool show = s->activity.exchange(false);
-        for (unsigned i = 0; i < 4; ++i)
-            show |= mem.number(display + 0x7b0 + i * 4) > 0;
+        const auto hits = display + offsetof(guest::HudPrefix, hitStatus);
+        for (unsigned i = 0; i < std::extent_v<decltype(guest::HudPrefix::hitStatus)>; ++i)
+            show |= mem.number(hits + i * sizeof(float)) > 0;
         if (hud.hidden(s->logical, show, mem.ammo(p))) {
             mark(*s, ammo ? Ammo : Compass);
             cpu.pc = lr;

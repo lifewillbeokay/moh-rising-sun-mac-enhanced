@@ -6,6 +6,7 @@
 
 namespace enhanced::cover {
 using play::Memory;
+namespace npc = layout::ai;
 using navigation::Address;
 
 // GR8E69 revision 0, after the original per-candidate test and before the
@@ -42,23 +43,26 @@ template <class Guest> bool intercept(Guest &cpu) {
         return false;
     Memory m{cpu.ram};
     const Address ai = cpu.gpr[targeted ? 26 : 27], stack = cpu.gpr[1];
-    if (!m.player() || m.word(0x802c1b30) || m.progress().mission != 1 ||
-        !Memory::contains(ai, 0xd64) || !Memory::contains(stack, 20))
+    if (!m.player() || m.word(layout::player::Multiplayer) || m.progress().mission != 1 ||
+        !Memory::contains(ai, sizeof(npc::SoldierAI)) || !Memory::contains(stack, 20))
         return false;
-    const auto kind = m.word(ai + 0x598) >> 16, actor = m.word(ai + 8);
-    if ((kind != 0x0104 && kind != 0x0204) || !Memory::contains(actor, 0x50) ||
-        !(m.number(ai + 0x730) > 0))
+    const auto kind = m.word(ai + npc::Team) >> 16, actor = m.word(ai + npc::SceneNode);
+    if ((kind != 0x0104 && kind != 0x0204) || !Memory::contains(actor, npc::ScaleEnd) ||
+        !(m.number(ai + offsetof(npc::Actor, health)) > 0))
         return false;
     // Only fresh, autonomous soldier choices. Leave active or pending scripts,
     // forced cover and the current cover point's usefulness checks alone.
-    const auto script = ai + 0xcb0, behavior = ai + 0xd10;
-    if (m.word(ai + 0x378) == script || m.word(script + 0x14) || m.word(script + 0x18) ||
-        m.word(behavior) != ai || !m.word(behavior + 8) || m.word(behavior + 12) != 0x802e8180 ||
-        m.word(behavior + 0x18) || m.word(behavior + 0x50))
+    const Address script = ai + offsetof(npc::SoldierAI, scripted);
+    const Address behavior = ai + offsetof(npc::SoldierAI, cover);
+    if (m.word(ai + npc::CurrentBehavior) == script ||
+        m.word(script + offsetof(npc::Scripted, pendingScript)) || m.word(script + offsetof(npc::Scripted, active)) ||
+        m.word(behavior + npc::Owner) != ai || !m.word(behavior + npc::Enabled) ||
+        m.word(behavior + npc::Table) != 0x802e8180 ||
+        m.word(behavior + offsetof(npc::Cover, coverScript)) || m.word(behavior + offsetof(npc::Cover, forced)))
         return false;
 
     const auto pose = style(m, cpu.gpr[targeted ? 30 : 31]);
-    const float scale = m.number(actor + 0x4c);
+    const float scale = m.number(actor + offsetof(npc::SoldierObject, scale));
     const auto feet = navigation::read(m, stack + 8);
     if (!feet.valid() || !(scale >= 0.75f && scale <= 1.25f) || pose < 1 || pose > 5)
         return false;

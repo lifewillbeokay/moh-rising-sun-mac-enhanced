@@ -14,6 +14,8 @@ using namespace enhanced;
 using namespace enhanced::scoring;
 
 namespace {
+// Fixture addresses and offsets are independent of the hook's layout declarations.
+constexpr Address FactoryPointer = 0x803e7568, SoldierFactory = 0x803e6bc0;
 constexpr Address Factory = 0x80800000, Pool = Factory + 0x1000, Player = 0x80810000,
                   ActorPool = 0x80900000, AI = 0x80a00000, Info = AI + 0x1000,
                   Stack = 0x80b00000, Profile = 0x80c00000,
@@ -48,19 +50,19 @@ struct Fixture {
         m.putWord(0x802c1b3c, 1);
         m.putWord(0x803e6d98, Player);
         m.putWord(Settings, Profile);
-        m.putWord(BulletFactory, Factory);
+        m.putWord(FactoryPointer, Factory);
         m.putWord(Factory + 0x20, 64);
         m.putWord(Factory + 0x2c, 448);
         m.putWord(Factory + 0x30, Pool);
-        m.putWord(Soldiers, 64);
-        m.putWord(Soldiers + 12, 0x2000);
-        m.putWord(Soldiers + 16, ActorPool);
+        m.putWord(SoldierFactory, 64);
+        m.putWord(SoldierFactory + 12, 0x2000);
+        m.putWord(SoldierFactory + 16, ActorPool);
         m.putWord(AI + 0x598, 2 << 24);
         m.putWord(Player, Player + 0x2000);
         m.putWord(Player + 0x2174, 0x800ba1a8); // AsPlayerObject
         for (unsigned i : {0, 1, 63}) {
             const auto v = actor(i);
-            m.putWord(v - 16, Soldiers);
+            m.putWord(v - 16, SoldierFactory);
             m.putWord(v - 8, i + 1);
             m.putWord(v, Player + 0x3000);
             m.putWord(v + 0x15a8, AI);
@@ -100,7 +102,8 @@ struct Fixture {
         cpu.gpr[28] = Info;
         cpu.gpr[29] = pellet(i);
         m.put(Info + 4, 5);
-        m.putWord(Info + 12, shotgun(m, pellet(i)) ? 1 : 0);
+        const auto type = m.word(pellet(i) + 0xc4);
+        m.putWord(Info + 12, type == 21 || type == 22 ? 1 : 0);
         m.putWord(Info + 16, 3);
         m.putWord(Info + 20, count);
     }
@@ -115,11 +118,31 @@ struct Fixture {
     }
 };
 
+void projectileFields() {
+    Fixture f;
+    // Exercise the last two records and both halves of the target mask.
+    f.allocate(62, 21, 0);
+    f.m.putWord(pellet(62) + 0x1b0, 0x80d00000);
+    assert(!intercept(f.cpu));
+    f.allocate(63, 21, 1);
+    assert(!intercept(f.cpu));
+    assert(f.contact(63, 3, 1) && f.contact(62, 2, 63));
+    for (unsigned i : {62, 63}) {
+        assert(f.m.word(pellet(i) + 0x1b4) == 1);
+        assert(f.m.word(pellet(i) + 0x1b8) == 2);
+        assert(f.m.word(pellet(i) + 0x1bc) == 0x80000000);
+    }
+    assert(f.m.word(pellet(62) + 0x1b0) == 0x80d00000);
+    assert(f.m.word(pellet(63) - 16) == Factory + 0x20);
+    assert(!f.m.word(pellet(63) + 448));
+}
+
 void registration() {
+    projectileFields();
     Fixture f;
     f.fire(0, 1, 21, Player + 0x5000);
     f.prepare(0, 1);
-    assert(!intercept(f.cpu) && !f.m.word(pellet(0) + Shot));
+    assert(!intercept(f.cpu) && !f.m.word(pellet(0) + 0x1b4));
     for (unsigned type : {5, 15, 18}) {
         f.fire(1, 1, type);
         assert(f.contact(1, 2)); // an ally's shotgun owns count 1
@@ -135,7 +158,7 @@ void registration() {
     assert(!f.contact(17, 1));
     // A new actor in the same slot has independent credit.
     f.cpu.pc = f.cpu.lr = SoldierCreated;
-    f.cpu.gpr[29] = Soldiers;
+    f.cpu.gpr[29] = SoldierFactory;
     f.cpu.gpr[3] = actor(63);
     assert(!intercept(f.cpu) && f.contact(8, 3, 63));
     assert(!f.contact(9, 1, 0));
@@ -176,7 +199,7 @@ void guards() {
     }
     f.allocate(0, 22, 0);
     f.m.putWord(Stack + 12, 0);
-    assert(!intercept(cpu) && !f.m.word(pellet(0) + Shot));
+    assert(!intercept(cpu) && !f.m.word(pellet(0) + 0x1b4));
     f.prepare(0, 2);
     assert(!intercept(cpu) && counters.untracked == 1);
     f.fire(0);
@@ -198,9 +221,9 @@ void guards() {
     cpu.gpr[29] = 0x817ffffc;
     assert(!intercept(cpu));
     cpu.gpr[29] = pellet(0);
-    f.m.putWord(Soldiers + 12, ~0u);
+    f.m.putWord(SoldierFactory + 12, ~0u);
     assert(!intercept(cpu));
-    f.m.putWord(Soldiers + 12, 0x2000);
+    f.m.putWord(SoldierFactory + 12, 0x2000);
     enabled = false;
     assert(!intercept(cpu));
     enabled = true;
@@ -208,7 +231,7 @@ void guards() {
     assert(!intercept(cpu));
     f.session.logical = 100;
     play::session = nullptr;
-    assert(!intercept(cpu) && !f.m.word(pellet(0) + Targets));
+    assert(!intercept(cpu) && !f.m.word(pellet(0) + 0x1b8));
 }
 
 #ifdef CHECK_GAME_MODULE
@@ -235,7 +258,10 @@ void translated(const char *file) {
             case 0x8017c164: cpu.gpr[3] = bonus; break;  // completed bonus objectives
             case 0x8017c15c: cpu.gpr[3] = 2; break;      // available bonus objectives
             case 0x8017c0e4: cpu.gpr[3] = 1; break;      // completed objectives
-            case 0x8028b418: break; // synthetic pool allocation supplied in r3
+            case 0x8028b418: // Substitute the allocation inside the translated factory wrapper.
+                assert(cpu.gpr[3] == Factory + 0x10);
+                cpu.gpr[3] = pellet(cpu.gpr[25]);
+                break;
             default:
                 assert(module->dispatch(&cpu, cpu.pc) && !cpu.exception);
                 continue;
@@ -263,10 +289,17 @@ void translated(const char *file) {
     auto shot = [&](unsigned type) {
         call(0x8016d9f4, 1); // Set_shotsFired
         for (unsigned i = 0; i < (type == 22 ? 12u : 1u); ++i) {
-            begin(0x801501a0);
             f.allocate(i, type, i);
-            cpu.pc = 0x801501a0;
+            m.putWord(Stack + 12, 0);
+            begin(0x80150154);
+            cpu.gpr[1] = Stack + 8;
+            cpu.gpr[3] = Factory;
+            cpu.gpr[5] = 1; // projectile
+            cpu.gpr[25] = i;
+            cpu.gpr[27] = i ? pellet(i - 1) : 0;
+            cpu.gpr[28] = Player;
             assert(run() == pellet(i));
+            assert(cpu.gpr[1] == Stack + 8 && m.word(Stack + 12) == Stop);
         }
     };
     auto hit = [&](unsigned i, unsigned count) {

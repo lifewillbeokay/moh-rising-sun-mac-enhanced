@@ -426,7 +426,7 @@ template <class Guest> bool kitchen(Guest &cpu, Memory m) {
     // paired return, consuming the marker before dispatching any event.
     constexpr unsigned Loading = 0x444f4f52;
     if (cpu.pc == MatrixDelta) {
-        if (cpu.gpr[3] != 0x802f80c8 || cpu.gpr[4] != sp + 8 || cpu.gpr[5] != matrix)
+        if (cpu.gpr[3] != layout::player::GameSettings || cpu.gpr[4] != sp + 8 || cpu.gpr[5] != matrix)
             return false;
         for (unsigned i = 0; i < 12; ++i)
             m.putWord(matrix + 16 * (i / 3) + 4 * (i % 3), m.word(p + 12 + 4 * i));
@@ -499,7 +499,7 @@ template <class Guest> bool intercept(Guest &cpu) {
         cpu.exception)
         return false;
     Memory m{cpu.ram};
-    if (m.word(0x802c1b3c) != 1 || m.word(0x802c1b30))
+    if (m.word(layout::player::PlayerCount) != 1 || m.word(layout::player::Multiplayer))
         return false;
     const auto progress = m.progress();
     if (progress.mission != 1)

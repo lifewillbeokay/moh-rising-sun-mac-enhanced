@@ -6,13 +6,15 @@
 
 namespace enhanced::companions {
 using navigation::floorHeight;
+using npc::BuddyFollow;
 
 // GR8E69 rev 0, CBuddyFollowBehavior. Only the six missions with BuddyFollow.
 constexpr Address Enable = 0x800e5230, Disable = 0x800e5278, Bump = 0x800e5698,
                   CoverScore = 0x800f11fc, MovePoint = 0x800fb630, WalkResult = 0x800fb63c,
                   ScoredDistance = 0x800e55f4, Vision = 0x800d88a4, Follow = 0x802c3458,
-                  Clock = navigation::AIClock, FirstAI = navigation::FirstActor, Offset = 0xc68,
-                  Rifle = 0xc10, Cover = 0xd10;
+                  Clock = navigation::AIClock, FirstAI = navigation::FirstActor;
+constexpr Address Offset = offsetof(npc::SoldierAI, follow), Rifle = offsetof(npc::SoldierAI, rifle),
+                  Cover = offsetof(npc::SoldierAI, cover);
 constexpr bool boundary(Address pc) {
     return pc == Enable || pc == Disable || pc == Bump || pc == ScoredDistance ||
            pc == CoverScore || pc == MovePoint || pc == navigation::Retreat;
@@ -25,10 +27,10 @@ struct Counters {
 inline Counters counters;
 
 inline bool buddy(Memory m, Address ai) {
-    if (!Memory::contains(ai, Offset + 72) || m.word(ai + Offset) != ai ||
-        m.word(ai + Offset + 12) != 0x802e7d28 || m.word(ai + 0x598) >> 16 != 0x0104)
+    if (!Memory::contains(ai, Offset + sizeof(BuddyFollow)) || m.word(ai + Offset + npc::Owner) != ai ||
+        m.word(ai + Offset + npc::Table) != 0x802e7d28 || m.word(ai + npc::Team) >> 16 != 0x0104)
         return false;
-    const auto script = m.word(ai + 12), follow = m.word(Follow);
+    const auto script = m.word(ai + npc::ScriptObject), follow = m.word(Follow);
     return Memory::contains(script, 48) && m.word(script + 36) != ~0u &&
            Memory::contains(follow, 48) && m.word(follow + 36) != ~0u &&
            progression::named(m, m.word(follow) + 8, "BuddyFollow");
@@ -68,10 +70,10 @@ inline bool joined(const navigation::Mesh &mesh, Address start, Address goal, Po
 // Reject gaps in the walkable surface, even if the far endpoint is valid.
 inline bool sidestep(Memory m, Observation &o, Point player, float now, bool retry = false) {
     navigation::Mesh mesh{m};
-    auto start = m.word(o.ai + 0x244);
-    const auto actor = navigation::read(m, o.ai + 0x30);
+    auto start = m.word(o.ai + offsetof(npc::Object, path.currentNode));
+    const auto actor = navigation::read(m, o.ai + npc::Position);
     const float gap = xy(actor, player);
-    if (!mesh.valid() || !mesh.enabled(start) || !m.word(o.ai + 0x258) ||
+    if (!mesh.valid() || !mesh.enabled(start) || !m.word(o.ai + npc::OnNetwork) ||
         !actor.valid() || !player.valid() || gap < 0.05f || navigation::distance(actor, player) >= 5.95f ||
         !mesh.inside(start, actor))
         return false;
@@ -127,17 +129,17 @@ inline bool obstructs(Memory m, Address player, Address ai) {
     // The same world-space camera rows used by the first-person weapon.
     auto eye = navigation::read(m, player + 0x11d0);
     auto front = navigation::read(m, player + 0x11b0);
-    auto feet = navigation::read(m, ai + 0x30);
+    auto feet = navigation::read(m, ai + npc::Position);
     if (!blocks(eye, front, feet, 5.5f))
         return false;
     // Stop at the first soldier, including an enemy in front of this buddy.
     auto obj = m.word(FirstAI);
-    for (unsigned i = 0; obj && i < 128; ++i, obj = m.word(obj)) {
-        if (!Memory::contains(obj, 0x59c))
+    for (unsigned i = 0; obj && i < 128; ++i, obj = m.word(obj + npc::NextGlobal)) {
+        if (!Memory::contains(obj, npc::IdentityEnd))
             return false;
-        if (obj == ai || ((m.word(obj + 0x598) >> 16) & 255) != 4)
+        if (obj == ai || ((m.word(obj + npc::Team) >> 16) & 255) != 4)
             continue;
-        auto other = navigation::read(m, obj + 0x30);
+        auto other = navigation::read(m, obj + npc::Position);
         if (xy(eye, other) < xy(eye, feet) && blocks(eye, front, other, 5.5f))
             return false;
     }
@@ -146,28 +148,28 @@ inline bool obstructs(Memory m, Address player, Address ai) {
 
 template <class Guest>
 bool contact(Guest &cpu, Memory m, Address a, Observation &o, Point player, float now) {
-    if (!m.word(a + 8)) {
+    if (!m.word(a + npc::Enabled)) {
         // The stock function would set movingAway even though no event is sent.
-        m.putWord(a + 0x40, 0);
-        m.put(a + 0x44, 0);
+        m.putWord(a + npc::MovingAway, 0);
+        m.put(a + npc::MoveExpiry, 0);
         cpu.pc = cpu.lr;
         return true;
     }
-    if (m.word(a + 0x40) && !(m.number(a + 0x44) >= now)) {
-        m.putWord(a + 0x40, 0);
+    if (m.word(a + npc::MovingAway) && !(m.number(a + npc::MoveExpiry) >= now)) {
+        m.putWord(a + npc::MovingAway, 0);
         ++counters.expired;
     }
-    const auto actor = navigation::read(m, o.ai + 0x30);
-    if (!m.word(a + 0x40) || now - o.contact > 0.5f || xy(actor, o.anchor) >= 0.35f) {
+    const auto actor = navigation::read(m, o.ai + npc::Position);
+    if (!m.word(a + npc::MovingAway) || now - o.contact > 0.5f || xy(actor, o.anchor) >= 0.35f) {
         o.anchor = actor;
         o.stuckSince = now;
         o.attempts = 0;
     }
     o.contact = now;
-    const auto active = m.word(o.ai + 0x378), cookie = m.word(o.ai + 0x594);
+    const auto active = m.word(o.ai + npc::CurrentBehavior), cookie = m.word(o.ai + npc::Cookie);
     const bool walking = active == a && (cookie == 7 || cookie == 8);
-    if (now - o.stuckSince < 1.25f || o.attempts >= 2 || m.word(a + 0x28) ||
-        m.word(o.ai + 16) != 3 || (active && !walking) || m.word(o.ai + 0x37c) ||
+    if (now - o.stuckSince < 1.25f || o.attempts >= 2 || m.word(a + npc::CantReach) ||
+        m.word(o.ai + npc::State) != 3 || (active && !walking) || m.word(o.ai + npc::NextBehavior) ||
         xy(actor, player) > 1.6f)
         return false;
     o.stuckSince = now;
@@ -177,10 +179,10 @@ bool contact(Guest &cpu, Memory m, Address a, Observation &o, Point player, floa
     ++counters.retries;
     // Event 297 reissues a retreat only for the two retreat cookies. Idle
     // followers need their own normal behavior reconsideration (268).
-    cpu.gpr[3] = walking ? m.word(Follow) : m.word(o.ai + 12);
+    cpu.gpr[3] = walking ? m.word(Follow) : m.word(o.ai + npc::ScriptObject);
     cpu.gpr[4] = walking ? 297 : 268;
     cpu.gpr[5] = 0;
-    cpu.gpr[6] = walking ? m.word(o.ai + 12) : 0;
+    cpu.gpr[6] = walking ? m.word(o.ai + npc::ScriptObject) : 0;
     cpu.gpr[7] = 1;
     cpu.pc = progression::Trigger;
     return true;
@@ -193,14 +195,15 @@ void arrival(Guest &cpu, Memory m, Address a, Observation &o, Point player, floa
     const auto previous = o.follow;
     o.follow = {};
     const auto ai = o.ai;
-    if (!m.word(a + 8) || !player.valid())
+    if (!m.word(a + npc::Enabled) || !player.valid())
         return;
     o.follow = {player, now, 0, now > previous.time && previous.nearby(player, now)};
-    if (m.word(a + 0x24) || m.word(a + 0x28) || m.word(a + 0x40) ||
-        m.word(ai + 16) != 3 || m.word(ai + 0x378) != a || m.word(ai + 0x37c) ||
-        m.word(ai + 0x594) != 2)
+    if (m.word(a + offsetof(BuddyFollow, stopped)) || m.word(a + npc::CantReach) || m.word(a + npc::MovingAway) ||
+        m.word(ai + npc::State) != 3 || m.word(ai + npc::CurrentBehavior) != a || m.word(ai + npc::NextBehavior) ||
+        m.word(ai + npc::Cookie) != 2)
         return;
-    const float stop = m.number(a + 0x14), restart = m.number(a + 0x18);
+    const float stop = m.number(a + offsetof(BuddyFollow, stopDistance));
+    const float restart = m.number(a + offsetof(BuddyFollow, moveThreshold));
     const float gap = static_cast<float>(cpu.fpr[1]);
     if (!(stop > 0 && restart > stop && std::isfinite(restart) && gap >= 0 && std::isfinite(gap)))
         return;
@@ -217,75 +220,81 @@ void arrival(Guest &cpu, Memory m, Address a, Observation &o, Point player, floa
 // A generic vector move can also be a mission order. Only recognize
 // the position of the current, non-directed enemy gunfire report.
 inline bool investigating(Memory m, Address ai, Point goal) {
-    const auto top = m.word(ai + 0xb84);
-    const auto offset = top - (ai + 0x7c0);
-    return !m.word(ai + 0x378) && offset < 15 * 0x40 && offset % 0x40 == 0 && m.word(top) &&
-           m.word(top + 0x20) == 6 && !(m.word(top + 0x28) >> 24) &&
-           Memory::contains(m.word(top + 0x24), 48) &&
-           navigation::distance(navigation::read(m, top + 16), goal) < 0.01f;
+    const auto top = m.word(ai + offsetof(npc::SoldierAI, threats.mostImportant));
+    const Address offset = top - (ai + offsetof(npc::SoldierAI, threats.slots));
+    return !m.word(ai + npc::CurrentBehavior) && offset < sizeof(npc::ThreatEvaluation::slots) &&
+           offset % sizeof(npc::ThreatSlot) == 0 && m.word(top + offsetof(npc::ThreatSlot, used)) &&
+           m.word(top + offsetof(npc::ThreatSlot, threat.type)) == 6 &&
+           !(m.word(top + offsetof(npc::ThreatSlot, threat.directed)) >> 24) &&
+           Memory::contains(m.word(top + offsetof(npc::ThreatSlot, threat.source)), 48) &&
+           navigation::distance(navigation::read(m, top + offsetof(npc::ThreatSlot, threat.position)), goal) < 0.01f;
 }
 
 template <class Guest>
 bool tactics(Guest &cpu, Memory m, const Observation &o, Address p, Point player, float now) {
     const auto ai = o.ai, a = ai + Offset;
     // Only the enabled BuddyFollow moving zone owned by the live player.
-    if (!m.word(a + 8) || !m.onFoot(p) || !player.valid() ||
-        m.word(ai + 0x344) != 1 || m.word(ai + 0x360) != p)
+    if (!m.word(a + npc::Enabled) || !m.onFoot(p) || !player.valid() ||
+        m.word(ai + offsetof(npc::Object, zoneMode)) != 1 || m.word(ai + offsetof(npc::Object, zoneNode)) != p)
         return false;
-    const auto state = m.word(ai + 16);
-    const float stop = m.number(a + 0x14), start = m.number(a + 0x18), attack = m.number(a + 0x1c);
+    const auto state = m.word(ai + npc::State);
+    const float stop = m.number(a + offsetof(BuddyFollow, stopDistance));
+    const float start = m.number(a + offsetof(BuddyFollow, moveThreshold));
+    const float attack = m.number(a + offsetof(BuddyFollow, breakOffAttackDistance));
     if (!(stop > 0 && start > stop && attack >= start && std::isfinite(attack)))
         return false;
-    const float radius = m.number(ai + 0x364);
+    const float radius = m.number(ai + offsetof(npc::Object, zoneRadius));
     if (cpu.pc == CoverScore) {
         // On combat entry cover can score before BuddyFollow updates
         // GetStartDistance. Match that pending radius, then run the game's
         // entire cover search (including protection and availability).
         const auto cv = ai + Cover;
         if (cpu.lr == 0x800e28c4 && state == 4 && radius == start && attack > start &&
-            Memory::contains(cv, 0x54) && m.word(cv) == ai && m.word(cv + 8) &&
-            m.word(cv + 12) == 0x802e8180 && !m.word(cv + 0x18) && !m.word(cv + 0x50)) {
-            m.put(ai + 0x364, attack);
+            Memory::contains(cv, sizeof(npc::Cover)) && m.word(cv + npc::Owner) == ai &&
+            m.word(cv + npc::Enabled) && m.word(cv + npc::Table) == 0x802e8180 &&
+            !m.word(cv + offsetof(npc::Cover, coverScript)) && !m.word(cv + offsetof(npc::Cover, forced))) {
+            m.put(ai + offsetof(npc::Object, zoneRadius), attack);
             ++counters.coverZones;
         }
         return false;
     }
 
     // AIStartAStarPathWalkToMovePoint, before starting a fresh walk.
-    const auto sp = cpu.gpr[1], dest = m.word(ai + 0x1e8);
+    const auto sp = cpu.gpr[1], dest = m.word(ai + offsetof(npc::Object, move.scriptPosition));
     if (cpu.lr != MovePoint || !Memory::contains(sp, 40) || m.word(sp + 36) != 0x800f6590 ||
-        !Memory::contains(dest, 12) || !m.word(ai + 0x258) || m.word(ai + 0x1ec) ||
-        m.word(ai + 0x594) || m.word(ai + 0x37c) || !m.word(a + 0x24) ||
-        m.word(a + 0x28) || m.word(a + 0x40) || !o.follow.stationary ||
+        !Memory::contains(dest, sizeof(npc::XYZ)) || !m.word(ai + npc::OnNetwork) || m.word(ai + npc::WalkType) ||
+        m.word(ai + npc::Cookie) || m.word(ai + npc::NextBehavior) || !m.word(a + offsetof(BuddyFollow, stopped)) ||
+        m.word(a + npc::CantReach) || m.word(a + npc::MovingAway) || !o.follow.stationary ||
         !o.follow.nearby(player, now) || radius != (state == 4 ? attack : start))
         return false;
-    const auto goal = navigation::read(m, dest), actor = navigation::read(m, ai + 0x30);
-    const float arrival = m.number(ai + 0x1e4);
+    const auto goal = navigation::read(m, dest), actor = navigation::read(m, ai + npc::Position);
+    const float arrival = m.number(ai + offsetof(npc::Object, move.arrivalDistance));
     // PathWalkStep can finish within arrival + 0.5. Decline only if even
     // the nearest successful endpoint is beyond the follow recall line.
     if (!goal.valid() || !actor.valid() || xy(actor, player) > radius ||
         !(arrival > 0 && xy(goal, player) > radius + arrival + 0.5f))
         return false;
 
-    const auto type = m.word(ai + 0x1e0), target = m.word(ai + 0xb4);
+    const auto type = m.word(ai + offsetof(npc::Object, move.movePointType));
+    const auto target = m.word(ai + offsetof(npc::Object, targetAI));
     // A soldier can remember the last enemy after leaving combat.
     // Preserve scripted targets and other actors. A visible enemy
     // also takes priority over the investigation filter.
-    if (m.word(ai + 0xb0) || m.word(ai + 0xb8) ||
-        (target && (!Memory::contains(target, 0x59c) || m.word(target + 0x598) >> 16 != 0x0204)))
+    if (m.word(ai + offsetof(npc::Object, nonAI)) || m.word(ai + offsetof(npc::Object, targetScript)) ||
+        (target && (!Memory::contains(target, npc::IdentityEnd) || m.word(target + npc::Team) >> 16 != 0x0204)))
         return false;
-    if (state == 3 && type == 11 && !cpu.gpr[30] && (!target || !m.word(ai + 0xd8)) &&
+    if (state == 3 && type == 11 && !cpu.gpr[30] && (!target || !m.word(ai + offsetof(npc::Object, visible))) &&
         investigating(m, ai, goal)) {
         ++counters.investigations;
-    } else if (state == 4 && type == 2 && !cpu.gpr[30] && target && !m.word(ai + 0x378) &&
-               !m.word(ai + 0xd8) && m.word(ai + 0xd4) &&
-               navigation::distance(navigation::read(m, ai + 0xc0), goal) < 0.01f) {
+    } else if (state == 4 && type == 2 && !cpu.gpr[30] && target && !m.word(ai + npc::CurrentBehavior) &&
+               !m.word(ai + offsetof(npc::Object, visible)) && m.word(ai + offsetof(npc::Object, lastSeenSet)) &&
+               navigation::distance(navigation::read(m, ai + offsetof(npc::Object, lastSeenPosition)), goal) < 0.01f) {
         // UpdateArbitraryPoint follows a live target or its last seen
         // position. Only the latter is a fixed destination we can reject.
         ++counters.pursuits;
     } else if (state == 4 && type == 3 && cpu.gpr[30] == 1 && target &&
-               m.word(ai + 0x378) == ai + Rifle && m.word(ai + Rifle) == ai &&
-               m.word(ai + Rifle + 12) == 0x802e7ea0) {
+               m.word(ai + npc::CurrentBehavior) == ai + Rifle &&
+               m.word(ai + Rifle + npc::Owner) == ai && m.word(ai + Rifle + npc::Table) == 0x802e7ea0) {
         ++counters.advances;
     } else {
         return false;
@@ -303,18 +312,18 @@ bool tactics(Guest &cpu, Memory m, const Observation &o, Address p, Point player
 constexpr unsigned Checking = 0x52535649;
 template <class Guest>
 bool aim(Guest &cpu, Memory m, Address a, Observation &o, Address p, float now) {
-    const auto ai = o.ai, soldier = m.word(ai + 8);
-    if (!(m.word(p + 0xd44) & 0x08000000) ||
-        !m.word(a + 8) || m.word(a + 0x28) || m.word(a + 0x40) || m.word(ai + 16) != 3 ||
-        m.word(ai + 0x378) || m.word(ai + 0x37c) ||
-        !Memory::contains(soldier, 0x1050) || !Memory::contains(m.word(0x803e6d90), 4)) {
+    const auto ai = o.ai, soldier = m.word(ai + npc::SceneNode);
+    if (!(m.pathFlags(p) & 0x08000000) ||
+        !m.word(a + npc::Enabled) || m.word(a + npc::CantReach) || m.word(a + npc::MovingAway) ||
+        m.word(ai + npc::State) != 3 || m.word(ai + npc::CurrentBehavior) || m.word(ai + npc::NextBehavior) ||
+        !Memory::contains(soldier, npc::SphereEnd) || !Memory::contains(m.word(layout::player::Scene), 4)) {
         o.dwell = -1;
         return false;
     }
     if (now < o.cooldown) {
         // Briefly suppress ordinary follow at the chosen spot while the
         // player is still sighted. Only this follow score sees the override.
-        if (navigation::distance(navigation::read(m, ai + 0x30), o.destination) < 0.65f)
+        if (navigation::distance(navigation::read(m, ai + npc::Position), o.destination) < 0.65f)
             cpu.fpr[1] = 0;
         return false;
     }
@@ -328,14 +337,14 @@ bool aim(Guest &cpu, Memory m, Address a, Observation &o, Address p, float now) 
     if (now - o.dwell < 0.4f)
         return false;
     o.dwell = -1;
-    auto chest = navigation::read(m, soldier + 0x1040);
-    if (!chest.valid() || navigation::distance(chest, navigation::read(m, ai + 0x30)) > 2)
+    auto chest = navigation::read(m, soldier + offsetof(npc::SoldierObject, world2.center));
+    if (!chest.valid() || navigation::distance(chest, navigation::read(m, ai + npc::Position)) > 2)
         return false;
     cpu.gpr[28] = Checking;
     cpu.gpr[29] = ~Checking;
     cpu.fpr[30] = cpu.fpr[1];
     cpu.gpr[3] = p + 0x11d0;
-    cpu.gpr[4] = soldier + 0x1040;
+    cpu.gpr[4] = soldier + offsetof(npc::SoldierObject, world2.center);
     cpu.gpr[5] = p;
     cpu.gpr[6] = soldier;
     cpu.pc = Vision;
@@ -357,7 +366,7 @@ template <class Guest> bool intercept(Guest &cpu) {
     Memory m{cpu.ram};
     const auto progress = m.progress();
     const auto p = m.player(), level = progress.level;
-    if (!p || m.word(0x802c1b30) || progress.mission != 1 ||
+    if (!p || m.word(layout::player::Multiplayer) || progress.mission != 1 ||
         !(level == 3 || level == 4 || level == 5 || level == 7 || level == 8 || level == 9))
         return false;
     const bool tactical = cpu.pc == CoverScore || cpu.pc == MovePoint;
@@ -371,16 +380,16 @@ template <class Guest> bool intercept(Guest &cpu) {
     const float now = m.number(Clock);
     if (!buddy(m, ai) || !std::isfinite(now) || now < 0)
         return false;
-    auto &o = squad.observe(ai, m.word(m.word(ai + 12) + 36), now, play::session->motionEpoch);
-    const Point player = navigation::read(m, p + 0x80);
+    auto &o = squad.observe(ai, m.word(m.word(ai + npc::ScriptObject) + 36), now, play::session->motionEpoch);
+    const Point player = navigation::read(m, p + layout::player::WorldPosition);
     if (tactical)
         return tactics(cpu, m, o, p, player, now);
     if (cpu.pc == Disable || cpu.pc == Enable) {
-        if (cpu.pc == Disable || !m.word(a + 8)) {
+        if (cpu.pc == Disable || !m.word(a + npc::Enabled)) {
             o = {};
             if (retryEnabled) {
-                m.putWord(a + 0x40, 0);
-                m.put(a + 0x44, 0);
+                m.putWord(a + npc::MovingAway, 0);
+                m.put(a + npc::MoveExpiry, 0);
             }
         }
     } else if (cpu.pc == Bump && retryEnabled) {
@@ -398,20 +407,20 @@ template <class Guest> bool intercept(Guest &cpu) {
     } else if (visionResult && yieldEnabled) {
         if (!cpu.gpr[3] && sidestep(m, o, player, now)) {
             // Let the original scoring, priority and start logic run.
-            m.putWord(a + 0x40, 1);
-            m.put(a + 0x44, now + 1.5f);
+            m.putWord(a + npc::MovingAway, 1);
+            m.put(a + npc::MoveExpiry, now + 1.5f);
             o.cooldown = now + 2.5f;
             ++counters.yields;
         }
     } else if (cpu.pc == navigation::Retreat && now < o.until && cpu.lr == 0x800dcbc8 &&
                cpu.gpr[31] == p && !cpu.gpr[5] && cpu.fpr[1] == 6 &&
                Memory::contains(cpu.gpr[1], 0x48) && m.word(cpu.gpr[1] + 0x44) == 0x800fbd00 &&
-               Memory::contains(cpu.gpr[26], 12) && m.word(a + 0x40)) {
+               Memory::contains(cpu.gpr[26], sizeof(npc::XYZ)) && m.word(a + npc::MovingAway)) {
         // Consume only the original six-unit move-point request. The game
         // still walks the route, handles collisions and reports completion.
         // The event can be delayed. Re-check from the current position so
         // a new occupant cannot be walked through on a stale reservation.
-        const auto actor = navigation::read(m, ai + 0x30);
+        const auto actor = navigation::read(m, ai + npc::Position);
         if (navigation::freeSpace(m, ai, actor, o.destination, now) < 0 ||
             !scenery::clearPath(m, actor, o.destination, navigation::soldierRadius(m, ai))) {
             o.until = 0;
