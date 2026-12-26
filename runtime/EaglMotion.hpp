@@ -24,13 +24,14 @@ struct ViewHistory {
     ObjectHistory objects;
     EffectHistory effects;
     std::vector<Move> moves;
-    unsigned tick = 0, limit = 0;
+    unsigned tick = 0, limit = 0, fogQuads = 0;
     unsigned costUs = 0, pairUs = 0, pairCooldown = 0;
     bool pairOverrun = false, panel60 = false;
     motion::RefreshDrift drift;
 
     void start(unsigned update, unsigned hz) {
         moves.clear();
+        fogQuads = 0;
         const bool reset = !hz || !update || !history.last || update != history.last + 1;
         objects.start(reset);
         effects.start(reset);
@@ -145,6 +146,14 @@ struct ViewHistory {
         unsigned perView = us / (views + 1);
         costUs = std::max(perView, (costUs * 7 + perView) / 8);
     }
+    // A few hundred overlapping smoke quads can exhaust the two-view
+    // budget. Once even a complete pair fits the single-view allowance,
+    // retry independent motion instead of holding a stale smoke estimate.
+    bool denseFog() const { return panel60 && fogQuads >= 256; }
+    unsigned independentUs() const {
+        return denseFog() && pairUs && !pairCooldown ? std::min(costUs, pairUs) : costUs;
+    }
+    bool shareFog() const { return denseFog() && independentUs() > 15000; }
     unsigned finish(bool complete, bool verify = false, bool shareable = false) {
         const bool waiting = pairCooldown != 0;
         if (waiting)
@@ -179,7 +188,7 @@ struct ViewHistory {
         if (shareable && !verify && limit == 1)
             return !waiting && costUs <= 20000;
         unsigned count = limit;
-        while (!verify && count && costUs > 30000 / (count + 1))
+        while (!verify && count && independentUs() > 30000 / (count + 1))
             --count;
         return count;
     }

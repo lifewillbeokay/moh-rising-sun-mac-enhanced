@@ -205,3 +205,53 @@ void effectViews(bool paired) {
     assert(copyResolved(*scene, pixels));
     assert(lit(48, 8) && !lit(32, 8) && lit(48, 24) && !lit(32, 24));
 }
+
+void fogParticleChannels(Fixture &f, Mesh &mesh, Draw fog, unsigned side, std::vector<uint32_t> &pixels) {
+    SceneStats stats{};
+    // A passing alpha test routes the same quad through the general
+    // material. Compare RGBA at 1x so discard cannot affect MSAA
+    // coverage. Exercise transformed UVs and both fog calculations.
+    auto fogScene = makeScene({side, side, 1});
+    std::vector<uint32_t> reference(pixels.size());
+    fog.fog = true;
+    fog.fogRGBA = 0x204060ff;
+    fog.fogStart = -.25f;
+    fog.fogEnd = 2;
+    fog.layers[0].uv[3] = -.125f;
+    fog.alphaFunc = 7;
+    for (float z : {0.f, -.01f}) {
+        fog.projection[4] = z;
+        fog.testAlpha = true;
+        assert(fogScene && begin(*fogScene) && encode(*fogScene, mesh, fog, f.ram));
+        assert(finish(*fogScene, stats, reference));
+        fog.testAlpha = false;
+        assert(begin(*fogScene) && encode(*fogScene, mesh, fog, f.ram));
+        assert(finish(*fogScene, stats, pixels) && pixels == reference);
+        assert(pixels.front() != pixels.back());
+    }
+}
+
+void fogBudget() {
+    // At Guadalcanal's mounted gun the fogged batches contain a few
+    // hundred quads and a single scene can cost more than 15 ms.
+    ViewHistory smoke;
+    smoke.start(1, 60);
+    smoke.fogQuads = 500;
+    smoke.timing(30000, 1);
+    assert(!smoke.shareFog());
+    smoke.timing(17114, 0);
+    assert(smoke.shareFog());
+    smoke.start(2, 60);
+    assert(!smoke.shareFog() && !smoke.fogQuads);
+    smoke.fogQuads = 255;
+    assert(!smoke.shareFog());
+    ++smoke.fogQuads;
+    assert(smoke.shareFog());
+    smoke.timing(19200, 1, true);
+    assert(smoke.shareFog());
+    smoke.timing(14900, 1, true);
+    assert(!smoke.shareFog() && smoke.independentUs() == 14900 && smoke.costUs == 17114);
+    smoke.start(3, 120);
+    smoke.fogQuads = 500;
+    assert(!smoke.shareFog());
+}
