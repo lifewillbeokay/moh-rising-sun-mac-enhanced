@@ -33,6 +33,11 @@ struct Sampler {
     unsigned u = 0, v = 0, filter = 0, mip = 0;
     float bias = 0;
     bool operator==(const Sampler &) const = default;
+    unsigned anisotropy(int setting) const {
+        if (setting >= 1 && setting <= 4 && mip && filter >= 2)
+            return 1u << setting;
+        return filter == 3 ? 4u : 1u;
+    }
 };
 struct Layer {
     Image image;

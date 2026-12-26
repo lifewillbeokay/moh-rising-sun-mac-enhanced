@@ -355,7 +355,8 @@ Pad readPad(GCExtendedGamepad *p) {
         return;
     const auto &in = session->input;
     [NSUserDefaults.standardUserDefaults setObject:@{
-        @"scale" : @(session->scale),
+        @"scale" : @(session->scale.load()),
+        @"anisotropy" : @(session->anisotropy.load()),
         @"autoPause" : @(session->autoPause),
         @"timing" : @(int(session->timing.load())),
         @"filterMedia" : @(session->filterMedia.load()),
@@ -395,6 +396,13 @@ Pad readPad(GCExtendedGamepad *p) {
         [self drawOptions];
 }
 
+- (int)fittedScale {
+    NSView *view = window.contentView;
+    if (!view)
+        return session->scale.load();
+    NSSize size = [view convertRectToBacking:view.bounds].size;
+    return Options::fitWindow(size.width, size.height, session->aspect);
+}
 - (void)applyScale:(int)scale {
     session->scale = scale;
     setDisplay(*session);
@@ -479,7 +487,7 @@ Pad readPad(GCExtendedGamepad *p) {
         return @[
             @[
                 @"Render resolution",
-                [NSString stringWithFormat:@"%d×   ·   %d × %d", session->scale,
+                [NSString stringWithFormat:@"%d×   ·   %d × %d", session->scale.load(),
                                            session->scale * 640, session->scale * 528]
             ],
             @[ @"Show FPS", session->showFPS ? @"On" : @"Off" ],
@@ -497,6 +505,8 @@ Pad readPad(GCExtendedGamepad *p) {
             @[ @"Pause on focus loss", session->autoPause ? @"On" : @"Off" ],
             @[ @"Game timing", @[ @"Original", @"Enhanced", @"Performance" ][int(session->timing.load())] ],
             @[ @"Movies & loading art", session->filterMedia ? @"Bicubic" : @"Original" ],
+            @[ @"Fit resolution to window", [NSString stringWithFormat:@"Apply %d×", [self fittedScale]] ],
+            @[ @"Anisotropic filtering", @[ @"Original", @"2×", @"4×", @"8×", @"16×" ][session->anisotropy.load()] ],
             @[ @"Smooth Motion", session->presentation == motion::Native ? @"Adaptive" : @"Off" ],
             @[ @"Renderer", nextDirectRenderer ? @"Direct · Experimental" : @"Reference" ]
         ][row];
@@ -773,6 +783,13 @@ Pad readPad(GCExtendedGamepad *p) {
             break;
         case 11:
             session->filterMedia = !session->filterMedia;
+            break;
+        case Options::FitWindow:
+            [self applyScale:[self fittedScale]];
+            break;
+        case Options::Anisotropy:
+            session->anisotropy = (session->anisotropy + 1) % 5;
+            setDisplay(*session);
             break;
         case Options::SmoothMotion:
             session->presentation = session->presentation == motion::Native ? motion::Direct : motion::Native;
@@ -1936,6 +1953,8 @@ void configure(Session &session) {
             session.fov = 110;
             session.input.native = true;
         }
+        if (const char *s = std::getenv("RISING_SUN_FILTER_TEST"))
+            session.anisotropy = std::clamp(std::atoi(s), 0, 4);
         if (const char *s = std::getenv("RISING_SUN_SCALE"))
             session.scale = std::clamp(std::atoi(s), 1, MaxScale);
         return;
@@ -1962,6 +1981,8 @@ void configure(Session &session) {
     session.dynamicHUD = [prefs[@"dynamic"] boolValue];
     session.aspect = std::clamp([prefs[@"aspect"] intValue], 0, 3);
     session.requestedAspect = session.aspect;
+    const int af = [prefs[@"anisotropy"] intValue];
+    session.anisotropy = af >= 0 && af <= 4 ? af : 0;
     session.samples = [prefs[@"samples"] intValue];
     if (session.samples != 2 && session.samples != 4)
         session.samples = 1;

@@ -4,6 +4,7 @@
 #include "EaglTexture.hpp"
 #include "EaglShader.hpp"
 #include "FreshLook.hpp"
+#include <mutex>
 #include <unordered_map>
 #include <vector>
 
@@ -80,6 +81,61 @@ struct Texture {
 enum class Program { General, Solid, Particle, FogParticle, Count };
 constexpr unsigned ProgramCount = static_cast<unsigned>(Program::Count);
 
+// Only immutable Direct recipes cross scene boundaries. This table has
+// one device, three sample counts and fixed RGBA8/Depth32 formats. No
+// textures, draws or transient render targets survive a new scene here.
+enum Recipe : unsigned {
+    ClearDepth, ClearPair, ResolvePair, BlendHistory, CopyRGB8, CopyHistory, Materials,
+    RecipeCount = Materials + 2 * ProgramCount * 6
+};
+
+struct PipelineBank {
+    std::mutex mutex;
+    id<MTLDevice> owner;
+    id<MTLLibrary> library;
+    id<MTLRenderPipelineState> states[3][RecipeCount]{};
+    PipelineStats stats;
+
+    id<MTLLibrary> source(id<MTLDevice> device, NSError **error) {
+        std::lock_guard lock(mutex);
+        if (device != owner) {
+            for (auto &bucket : states)
+                for (auto &pipeline : bucket)
+                    pipeline = nil;
+            library = nil;
+            owner = device;
+        }
+        if (!library)
+            library = [device newLibraryWithSource:[NSString stringWithUTF8String:shader]
+                                           options:nil error:error];
+        return library;
+    }
+
+    id<MTLRenderPipelineState> compile(id<MTLDevice> device, unsigned recipe,
+                                       MTLRenderPipelineDescriptor *desc, NSError **error) {
+        std::lock_guard lock(mutex);
+        auto count = desc.rasterSampleCount;
+        if (owner != device || (count != 1 && count != 2 && count != 4) || recipe >= RecipeCount)
+            return [device newRenderPipelineStateWithDescriptor:desc error:error];
+        auto &state = states[count / 2][recipe];
+        if (state) {
+            ++stats.hits;
+            return state;
+        }
+        state = [device newRenderPipelineStateWithDescriptor:desc error:error];
+        ++stats.builds;
+        return state;
+    }
+};
+static PipelineBank &bank() {
+    static PipelineBank shared;
+    return shared;
+}
+PipelineStats pipelineStats() {
+    std::lock_guard lock(bank().mutex);
+    return bank().stats;
+}
+
 // These vertices already include the emitter pose. Neither shader writes
 // depth or varies with the camera interpolation between the two views.
 constexpr bool sharedParticle(Program program) {
@@ -146,7 +202,8 @@ struct Scene {
     Blur previous{}, blur{};
     bool recording = false;
     id<MTLDepthStencilState> depths[16]{};
-    id<MTLSamplerState> samplers[3][3][3][3]{};
+    int filtering = 0;
+    id<MTLSamplerState> samplers[3][3][3][3][5]{};
     std::unordered_map<uint32_t, Texture> textures;
     size_t resident = 0;
     SceneStats stats;
@@ -245,7 +302,7 @@ struct Scene {
     id<MTLSamplerState> sampler(const Sampler &s) {
         if (s.u > 2 || s.v > 2 || !s.filter || s.filter > 3 || s.mip > 2)
             return nil;
-        auto &entry = samplers[s.u][s.v][s.filter - 1][s.mip];
+        auto &entry = samplers[s.u][s.v][s.filter - 1][s.mip][filtering];
         if (!entry) {
             constexpr MTLSamplerAddressMode wrap[] = {MTLSamplerAddressModeClampToEdge,
                 MTLSamplerAddressModeRepeat, MTLSamplerAddressModeMirrorRepeat};
@@ -256,9 +313,13 @@ struct Scene {
                                                            : MTLSamplerMinMagFilterLinear;
             desc.mipFilter = s.mip == 0 ? MTLSamplerMipFilterNotMipmapped :
                              s.mip == 1 ? MTLSamplerMipFilterNearest : MTLSamplerMipFilterLinear;
-            if (s.filter == 3)
-                desc.maxAnisotropy = 4;
+            desc.maxAnisotropy = s.anisotropy(filtering);
             entry = [device newSamplerStateWithDescriptor:desc];
+            if (entry && play::session && play::session->testing && std::getenv("RISING_SUN_FILTER_TEST")) {
+                const auto cache = pipelineStats();
+                std::fprintf(stderr, "[sampler-stats] mip=%u filter=%u af=%lu builds=%u hits=%u\n",
+                             s.mip, s.filter, (unsigned long)desc.maxAnisotropy, cache.builds, cache.hits);
+            }
         }
         return entry;
     }
@@ -293,7 +354,8 @@ struct Scene {
                     c.rgbBlendOperation = MTLBlendOperationReverseSubtract;
             }
             NSError *error = nil;
-            entry = [device newRenderPipelineStateWithDescriptor:p error:&error];
+            const auto recipe = Materials + (unsigned(program) + paired * ProgramCount) * 6 + blend;
+            entry = eagl::bank().compile(device, recipe, p, &error);
             if (!entry)
                 NSLog(@"EAGL pipeline %@", error);
         }
@@ -355,8 +417,7 @@ std::shared_ptr<Scene> makeScene(Surface size, CompareLevel compare, Output outp
         }
         s.queue = [s.device newCommandQueue];
         NSError *error = nil;
-        s.library = [s.device newLibraryWithSource:[NSString stringWithUTF8String:shader]
-                                           options:nil error:&error];
+        s.library = bank().source(s.device, &error);
         if (!s.library) {
             NSLog(@"EAGL shader %@", error);
             return {};
@@ -374,7 +435,7 @@ std::shared_ptr<Scene> makeScene(Surface size, CompareLevel compare, Output outp
         clear.colorAttachments[0].pixelFormat = MTLPixelFormatRGBA8Unorm;
         clear.colorAttachments[0].writeMask = MTLColorWriteMaskNone;
         if (clear.vertexFunction && s.depthState(7, true))
-            s.depthClear = [s.device newRenderPipelineStateWithDescriptor:clear error:nullptr];
+            s.depthClear = bank().compile(s.device, ClearDepth, clear, nullptr);
         const bool transient = output == Output::Private && s.depthClear &&
                                [s.device supportsFamily:MTLGPUFamilyApple1];
         const auto storage = transient ? MTLStorageModeMemoryless : MTLStorageModePrivate;
@@ -511,6 +572,9 @@ bool begin(Scene &s, unsigned tick, unsigned hz, bool verifyViews) {
     if (s.recording)
         return false;
     s.frame.clear();
+    // Capture the requested filtering once on the game thread. No AppKit
+    // or session access on the asynchronous preparation worker.
+    s.filtering = play::session ? std::clamp(play::session->anisotropy.load(), 0, 4) : 0;
     s.retire(s.next);
     s.uploads[s.next].used = 0;
     s.verifyViews = verifyViews && s.kind == Output::Private;
@@ -547,7 +611,7 @@ static id<MTLRenderPipelineState> historyPipeline(Scene &s, bool blend) {
         c.sourceRGBBlendFactor = MTLBlendFactorSourceAlpha;
         c.destinationRGBBlendFactor = MTLBlendFactorOneMinusSourceAlpha;
     }
-    return [s.device newRenderPipelineStateWithDescriptor:p error:nullptr];
+    return bank().compile(s.device, blend ? BlendHistory : s.size.trueColor ? CopyRGB8 : CopyHistory, p, nullptr);
 }
 
 // Two real 2x sample patterns share one render pass. Depth testing,
@@ -572,13 +636,13 @@ static bool preparePair(Scene &s) {
     pass.depthAttachmentPixelFormat = MTLPixelFormatDepth32Float;
     pass.colorAttachments[0].pixelFormat = color;
     pass.colorAttachments[0].writeMask = MTLColorWriteMaskNone;
-    pair.clear = [s.device newRenderPipelineStateWithDescriptor:pass error:nullptr];
+    pair.clear = bank().compile(s.device, ClearPair, pass, nullptr);
     auto resolve = [MTLRenderPipelineDescriptor new];
     resolve.vertexFunction = pass.vertexFunction;
     resolve.fragmentFunction = [s.library newFunctionWithName:@"resolvePair"];
     resolve.colorAttachments[0].pixelFormat = color;
     resolve.colorAttachments[1].pixelFormat = color;
-    pair.resolve = [s.device newRenderPipelineStateWithDescriptor:resolve error:nullptr];
+    pair.resolve = bank().compile(s.device, ResolvePair, resolve, nullptr);
     if (!pair.clear || !pair.resolve)
         return false;
     for (unsigned blend = 0; blend < std::size(pair.pipelines[0]); ++blend) {

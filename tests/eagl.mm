@@ -2743,6 +2743,26 @@ void transfer(unsigned samples, bool pooled = false) {
     auto device = MTLCreateSystemDefaultDevice();
     auto queue = [device newCommandQueue];
     assert(!prepareDisplay({0, 32, 2}));
+    // Reuse across dimensions, including returning to a previous MSAA
+    // configuration. A different copy shader needs a separate recipe.
+    auto warm = prepareDisplay({32, 32, samples});
+    assert(warm);
+    Sampler sampler{0, 0, 2, 2};
+    assert(sampler.anisotropy(0) == 1 && sampler.anisotropy(4) == 16);
+    sampler.mip = 0;
+    assert(sampler.anisotropy(4) == 1);
+    sampler.filter = 3;
+    assert(sampler.anisotropy(0) == 4 && sampler.anisotropy(99) == 4);
+    sampler.mip = 2;
+    assert(sampler.anisotropy(1) == 2);
+    sampler.filter = 1;
+    assert(sampler.anisotropy(4) == 1);
+    const auto cold = pipelineStats();
+    auto rgb = prepareDisplay({32, 32, samples, true});
+    assert(rgb && pipelineStats().builds <= cold.builds + 1);
+    const auto before = pipelineStats();
+    assert(prepareDisplay({40, 40, samples}));
+    assert(pipelineStats().builds == before.builds && pipelineStats().hits > before.hits);
     // Exercise both cold pipeline creation and the prewarmed visible path.
     auto scene = samples == 1 ? makeScene({32, 32, 1}, nullptr, Output::Private) :
                                 prepareDisplay({32, 32, samples});

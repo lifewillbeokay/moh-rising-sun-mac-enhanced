@@ -1907,3 +1907,36 @@ Slot 2 averaged 27.62 ms on the CPU with 29.38 ms at p95. Two of
 on the CPU and 43.10 ms overall at update 6309. The Mac was locked.
 All display timestamps were zero, so these results cannot establish
 sustained on-screen frame rates.
+
+## Reusing Metal pipelines
+
+Direct keeps one Metal library and a bounded table of immutable pipeline
+states for the current device. A size change can reuse them. A sample
+count, blend operation, shader, history copy format or paired-pass change
+uses its own entry. The table contains no meshes, textures or frames.
+The app releases the cache on exit. The first use of a configuration can
+still compile a shader. If the device changes, the next library request
+discards the old entries. This cache is independent of Reference.
+
+The transfer fixture in `tests/eagl.mm` counts pipeline builds and hits
+when recreating a private target at different dimensions. Changing size
+alone must generate hits with zero new builds. The fixture also exercises
+true color, 1× and 2× surfaces. The settings tests cover the Retina scale
+calculation, cap and all five stored filter options. During a disposable
+Direct replay, pass `RISING_SUN_FILTER_TEST=3` through
+`scripts.performance.launch` to request 8× filtering and log sampler
+creation. The value is a power-of-two exponent from 1 to 4, or zero for
+the original settings. Avoid comparing a diagnostic run with timings
+collected without logging.
+
+During an Apple silicon offscreen feature replay at 8× filtering, the first
+Direct target compiled 37 pipelines. Five further preparations reached
+185 cache hits with the build count still at 37. New sample counts may
+still need a different set. Both the deck and the Pistol Pete replay
+matched all 151 baseline gameplay updates with filtering selected. The
+deck created 8× mipmapped samplers. Pistol Pete only created non-mipmapped
+samplers in that window and kept their original filtering.
+
+A separate 16× deck run created both mip filter variants at 16× and
+matched the same 151 updates. The 8× feature replay also passed all seven
+reference surface comparisons, including pause and the MSAA change.

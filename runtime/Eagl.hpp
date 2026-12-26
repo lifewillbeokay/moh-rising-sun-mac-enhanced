@@ -323,6 +323,10 @@ unsigned checkMetal(const Mesh &mesh);
 // verification callback may consult the reference texture decoder.
 struct Scene;
 using CompareLevel = bool (*)(const Image &, unsigned, Bytes, Bytes, Bytes);
+struct PipelineStats {
+    unsigned builds = 0, hits = 0;
+};
+PipelineStats pipelineStats();
 struct SceneStats {
     unsigned quads = 0, actors = 0, clears = 0, draws = 0, skipped = 0, triangles = 0, meshes = 0, reused = 0;
     unsigned uploads = 0, hits = 0, levels = 0, differences = 0, streamed = 0;

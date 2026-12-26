@@ -1,7 +1,7 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 #pragma once
 
-#include "Enhanced.hpp"
+#include "Play.hpp"
 
 namespace enhanced {
 enum Page { KeyboardMouse, Controller, Display, Saves, Pages };
@@ -11,7 +11,17 @@ enum Mode { Browse, Listening, Conflict, ConfirmReset, ConfirmSave };
 // only after a complete assignment under Session::mutex.
 struct Options {
     enum { Sensitivity = Count, InvertY, Aiming, Zoom, CycleWheel, CrouchMode, Restore };
-    enum { SmoothMotion = 12, Renderer, DisplayRows };
+    enum { FitWindow = 12, Anisotropy, SmoothMotion, Renderer, DisplayRows };
+    // Size the visible 640 × 448 frame inside the selected aspect, using
+    // physical pixels. Apply only on request, never in response to FPS.
+    static int fitWindow(double width, double height, int aspect) {
+        if (!(width > 0 && height > 0) || !std::isfinite(width) || !std::isfinite(height))
+            return DefaultScale;
+        auto r = play::ratios[std::clamp(aspect, 0, 3)];
+        double h = std::min(height, width * r.h / r.w);
+        double factor = std::max(h * r.w / r.h / 640., h / 448.);
+        return int(std::clamp(std::ceil(factor - 1e-6), 1., double(MaxScale)));
+    }
     Page page = KeyboardMouse;
     Mode mode = Browse;
     int row = 0, first = 0, choice = 0;
