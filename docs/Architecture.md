@@ -168,6 +168,12 @@ primary core while leaving the failing fallback block cached. A second
 hash-checked build-local overlay selects the general ARM64 implementations
 for those cases. It leaves the dependency checkout intact.
 
+### Native engine queries
+
+Enhanced runs [controller event lookups and trigger positions](NativeEngine.md)
+in C++ at verified static dispatch boundaries. The runtime can defer each
+boundary independently to the original module.
+
 ### Campaign CPU profiles
 
 The [campaign measurements](Performance.md#campaign-cpu-profiling) identified

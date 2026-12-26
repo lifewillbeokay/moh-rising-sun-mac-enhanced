@@ -974,6 +974,9 @@ int run(const std::vector<fs::path> &discs, const Options &options) {
                     desktop.campaignSeed = std::strtoul(seed, nullptr, 10);
             }
         }
+        enhanced::native::engine::enabled = !std::getenv("RISING_SUN_NO_NATIVE_ENGINE");
+        enhanced::native::engine::measure = std::getenv("RISING_SUN_ENGINE_STATS") != nullptr;
+        enhanced::native::engine::counters = {};
         enhanced::scoring::counters = {};
         enhanced::scoring::enabled = !std::getenv("RISING_SUN_ORIGINAL_HIT_CREDIT");
         enhanced::behavior::counters = {};
@@ -1275,6 +1278,15 @@ int run(const std::vector<fs::path> &discs, const Options &options) {
             const auto &ai = enhanced::navigation::counters;
             std::fprintf(stderr, "[navigation] walks=%u retreats=%u retries=%u crossings=%u\n",
                          ai.walks, ai.retreats, ai.retries, ai.crossings);
+        }
+        if (enhanced::native::engine::measure) {
+            const auto &n = enhanced::native::engine::counters;
+            std::fprintf(stderr, "[native-engine] active=%u counts=%u ports=%u actions=%u devices=%u "
+                                 "results=%u positions=%u delegated=%u returns=%u fallback=%u\n",
+                         unsigned(enhanced::dispatch::active && enhanced::native::enabled &&
+                                  enhanced::native::engine::enabled),
+                         n.counts, n.ports, n.actions, n.devices, n.results, n.positions,
+                         n.delegated, n.returns, n.fallback);
         }
         enhanced::play::session = nullptr;
         enhanced::saves::enabled = false;

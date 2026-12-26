@@ -204,6 +204,7 @@ def launch(case, directory, binary, state, discover=False, *, on_start=None, ext
         allowed = {"RISING_SUN_CAMPAIGN_RATIO", "RISING_SUN_CAMPAIGN_SEED",
                    "RISING_SUN_NO_BATCH_OPT", "RISING_SUN_NO_DISPATCH_OPT",
                    "RISING_SUN_NO_NATIVE_OPT", "RISING_SUN_BATCH_STATS", "RISING_SUN_PRESENTATION",
+                   "RISING_SUN_NO_NATIVE_ENGINE", "RISING_SUN_ENGINE_STATS",
                    "RISING_SUN_NO_NATIVE_RENDERER", "RISING_SUN_NO_NATIVE_GEOMETRY",
                    "RISING_SUN_NO_NATIVE_MATERIALS", "RISING_SUN_NO_NATIVE_SKINNING",
                    "RISING_SUN_EAGL", "RISING_SUN_EAGL_STREAM", "RISING_SUN_EAGL_UNTIL",

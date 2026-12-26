@@ -36,6 +36,12 @@ class NativeTests(unittest.TestCase):
     def test_memory_fill_yields_and_store_limits(self):
         subprocess.run([self.binary, "fill"], check=True)
 
+    def test_engine_action_chain_and_disconnected_controller(self):
+        subprocess.run([self.binary, "action"], check=True)
+
+    def test_engine_trigger_positions_and_dynamic_handoff(self):
+        subprocess.run([self.binary, "position"], check=True)
+
     def test_fallback_keeps_guest_state_and_memory_untouched(self):
         subprocess.run([self.binary, "guards"], check=True)
 

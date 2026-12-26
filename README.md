@@ -138,7 +138,11 @@ and desktop controls. The port uses
 [RecompCore](https://github.com/chrissotraidis/RecompCore) and work by
 [the Dolphin project](https://github.com/dolphin-emu/dolphin).
 The [matching decompilation](https://github.com/lifewillbeokay/moh-rising-sun)
-is maintained separately.
+is maintained separately. [Kyle Kroeger's Frontline PC project](https://github.com/kyleckroeger/moh-frontline-pc)
+inspired the campaign replay and desktop input work. We use a
+[pinned revision of his Rising Sun fork](docs/NativeEngine.md#source-and-boundaries)
+to check native engine routines against the original game. Neither checkout
+is required to build Enhanced.
 
 Original project code is [GPL-3.0-or-later](LICENSE). Dependencies retain
 their own licenses. This unofficial project was developed with Codex
