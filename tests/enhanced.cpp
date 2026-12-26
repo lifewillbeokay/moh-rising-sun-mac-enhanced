@@ -129,13 +129,13 @@ void testInputPresets() {
     menu.adjust(in);
     assert(in.invert);
     menu.select(Controller);
-    menu.row = Buttons;
+    menu.row = Options::StickDeadZone;
     in.deadzone = 0.13;
     for (double expected : {0.14, 0.2, 0.25, 0.05, 0.1}) {
         menu.adjust(in);
         assert(in.deadzone == expected);
     }
-    menu.row = Buttons + 1;
+    menu.row = Options::LookSensitivity;
     in.lookGain = 1.85;
     menu.adjust(in);
     assert(in.lookGain == 2.0);
@@ -320,6 +320,67 @@ void testHoldCrouch() {
     assert(!in.poll(1, true, 50).buttons[B]);
     options.restore(in);
     assert(!in.holdCrouch && press(51, true, true));
+}
+
+void testControllerHoldCrouch() {
+    Input in;
+    Options menu;
+    menu.select(Controller);
+    menu.row = Options::PadCrouchMode;
+    assert(!in.padHoldCrouch && !in.holdCrouch);
+    menu.adjust(in);
+    assert(in.padHoldCrouch && !in.holdCrouch);
+
+    // Both the in-game action and its physical binding have moved.
+    PlayerButtons preset;
+    std::swap(preset.jump, preset.crouch);
+    enhanced::bind(in.mapping, Y, RightTrigger);
+    auto poll = [&](unsigned tick, double pressure, bool crouched, bool onFoot = true) {
+        in.physical.buttons[RightTrigger] = pressure;
+        in.observe(preset, onFoot, crouched);
+        return in.poll(1, onFoot, tick).buttons[Y];
+    };
+    assert(poll(1, .62, false, false) == .62); // Menus use raw input.
+    assert(!poll(2, .4, false) && poll(3, .6, false) == 1);
+    assert(poll(4, .28, true) && poll(5, .45, true)); // Trigger noise.
+    assert(!poll(6, .04, true) && !poll(6, 0, true) && !poll(7, 0, true));
+    assert(poll(8, 0, true) && poll(8, 0, true) && !poll(10, 0, false));
+    assert(!poll(11, 1, true) && !poll(12, 0, true) && !poll(14, 0, true));
+
+    // A manual keyboard toggle cancels a pending controller stand.
+    assert(poll(15, 1, false) && !poll(16, 0, true));
+    in.held[in.bindings[Y]] = true;
+    assert(poll(17, 0, true));
+    in.held[in.bindings[Y]] = false;
+    assert(!poll(18, 0, true));
+    menu.select(KeyboardMouse);
+    menu.row = Options::CrouchMode;
+    menu.adjust(in);
+    in.bindings[Y] = mouseCode(4);
+    in.clicks[4] = true;
+    assert(poll(20, 0, false) && poll(21, 1, true));
+    in.releaseMouse();
+    assert(poll(22, 1, true) && !poll(23, 0, true) && poll(25, 0, true));
+    assert(poll(28, 1, false) && !poll(29, 0, true));
+    in.disconnectPad();
+    assert(!poll(31, 0, true));
+    assert(poll(32, 1, false) && !poll(33, 0, false));
+    assert(!poll(34, 1, true) && !poll(35, 0, true) && poll(37, 0, true));
+
+    // A shared action or Start keeps the ordinary button path, including pressure.
+    assert(poll(40, 1, false) && !poll(41, 0, true));
+    preset.melee = Y;
+    assert(poll(42, .84, true) == .84 && !poll(43, 0, true));
+    preset.melee = Left;
+    in.physical.buttons[Start] = 1;
+    assert(poll(44, .84, true) == .84);
+    in.reset();
+    assert(!poll(46, 0, true));
+    menu.restore(in);
+    assert(!in.holdCrouch && in.padHoldCrouch);
+    menu.select(Controller);
+    menu.restore(in);
+    assert(!in.padHoldCrouch && in.mapping == DefaultPad);
 }
 
 void testCombinedBindings() {
@@ -1112,7 +1173,7 @@ void testBudget() {
 void testControllerCapture() {
     Options options;
     options.select(Controller);
-    assert(options.rows() == Buttons + 3);
+    assert(options.rows() == Buttons + 4);
     Input in;
     options.mode = Listening;
     options.loseFocus();
@@ -1743,6 +1804,7 @@ int main() {
     testActiveButtons();
     testWeaponWheel();
     testHoldCrouch();
+    testControllerHoldCrouch();
     testInputPresets();
     testCombinedBindings();
     testLegacyBindings();

@@ -35,21 +35,25 @@ when the GPU has time. Bicubic filtering can soften movies and loading art.
 The wider camera already adds horizontal coverage. The performance panel
 shows 1× AA when multisampling is off.
 
-Open **F1 → Display** to cycle these settings.
+Open **F1 → Display** and choose **Screen**, **Quality**, **Interface**
+or **Timing** to jump to that section. You can also scroll through every row.
 
 | Setting | Effect |
 | --- | --- |
+| Render resolution | Cycle through 1×, 2×, 3× and 4×. |
+| Fit resolution to window | Applies the lowest 1×–4× scale that covers the selected game aspect in the current window, up to the 4× cap. This one-time choice uses Retina pixels and stays fixed until you change it. |
+| Full screen | Switch between a window and full screen. |
 | Game aspect | Original 4:3, 16:10, 16:9 or 21:9. Single-player gameplay shows more at the sides. The compass keeps its original left margin. Ammo, grenades and the weapon name keep their original right margins. Start or Return keeps the same view behind centered pause text. The front end and split screen stay in 4:3. |
 | World field of view | Adjust the width and height of the view from 90% to 130% in 5% steps. 100% uses the original lens. The weapon has its own lens. |
-| Fit resolution to window | Applies the lowest 1×–4× scale that covers the selected game aspect in the current window, up to the 4× cap. This one-time choice uses Retina pixels and stays fixed until you change it. |
-| Anisotropic filtering | Original, 2×, 4×, 8× or 16×. Try 8× for angled surfaces such as floors and roads. Direct applies the override to filtered textures with mipmaps. Reference uses the backend setting. |
 | Anti-aliasing | Off, 2× or 4× Metal MSAA. Switching can briefly stall the game as Metal builds pipelines. Higher settings cost GPU time and memory. |
+| Anisotropic filtering | Original, 2×, 4×, 8× or 16×. Try 8× for angled surfaces such as floors and roads. Direct applies the override to filtered textures with mipmaps. Reference uses the backend setting. |
+| Movies & loading art | Choose Bicubic to smooth supported movie frames and loading art at the selected scale. Original keeps the standard filter. |
 | Ammo and compass | Hide after four seconds of inactivity. Button presses, changes in ammunition, low ammo or damage bring them back. |
 | Input hints | Briefly show the current keyboard, mouse or controller bindings in menus and on foot. Show the matching binding for ACTION, JUMP, CROUCH, AIM and FIRE tutorial messages. |
-| Performance | Show FPS, game speed, internal width, active samples, frame interval, CPU time on the game thread and the count of gameplay intervals of at least 50 ms. Pauses and state loads can add to that count. |
 | Pause on focus loss | Pause while another app has focus. Settings always pause play. |
+| Show FPS · ⌘F | Show the frame rate. |
+| Performance panel · F9 | Show FPS, game speed, internal width, active samples, frame interval, CPU time on the game thread and the count of gameplay intervals of at least 50 ms. Pauses and state loads can add to that count. |
 | Game timing | Enhanced is the default. Try Performance if a solo mission drops to 20 FPS. Original restores GameCube timing. |
-| Movies & loading art | Choose Bicubic to smooth supported movie frames and loading art at the selected scale. Original keeps the standard filter. |
 | Smooth Motion | Off by default. Adaptive draws extra frames to match your display up to 120 FPS. |
 | Renderer | Reference by default. Direct is experimental. Quit and reopen Enhanced to apply a change. |
 
@@ -62,7 +66,7 @@ other visual issues, switch back to **Reference** and relaunch.
 **Performance** gives the game more time to finish CPU and graphics commands
 between video updates. It keeps the selected resolution and anti-aliasing.
 It can cost more CPU time on the Mac. If a mission behaves differently, try
-**Enhanced** or **Original**. The separate **Performance · F9** row toggles
+**Enhanced** or **Original**. The separate **Performance panel · F9** row toggles
 the on-screen measurements.
 
 **Bicubic** preserves the game's framing. Text, progress indicators and
@@ -98,11 +102,10 @@ runtime's ARM64 compiler for [selected routines](Architecture.md#enhanced-cpu-di
 
 The keyboard, mouse and first connected macOS extended gamepad share GameCube
 port 1. **F1 → Controller** shows the current controller. Connect it before
-launch or during play. Face buttons are listed by position, so the mapping
-works across button-label conventions. The game still draws its original
-GameCube prompts. Enhanced adds a temporary guide using the last device
-you used and your current bindings. DualShock 4 and DualSense profiles
-show PlayStation button names. Other pads use button positions.
+launch or during play. The game still draws its original GameCube prompts.
+Enhanced adds a temporary guide using the last device you used and your
+current bindings. Both the guide and Settings show PlayStation button
+names for DualShock 4 and DualSense. Other pads use button positions.
 
 On the mode selection, single-player main and difficulty screens, move the
 mouse over a row to highlight it and click to confirm. In single-player
@@ -136,9 +139,10 @@ Closing settings resumes a game paused by the overlay. Click to recapture.
 | Settings action | Keyboard | Controller |
 | --- | --- | --- |
 | Switch tabs | Left / Right or Tab | D-pad left / right or bumpers |
+| Jump to a section | Page Down / Page Up or click a section name | North for next section |
 | Select a row | Up / Down | D-pad up / down |
 | Change a setting | Return or Space | South |
-| Clear a binding | Delete or click Clear binding during controller capture | West on Keyboard & Mouse |
+| Clear a binding before capture | Delete | West |
 | Cancel or back out | Esc | East outside controller capture |
 | Close settings | F1 or ⌘, | Back / Options |
 
@@ -148,21 +152,23 @@ For example, binding Fire to T releases left click for another action.
 Keys use physical US positions. Mouse motion still controls the camera.
 During single-player missions the action names follow the game's current
 control preset. The GameCube button names stay visible to help you match
-the original menu prompts.
+the original menu prompts. **Buttons** and **Move & look** jump to the
+two sets of bindings. **Preferences** jumps to device settings on either
+input tab.
 
-Two optional controls appear below the bindings. Both start off and apply
-only to keyboard and mouse input on foot in single-player missions.
+**Crouch behavior** is saved separately under **Keyboard & Mouse** and
+**Controller**. Both default to **Toggle**. Press once to crouch and again
+to stand. Choose **Hold** to stand on release after your press caused a
+crouch. An existing crouch stays intact. If both devices use Hold, release
+both controls to stand. A Toggle press takes priority over a pending stand.
 
-- **Wheel changes weapon** sends the game's Change Weapon command when
-  the mouse is captured. Scrolling either way advances through the same
-  weapon list. The game offers one cycle command. A trackpad swipe counts
-  once and momentum events are ignored.
-- **Crouch → Hold** requests a stand when you release the crouch key or
-  mouse button after crouching. A crouch already active when you press
-  stays intact. **Toggle** restores the original press-to-toggle behavior.
+**Keyboard & Mouse → Wheel changes weapon** is off by default. When enabled
+with the mouse captured, scrolling either way advances to the next weapon.
+A trackpad swipe counts once and momentum events are ignored.
 
-The options leave the controller alone. They also leave a button alone
-when the game assigns it more than one action or the mapping is unknown.
+Hold and wheel changes apply on foot in single-player missions. If the
+game assigns more than one action to a button or the mapping is unknown,
+the original button behavior stays in effect.
 
 When importing older settings, a custom key takes priority over a default
 mouse button. If both bindings were customized, the mouse button wins.
@@ -171,21 +177,20 @@ The previous T, Q and F alternatives are available to assign.
 In **Controller**, select an action and press a fresh button on the
 controller named in the prompt. East and West are both valid bindings.
 If you switch apps, return to the game and release held buttons first.
-The prompt stays open. Use **Clear binding** to remove the assignment,
-Esc to cancel or Back to close.
+The prompt stays open. During capture on either input tab, click
+**Clear binding** to remove the assignment, Esc to cancel or Back to close.
 For an occupied input, **Swap** trades bindings and **Replace** clears
 the previous owner. An empty row can **Move** the input from another row.
-**Restore defaults** on Keyboard & Mouse resets both sets of bindings and
-mouse settings together. **Controller** resets its own bindings, stick
-dead zone and look sensitivity. Changes save automatically.
+**Restore defaults** resets only that tab's bindings and preferences,
+including its crouch behavior. Changes save automatically.
 
 **Controller → Look sensitivity** changes right-stick response from 50%
 to 200%. Start at 100%. Lower values help with small aiming adjustments.
 Higher values turn faster with less stick travel. Full deflection still
 reaches the same maximum turn rate. Movement and mouse aim are independent.
 
-Scroll below the bindings on **F1 → Keyboard & Mouse** for sensitivity,
-Y inversion and aiming options. Choose **Mouse aiming → Direct** for
+Choose **Keyboard & Mouse → Preferences** for sensitivity, Y inversion
+and aiming options. Choose **Mouse aiming → Direct** for
 displacement-based mouse look on foot. Set **Direct zoom sensitivity** to
 25%, 50%, 75% or 100%.
 The default is 50%. Direct look uses the existing sensitivity and Y inversion.

@@ -120,7 +120,43 @@ int main(int argc, char **argv) {
         Session disabled;
         configure(disabled);
         assert(!disabled.input.wheelEnabled && disabled.input.holdCrouch);
+        assert(!disabled.input.padHoldCrouch);
+        [panel navigate:121];
+        assert(panel->options.row == A);
+        [panel navigate:121];
+        assert(panel->options.row == Forward);
+        [panel navigate:121];
+        assert(panel->options.row == Options::Sensitivity);
+        panel->options.select(Controller);
+        [panel navigate:116]; // Wrap to controller preferences.
+        assert(panel->options.row == Options::StickDeadZone);
+        panel->options.row = Options::PadCrouchMode;
+        assert([[panel row:Options::PadCrouchMode][0] isEqual:@"Crouch behavior"]);
+        assert([[panel row:Options::PadCrouchMode][1] isEqual:@"Toggle"]);
+        panel->padActive = true;
+        current.promptAction = B;
+        assert([[panel prompt] containsString:@"East  CROUCH"] && ![[panel prompt] containsString:@"hold"]);
+        [panel choose];
+        assert([[panel row:Options::PadCrouchMode][1] isEqual:@"Hold"]);
+        assert([[panel prompt] containsString:@"East  CROUCH (hold)"]);
+        current.promptAction = Unbound;
+        Session both;
+        configure(both);
+        assert(both.input.holdCrouch && both.input.padHoldCrouch);
+        panel->options.row = Options::PadRestore;
+        [panel choose];
+        assert(panel->options.mode == ConfirmReset);
+        panel->options.choice = 0;
+        [panel choose];
+        Session reset;
+        configure(reset);
+        assert(reset.input.holdCrouch && !reset.input.padHoldCrouch);
         panel->options.select(Display);
+        for (NSString *name in @[ @"Render resolution", @"Anti-aliasing", @"Ammo and compass", @"Game timing" ]) {
+            assert([[panel row:panel->options.row][0] isEqual:name]);
+            [panel navigate:121];
+        }
+        assert(panel->options.row == Options::Resolution);
         assert(Options::fitWindow(1920, 1080, 2) == 3);
         assert(Options::fitWindow(1920, 900, 0) == 3);
         assert(Options::fitWindow(1280, 800, 1) == 2);

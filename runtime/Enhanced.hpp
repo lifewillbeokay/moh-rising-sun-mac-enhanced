@@ -231,15 +231,26 @@ struct WeaponWheel {
 struct HoldCrouch {
     unsigned start = 0, release = 0, stand = 0;
     bool held = false, owned = false;
-    bool sample(bool down, bool crouched, unsigned tick) {
+    // Both devices drive one guest button. Keep the last source through
+    // release so unplugging a pad or losing mouse capture can cancel a pulse.
+    bool fromPad = false, fromDesktop = false;
+    bool sample(bool desktop, double pressure, bool crouched, unsigned tick) {
+        // A trigger remapped to crouch must return near neutral to release.
+        const bool pad = pressure >= .5 || (held && fromPad && pressure > .15);
+        const bool down = desktop || pad;
+        if (down) {
+            fromPad = pad;
+            fromDesktop = desktop;
+        }
+        // The game can acknowledge a quick tap on the re-press poll.
+        if (start && !owned && tick - start <= 5 && crouched)
+            owned = true;
         if (down && !held) {
             start = crouched ? 0 : tick;
             release = stand = 0;
             // A quick re-press can cancel a pending stand.
             owned = owned && crouched;
         }
-        if (start && !owned && tick - start <= 5 && crouched)
-            owned = true;
         if (owned && !crouched) {
             owned = false;
             start = 0;
@@ -268,7 +279,7 @@ struct Input {
     std::array<bool, KeyCodes> held{};
     Pad physical{};
     bool invert = false, native = false;
-    bool wheelEnabled = false, holdCrouch = false;
+    bool wheelEnabled = false, holdCrouch = false, padHoldCrouch = false;
     PlayerButtons actions{};
     bool crouched = false;
     WeaponWheel wheel;
@@ -319,10 +330,19 @@ struct Input {
     double lookGain = 1;
     double sensitivity = 1, deadzone = 0.14, dx = 0, dy = 0, mx = 0, my = 0, last = 0;
 
+    void disconnectPad() {
+        physical = {};
+        if (stance.fromPad && !stance.fromDesktop)
+            stance = {};
+        stance.fromPad = false;
+    }
     void releaseMouse() {
         wheel = {};
-        if (actions.crouch != Unbound && isMouseCode(bindings[actions.crouch]))
-            stance = {};
+        if (actions.crouch != Unbound && isMouseCode(bindings[actions.crouch])) {
+            if (!stance.fromPad)
+                stance = {};
+            stance.fromDesktop = false;
+        }
         clicks.fill(false);
         dx = dy = mx = my = last = arrived = 0;
         facing = {};
@@ -349,8 +369,7 @@ struct Input {
             out.buttons[i] = pressed(i) ? 1 : pad;
         }
 
-        // Desktop conveniences augment the ordinary pad path only during
-        // single-player control. Physical buttons always win.
+        // Only synthesize game actions during single-player control.
         const auto change = actions.cycle, low = actions.crouch;
         if (!onFoot || !tick || out.buttons[Start]) {
             stance = {};
@@ -360,11 +379,19 @@ struct Input {
                 wheel = {};
             else if (wheel.sample(tick))
                 out.buttons[change] = 1;
-            if (!holdCrouch || !actions.unique(low) ||
-                (mapping[low] != Unbound && physical.buttons[mapping[low]] > .15))
+            if ((!holdCrouch && !padHoldCrouch) || !actions.unique(low)) {
                 stance = {};
-            else
-                out.buttons[low] = stance.sample(pressed(low), crouched, tick);
+            } else {
+                const bool desktop = pressed(low);
+                const double pressure = mapping[low] == Unbound ? 0 : physical.buttons[mapping[low]];
+                // A manual toggle takes precedence over a pending stand.
+                if ((!holdCrouch && desktop) || (!padHoldCrouch && pressure > .15))
+                    stance = {};
+                else if (stance.sample(desktop, padHoldCrouch ? pressure : 0, crouched, tick))
+                    out.buttons[low] = 1;
+                else
+                    out.buttons[low] = padHoldCrouch ? 0 : pressure;
+            }
         }
 
         // Integrate relative motion between polls. A short decay carries a
