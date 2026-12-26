@@ -617,6 +617,14 @@ and the revised run had two intervals above 50 ms versus zero before.
 These are single runs. The counts measure rendered views, independent
 of how many images reach the display.
 
+One complete **on-screen** replay with the settings and controller
+changes also present increased displayed FPS from 31.25–31.32 in two
+baseline runs to 59.44. Over updates [23680, 24160), the display showed
+472 intermediate frames, up from 22. The game averaged 29.97 FPS with
+the same campaign trace and 238 mounted firing updates. A second run
+returned zero presentation timestamps and is excluded from this result.
+This measures a 60 Hz display and one camera position under sustained fire.
+
 The [scene encoder](../apple/EaglScene.mm) repeats the device's two
 sample positions in a four-sample target. One pair stores the game
 frame and the other stores the immediately preceding pose. The encoder
