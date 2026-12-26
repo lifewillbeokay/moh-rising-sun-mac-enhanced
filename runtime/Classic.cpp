@@ -7,6 +7,7 @@
 #include "VideoCommon/TextureDecoder.h"
 #include "Native.hpp"
 #include "Presentation.hpp"
+#include "UILayout.hpp"
 #include "Worker.hpp"
 #include "Navigation.hpp"
 #include "Behavior.hpp"
@@ -324,21 +325,30 @@ static PlayState play_state(Core::System &system) {
 // diagnostics so a missing package or a disabled button is distinguishable
 // from failure to deliver a mouse event. No player or profile text.
 static void traceMenu(enhanced::play::Memory m) {
-    const auto engine = m.word(0x802f4460);
-    if (!m.contains(engine, 0x100))
+    namespace ui = enhanced::layout::ui;
+    using ui::ButtonPrefix;
+    using ui::EnginePrefix;
+    using ui::PackagePrefix;
+    const auto engine = m.word(ui::Shell + offsetof(ui::ShellPrefix, engine));
+    if (!m.contains(engine, sizeof(EnginePrefix)))
         return;
-    std::fprintf(stderr, "[pointer] engine=%u/%u pads=%x", m.word(engine + 4),
-                 m.word(engine + 8), m.word(engine + 0xec) >> 16);
-    auto pkg = m.word(engine + 0xf4);
-    for (unsigned i = 0; i < 16 && m.contains(pkg, 0x98); ++i, pkg = m.word(pkg)) {
-        auto addr = m.word(pkg + 0xc);
+    std::fprintf(stderr, "[pointer] engine=%u/%u pads=%x", m.word(engine + offsetof(EnginePrefix, executing)),
+                 m.word(engine + offsetof(EnginePrefix, resetRequested)),
+                 m.word(engine + offsetof(EnginePrefix, activeMask)) >> 16);
+    auto pkg = m.word(engine + offsetof(EnginePrefix, firstPackage));
+    // Diagnostics read the GUID with the original guard through flags. A click needs more data.
+    constexpr auto guard = offsetof(ButtonPrefix, flags) + sizeof(ButtonPrefix::flags);
+    for (unsigned i = 0; i < 16 && m.contains(pkg, sizeof(PackagePrefix));
+         ++i, pkg = m.word(pkg + offsetof(PackagePrefix, next))) {
+        const auto addr = m.word(pkg + offsetof(PackagePrefix, name));
         if (!m.contains(addr & ~3u, 44))
             break;
-        auto button = m.word(pkg + 0x8c);
+        const auto button = m.word(pkg + offsetof(PackagePrefix, currentButton));
         std::fprintf(stderr, " %.40s:mask=%x/buttons=%u/selected=%x",
                      reinterpret_cast<const char *>(m.ram + (addr - 0x80000000u)),
-                     m.word(pkg + 0x28), m.word(pkg + 0x94),
-                     m.contains(button, 0x20) ? m.word(button + 0xc) : 0);
+                     m.word(pkg + offsetof(PackagePrefix, controlMask)),
+                     m.word(pkg + offsetof(PackagePrefix, buttonCount)),
+                     m.contains(button, guard) ? m.word(button + offsetof(ButtonPrefix, guid)) : 0);
     }
     std::fprintf(stderr, "\n");
 }
