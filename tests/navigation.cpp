@@ -130,13 +130,14 @@ struct BuddyFixture : Fixture {
         cpu.gpr[3] = Buddy;
         return buddies::intercept(cpu);
     }
-    bool aim(float now) {
+    bool score(float now, float gap) {
         m.put(buddies::Clock, now);
         cpu.gpr[31] = Buddy;
-        cpu.fpr[1] = 2.25;
+        cpu.fpr[1] = gap;
         cpu.pc = cpu.lr = buddies::ScoredDistance;
         return buddies::intercept(cpu);
     }
+    bool aim(float now) { return score(now, 2.25f); }
     void visibility(bool blocked) {
         assert(cpu.pc == buddies::Vision && cpu.gpr[3] == Player + 0x11d0);
         assert(cpu.gpr[4] == Soldier + 0x1040 && cpu.gpr[6] == Soldier);
@@ -250,8 +251,333 @@ void yield() {
     f.polygon(0, 10, 0.4f);
     Point sloped{0, 1, 10};
     assert(buddies::floorHeight(Mesh{m}, A, sloped) && std::abs(sloped.z - 10.2f) < 0.001f);
-    for (auto pc : {buddies::ScoredDistance, buddies::Bump, buddies::Enable, buddies::Disable})
+    for (auto pc : {buddies::ScoredDistance, buddies::Bump, buddies::Enable, buddies::Disable,
+                    buddies::CoverScore, buddies::MovePoint})
         assert(buddies::boundary(pc) && !dispatch::routed(pc));
+}
+
+struct ArrivalFixture : BuddyFixture {
+    ArrivalFixture() {
+        assert(buddies::followEnabled);
+        m.putWord(Player + 0xd44, 0);
+        m.putWord(Ally + 0x378, Buddy);
+        m.putWord(Ally + 0x594, 2);
+        m.put(Buddy + 0x14, 3);
+        m.put(Buddy + 0x18, 6);
+    }
+    ~ArrivalFixture() { buddies::followEnabled = true; }
+    double scoreGap(float now, float gap) {
+        assert(!score(now, gap));
+        assert(cpu.pc == buddies::ScoredDistance && cpu.lr == cpu.pc);
+        return cpu.fpr[1];
+    }
+    void retreatSample(float now, unsigned cookie = 8) {
+        m.putWord(Ally + 0x594, cookie);
+        m.putWord(Buddy + 0x40, 1);
+        m.put(Buddy + 0x44, now + 3);
+        assert(scoreGap(now, 4.875f) == 4.875);
+        m.putWord(Ally + 0x594, 2);
+        m.putWord(Buddy + 0x40, 0);
+        m.put(Buddy + 0x44, 0);
+    }
+};
+
+void followArrival() {
+    ArrivalFixture f;
+    auto m = f.m;
+    // Neither retreat cookie counts as a closing stride.
+    for (unsigned cookie : {7u, 8u}) {
+        f.retreatSample(1, cookie);
+        assert(f.scoreGap(1.2f, 3.5f) == 3.5);
+    }
+    assert(f.scoreGap(1.6f, 4.375f) == 4.375);
+    const auto before = f.ram;
+    assert(f.scoreGap(1.8f, 3.5f) == 3);
+    m.put(buddies::Clock, 1.6f);
+    assert(f.ram == before);
+    // Slow approach, turning away, already inside and excessive stride.
+    assert(f.scoreGap(2, 3.375f) == 3.375);
+    assert(f.scoreGap(2.2f, 3.5f) == 3.5);
+    assert(f.scoreGap(2.4f, 2.75f) == 2.75);
+    assert(f.scoreGap(2.6f, 6) == 6);
+    assert(f.scoreGap(2.8f, 4) == 4);
+    assert(buddies::counters.braked == 1);
+    m.put(Buddy + 0x14, 4);
+    m.put(Buddy + 0x18, 5);
+    assert(f.scoreGap(3, 5.75f) == 5.75);
+    assert(f.scoreGap(3.2f, 4.75f) == 4.75);
+    assert(f.scoreGap(3.4f, 4.25f) == 4);
+}
+
+void followGuards() {
+    ArrivalFixture f;
+    auto m = f.m;
+    assert(f.scoreGap(1, 4.375f) == 4.375);
+    write(m, Player + 0x80, {0, 1, 10});
+    assert(f.scoreGap(1.2f, 3.5f) == 3.5);
+    f.scoreGap(2, 4.375f);
+    ++f.session.motionEpoch;
+    assert(f.scoreGap(2.2f, 3.5f) == 3.5);
+    f.scoreGap(3, 4.375f);
+    m.putWord(Script + 36, 42);
+    assert(f.scoreGap(3.2f, 3.5f) == 3.5);
+    f.scoreGap(4, 4.375f);
+    assert(f.scoreGap(4.6f, 3.5f) == 3.5);
+    f.scoreGap(5, 4.375f);
+    assert(f.scoreGap(4.9f, 3.5f) == 3.5);
+    const auto guard = [&](Address field, unsigned value) {
+        const auto saved = m.word(field);
+        f.scoreGap(9, 4.375f);
+        m.putWord(field, value);
+        assert(f.scoreGap(9.2f, 3.5f) == 3.5);
+        m.putWord(field, saved);
+    };
+    guard(Ally + 16, 4);
+    guard(Ally + 0x378, 0);
+    guard(Ally + 0x37c, Script);
+    guard(Ally + 0x594, 1);
+    guard(Buddy + 8, 0);
+    guard(Buddy + 0x24, 1);
+    guard(Buddy + 0x28, 1);
+    guard(Buddy + 0x40, 1);
+    guard(Buddy + 0x14, 0);
+    guard(Buddy + 0x18, 0x7fc00000);
+    guard(Stack + 0x14, 0);
+    guard(Player + 0x1c28, 1);
+    f.scoreGap(10, 4.375f);
+    buddies::followEnabled = false;
+    assert(f.scoreGap(10.2f, 3.5f) == 3.5);
+    assert(!buddies::counters.braked);
+}
+
+constexpr Address Zone = Ally + 0x364, Cover = Ally + buddies::Cover, Rifle = Ally + buddies::Rifle,
+                  Threat = Ally + 0x7c0 + 14 * 64, Enemy = Base + 0xa000;
+
+struct TacticsFixture : ArrivalFixture {
+    TacticsFixture() {
+        m.put(Buddy + 28, 10);
+        m.putWord(Buddy + 0x24, 1);
+        m.putWord(Ally + 0x378, 0);
+        m.putWord(Ally + 0x594, 0);
+        m.putWord(Ally + 0x344, 1);
+        m.putWord(Ally + 0x360, Player);
+        m.put(Zone, 6);
+        m.putWord(Cover, Ally);
+        m.putWord(Cover + 8, 1);
+        m.putWord(Cover + 12, 0x802e8180);
+        m.putWord(Ally + 0x1e0, 11);
+        m.put(Ally + 0x1e4, 1.25f);
+        m.putWord(Ally + 0x1e8, Move);
+        m.putWord(Ally + 0xb84, Threat);
+        m.putWord(Threat, 1);
+        m.putWord(Threat + 32, 6);
+        m.putWord(Threat + 36, Script + 64);
+        m.putWord(Stack + 36, 0x800f6590);
+        goal(28);
+        scoreGap(1, 2);
+        scoreGap(1.2f, 2);
+    }
+    void goal(float distance) {
+        write(m, Move, {distance, 0, 10});
+        write(m, Threat + 16, read(m, Move));
+    }
+    void combat() {
+        m.putWord(Ally + 16, 4);
+        m.putWord(Ally + 0x378, Rifle);
+        m.putWord(Rifle, Ally);
+        m.putWord(Rifle + 12, 0x802e7ea0);
+        m.putWord(Ally + 0x1e0, 3);
+        m.putWord(Ally + 0xb4, Enemy);
+        m.putWord(Enemy + 0x598, 0x02040000);
+        cpu.gpr[30] = 1;
+    }
+    void cover(Address caller = 0x800e28c4) {
+        cpu.pc = buddies::CoverScore;
+        cpu.lr = caller;
+        cpu.gpr[3] = Cover;
+        assert(!buddies::intercept(cpu));
+        assert(cpu.pc == buddies::CoverScore && cpu.gpr[3] == Cover);
+    }
+    bool declined() {
+        cpu.pc = cpu.lr = buddies::MovePoint;
+        cpu.gpr[3] = Ally;
+        bool handled = buddies::intercept(cpu);
+        assert(cpu.pc == (handled ? buddies::WalkResult : buddies::MovePoint));
+        assert(cpu.lr == cpu.pc && cpu.gpr[3] == (handled ? 0 : Ally));
+        return handled;
+    }
+    void pass(Address field, unsigned value) {
+        const auto saved = m.word(field);
+        m.putWord(field, value);
+        assert(!declined());
+        m.putWord(field, saved);
+    }
+};
+
+void coverZone() {
+    TacticsFixture f;
+    auto m = f.m;
+    f.cover(); // outside combat
+    f.combat();
+    f.cover(0);
+    for (auto field : {Cover, Cover + 8, Cover + 12, Buddy + 8, Ally + 0x344, Ally + 0x360}) {
+        const auto saved = m.word(field);
+        m.putWord(field, 0);
+        f.cover();
+        m.putWord(field, saved);
+    }
+    m.putWord(Cover + 24, Script);
+    f.cover(); // active cover script
+    m.putWord(Cover + 24, 0);
+    m.putWord(Cover + 0x50, 1);
+    f.cover(); // forced selection
+    m.putWord(Cover + 0x50, 0);
+    assert(m.number(Zone) == 6);
+    m.put(Zone, 4);
+    f.cover();
+    assert(m.number(Zone) == 4); // custom mission zone
+    m.put(Zone, 6);
+    buddies::followEnabled = false;
+    f.cover();
+    buddies::followEnabled = true;
+    assert(!buddies::counters.coverZones);
+    m.put(Buddy + 28, 12);
+    f.cover();
+    f.cover();
+    assert(m.number(Zone) == 12 && buddies::counters.coverZones == 1);
+}
+
+void investigation() {
+    TacticsFixture f;
+    const auto before = f.ram;
+    assert(f.declined() && f.ram == before);
+    f.pass(Ally + 0x1e0, 3);
+    f.pass(Ally + 0x378, Rifle);
+    f.pass(Ally + 0xb0, 1);
+    f.pass(Ally + 0xb4, Enemy);
+    f.pass(Ally + 0xb8, Script);
+    f.pass(Ally + 0xb84, Threat + 4);
+    f.pass(Ally + 0xb84, Threat + 64);
+    f.pass(Ally + 0xb84, 0);
+    f.pass(Threat, 0);
+    f.pass(Threat + 32, 5);
+    f.pass(Threat + 36, 0);
+    f.pass(Threat + 40, 0x01000000); // directed
+    f.pass(Threat + 16, 0); // different scripted vector
+    f.cpu.gpr[30] = 1;
+    assert(!f.declined());
+    f.cpu.gpr[30] = 0;
+    f.goal(7.75f); // arrival overlaps the six-unit zone
+    assert(!f.declined());
+    f.goal(7.76f);
+    assert(f.declined() && buddies::counters.investigations == 2);
+    assert(!buddies::counters.advances);
+}
+
+void lostSight() {
+    TacticsFixture f;
+    f.m.putWord(Ally + 0xb4, Enemy);
+    f.m.putWord(Enemy + 0x598, 0x02040000);
+    f.pass(Ally + 0xd8, 1); // enemy still visible
+    f.pass(Ally + 0xb8, Script);
+    f.pass(Enemy + 0x598, 0x01040000);
+    f.pass(Ally + 0xb4, 0x817ffff8);
+    f.pass(Ally + 16, 4);
+    assert(f.declined()); // remembered enemy, idle and investigating a distant sound
+}
+
+void pursuit() {
+    TacticsFixture f;
+    auto m = f.m;
+    f.combat();
+    f.cover();
+    f.cpu.gpr[30] = 0;
+    m.putWord(Ally + 0x378, 0);
+    m.putWord(Ally + 0x1e0, 2);
+    m.put(Ally + 0x1e4, 2);
+    m.putWord(Ally + 0xd4, 1);
+    write(m, Ally + 0x30, {9.95f, 0, 10});
+    f.goal(22.31f);
+    assert(!f.declined()); // not the last seen position
+    write(m, Ally + 0xc0, read(m, Move));
+    f.pass(Ally + 0xd4, 0);
+    f.pass(Ally + 0xd8, 1); // live tracking
+    f.pass(Ally + 0xb4, 0);
+    f.pass(Ally + 0x378, Rifle);
+    f.pass(Ally + 0x1ec, 2); // already walking
+    f.pass(Ally + 16, 3);
+    f.cpu.gpr[30] = 1;
+    assert(!f.declined());
+    f.cpu.gpr[30] = 0;
+    assert(f.declined() && buddies::counters.pursuits == 1);
+    f.goal(12.5f);
+    write(m, Ally + 0xc0, read(m, Move));
+    assert(!f.declined());
+}
+
+void advance() {
+    TacticsFixture f;
+    f.combat();
+    assert(!f.declined()); // stale zone
+    f.cover();
+    f.goal(14.53f);
+    const auto before = f.ram;
+    assert(f.declined() && f.ram == before);
+    f.pass(Ally + 0x1e0, 11);
+    f.pass(Ally + 0x378, Cover);
+    f.pass(Ally + 0xb0, 1);
+    f.pass(Ally + 0xb4, 0);
+    f.pass(Ally + 0xb8, Script);
+    f.pass(Rifle, 0);
+    f.pass(Rifle + 12, 0);
+    f.pass(Enemy + 0x598, 0x01040000);
+    f.cpu.gpr[30] = 0;
+    assert(!f.declined());
+    f.cpu.gpr[30] = 1;
+    f.goal(11.75f);
+    assert(!f.declined());
+    f.goal(6.67f);
+    assert(!f.declined());
+    assert(buddies::counters.advances == 1 && !buddies::counters.investigations);
+}
+
+void pursuitGuards() {
+    TacticsFixture f;
+    auto m = f.m;
+    f.pass(Ally + 0x258, 0);
+    f.pass(Ally + 0x1ec, 1);
+    f.pass(Ally + 0x1e8, 0x817ffff8);
+    f.pass(Ally + 0x1e4, 0x7fc00000);
+    f.pass(Move, 0x7fc00000);
+    f.pass(Ally + 0x594, 2);
+    f.pass(Ally + 0x37c, Script);
+    f.pass(Ally + 0x360, Enemy);
+    f.pass(Ally + 0x598, 0x02040000);
+    f.pass(Buddy + 8, 0);
+    f.pass(Buddy + 0x24, 0);
+    f.pass(Buddy + 0x28, 1);
+    f.pass(Buddy + 0x40, 1);
+    f.pass(Player + 0x1c28, 1);
+    f.pass(Stack + 36, 0);
+    write(m, Ally + 0x30, {0, 7, 10});
+    assert(!f.declined());
+    write(m, Ally + 0x30, {0, 2, 10});
+    buddies::followEnabled = false;
+    assert(!f.declined());
+    buddies::followEnabled = true;
+    write(m, Player + 0x80, {0, 1, 10});
+    assert(!f.declined());
+    f.scoreGap(1.4f, 1);
+    assert(!f.declined());
+    f.scoreGap(1.6f, 1);
+    assert(f.declined());
+    m.put(buddies::Clock, 2.2f);
+    assert(!f.declined());
+    f.scoreGap(2.4f, 1);
+    f.scoreGap(2.6f, 1);
+    ++f.session.motionEpoch;
+    assert(!f.declined());
+    assert(buddies::counters.investigations == 1);
 }
 
 void buddyGuards() {
@@ -537,7 +863,7 @@ void moduleReturns(const char *file) {
         cpu.lr = stop;
     };
     // Execute real cross-chunk calls up to the hook or scripted return.
-    auto run = [&](CPUState &cpu, Address until) {
+    auto run = [&](CPUState &cpu, Address until, Address link = 0) {
         for (int n = 0; n < 64 && cpu.pc != until; ++n) {
             if (cpu.pc == 0x80270538) {
                 cpu.fpr[1] = std::sqrt(cpu.fpr[1]);
@@ -547,7 +873,7 @@ void moduleReturns(const char *file) {
                 assert(!cpu.exception);
             }
         }
-        assert(cpu.pc == until && cpu.lr == until);
+        assert(cpu.pc == until && cpu.lr == (link ? link : until));
     };
     {
         // The inner distance return is a dispatch boundary. The outer
@@ -608,6 +934,77 @@ void moduleReturns(const char *file) {
         assert(m.word(Path + 0xa0) == 2 && m.number(Path + 0x94) == 13);
         assert(m.number(Move + 20) > 0 && m.number(Path + 0x74) == 0);
     }
+    {
+        // Resume through the actual comparison. Stop at GetPlayer, before
+        // updating the activity zone, with the new priority still in f31.
+        ArrivalFixture sample;
+        sample.scoreGap(1, 4.375f);
+        sample.m.put(buddies::Clock, 1.2f);
+        sample.m.put(0x802a376c, 90);
+        sample.m.putWord(Stack + 12, Buddy);
+        for (bool enabled : {false, true}) {
+            CPUState cpu{};
+            begin(cpu, buddies::ScoredDistance);
+            cpu.ram = sample.ram.data();
+            cpu.lr = cpu.pc;
+            cpu.gpr[31] = Buddy;
+            cpu.fpr[1] = 3.5;
+            if (enabled)
+                assert(!buddies::intercept(cpu));
+            run(cpu, 0x8014ac08, 0x800e53c8);
+            assert(cpu.fpr[31] == (enabled ? 0 : 90));
+        }
+    }
+    {
+        // Run the actual IsPointUsable gate used by ChooseCoverPointByType.
+        // Supply only the virtual GetPosition result for the moving zone.
+        TacticsFixture sample;
+        sample.combat();
+        auto mem = sample.m;
+        mem.putWord(Player, Profile);
+        mem.putWord(Profile + 172, stop);
+        auto usable = [&](Point point) {
+            CPUState cpu{};
+            begin(cpu, 0x800ecd14);
+            cpu.ram = sample.ram.data();
+            cpu.lr = 0x800f2d24;
+            cpu.gpr[3] = Ally + 0x340;
+            cpu.gpr[4] = Move;
+            write(mem, Move, point);
+            run(cpu, stop, 0x800ecd7c);
+            assert(cpu.gpr[3] == Player);
+            write(mem, cpu.gpr[4], read(mem, Player + 0x80));
+            cpu.pc = cpu.lr;
+            run(cpu, 0x800f2d24);
+            return cpu.gpr[3];
+        };
+        assert(!usable({7.16f, 0, 10}) && !usable({8.11f, 0, 10}));
+        sample.cover();
+        assert(usable({7.16f, 0, 10}) && usable({8.11f, 0, 10}));
+        assert(!usable({10, 0, 10}) && !usable({8, 0, 17}));
+    }
+    {
+        // The original script builtin must consume the argument, return
+        // false on its VM stack and unwind the guest frame normally.
+        TacticsFixture sample;
+        CPUState cpu{};
+        begin(cpu, buddies::MovePoint);
+        cpu.ram = sample.ram.data();
+        cpu.gpr[3] = Ally;
+        cpu.lr = cpu.pc;
+        cpu.gpr[27] = cpu.gpr[28] = 0x80320000;
+        cpu.gpr[29] = Base + 0x4200;
+        auto mem = sample.m;
+        mem.putWord(cpu.gpr[29], Base + 0x4900);
+        mem.putWord(0x803263e4, 0);
+        mem.putWord(0x8032638c, Base + 0x4600);
+        mem.putWord(Base + 0x4608, 1);
+        mem.putWord(Base + 0x48fc, ~0u);
+        assert(buddies::intercept(cpu));
+        run(cpu, 0x800f6590);
+        assert(mem.word(Base + 0x4200) == Base + 0x48fc);
+        assert(!mem.word(Base + 0x48fc) && cpu.gpr[1] == Stack + 32);
+    }
     dlclose(lib);
 }
 #endif
@@ -622,6 +1019,22 @@ int main(int argc, char **argv) {
         yield();
     else if (test == "buddy-guards")
         buddyGuards();
+    else if (test == "cover-zone")
+        coverZone();
+    else if (test == "investigation")
+        investigation();
+    else if (test == "lost-sight")
+        lostSight();
+    else if (test == "pursuit")
+        pursuit();
+    else if (test == "advance")
+        advance();
+    else if (test == "pursuit-guards")
+        pursuitGuards();
+    else if (test == "follow-arrival")
+        followArrival();
+    else if (test == "follow-guards")
+        followGuards();
     else if (test == "retreat")
         retreat();
     else if (test == "recovery")

@@ -310,6 +310,67 @@ per renderer were identical after the subtitle expired. The automated
 tests cover one through four lines, pending scrolls, expired rows,
 unrecognized layouts and the original and widescreen projections.
 
+### Companion cover and pursuit
+
+Enhanced uses the mission's own follow distances. For a control, launch
+with `RISING_SUN_ORIGINAL_FOLLOW=1`. This disables the three changes below
+together. It leaves the separate bump and aim-yield fixes enabled.
+
+- **Cover.** On entering combat, cover can score before BuddyFollow updates
+  its player-centered zone. On Guadalcanal that left a radius of 6 instead
+  of 10. Use the combat radius for the first search. Candidates at 7.16
+  and 8.11 units then reach the original protection checks. A point can
+  still fail for the current enemy. Forced choices, occupied cover and
+  custom zones retain the game's rules.
+- **Pursuit.** A stationary player's companion could investigate a shot
+  28.73 units away, then turn back after 6. Before a new walk, allow for
+  the full arrival distance plus the game's extra 0.5 units. If even the
+  nearest acceptable endpoint would trigger recall, return the normal
+  failed-walk result to the script. This applies to an idle investigation
+  matching the top enemy gunfire report, a search at the exact last seen
+  enemy position and a rifle advance. Live tracking, directed reports,
+  scripted targets, active walks and moving players keep their usual paths.
+- **Arrival.** Allow one observed closing stride for braking during ordinary
+  follow, capped at 0.9 units or half the stop-to-restart interval. The
+  first score after a retreat gets no special treatment. Only the score
+  sees a shorter distance. The actor and its path stay under game control.
+
+For a replay, use a copy of the on-foot Midnight Raid on Guadalcanal
+checkpoint by the bulldozer. Load during Gunny's retreat, stand still for
+about 49 seconds, then reload and strafe left for nearly three seconds.
+Check that he follows, reengages and returns when appropriate. Keep saves
+and position traces local.
+
+Local slot 3 comparisons ran muted and offscreen. The neutral run covered
+every update from 25188 through 26669. Travel is the sum of horizontal
+distances between successive positions, in game units.
+
+| Neutral input | Control | Enhanced |
+| --- | ---: | ---: |
+| Gunny's travel | 49.87 | 25.01 |
+| Closest separation | 1.39 | 1.72 |
+| Extra retreats after loading | 1 | 0 |
+| First update in cover behavior | 25571 | 25483 |
+| Target health reached zero | 26412 | 25703 |
+
+Gunny fired three rounds in the Enhanced replay. The target's health
+reached zero on the same update he dropped it. This explains the shorter
+engagement in this sample. The timing and damage outcome can vary.
+
+For the moving comparison, use horizontal input −0.8 for 86 updates
+starting at 25230, then neutral through 26449. The player moved about
+11 units. Gunny traveled 55.60 units in the control and 46.95 in Enhanced.
+He followed the player and reengaged. Enhanced declined a walk to a
+last seen position 22.31 units from the player with a combat limit of 10.
+Short movement, aim and fire replays also ran at checkpoints in all six
+[BuddyFollow missions](Navigation.md). These do not cover whole missions.
+
+Run `python3 -m unittest discover -s tests -p test_navigation.py -v`.
+With the local game module present this also exercises the translated
+follow priority, the 3D cover radius check and the script stack after
+a declined walk. Profile counters `braked`, `coverZones`, `investigations`,
+`pursuits` and `advances` count decisions, including repeat requests.
+
 ## Main deck replay
 
 A below-deck pass misses the most expensive opening scene. Run the
