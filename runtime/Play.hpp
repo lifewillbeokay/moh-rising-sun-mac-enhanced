@@ -134,11 +134,24 @@ inline void facing(Session &s, Memory mem, uint32_t p) {
     if (!s.input.native)
         return;
     const bool scoped = mem.word(p + 0xd44) & 0x08000000u;
+    const double sample = s.input.arrived;
     auto [x, y] = s.input.aim(scoped);
-    if (!x && !y)
-        return;
     const float yaw = mem.number(p + 0x274), pitch = mem.number(p + 0x278);
     if (!std::isfinite(yaw) || !std::isfinite(pitch))
+        return;
+    // Two facing updates can precede a single Direct frame. Keep the
+    // last actual mouse read when the next update has no new input.
+    auto &read = s.input.facing;
+    ++read.serial;
+    read.epoch = s.motionEpoch.load();
+    read.yaw = float(yaw + x);
+    read.pitch = float(pitch + y);
+    read.scoped = scoped;
+    if (sample) {
+        read.sample = sample;
+        read.consumed = s.lookProfile ? Input::now() : 0;
+    }
+    if (!x && !y)
         return;
     mem.put(p + 0x274, float(yaw + x));
     mem.put(p + 0x278, float(pitch + y));

@@ -54,6 +54,48 @@ when the previous producer is still waiting on the GPU. After a backlog,
 the renderer waits for six clear submissions before trying again. A late worker
 can skip an extra view. Choose **Off** for the lowest overhead.
 
+## Direct mouse preview
+
+With the native renderer, **Adaptive** and **Mouse aiming → Direct**,
+Enhanced [samples pending mouse movement](../runtime/FreshLook.hpp)
+just before uploading the scene to Metal. Only the first world viewport
+rotates. The weapon and HUD keep their own positions. Intermediate views
+carry the previous preview until the next game pose takes over. The
+normal facing update still consumes each displacement once. Recoil, hit
+tests, camera limits and game timing remain under game control.
+
+This applies to solo play on foot. Scopes, camera cuts, heavy camera roll,
+steep pitch, mismatched scripted views, blur feedback and discontinuous
+frames skip preview. The most recent input must be under 50 ms old. A
+turn beyond 0.04 radians (about 2.3°) continues on the next game update
+because the scene was already culled. Near a screen edge this can briefly
+reveal missing geometry. During a turn, dense billboards use separate
+passes so views with different angles cannot share their positions.
+
+For a controlled comparison, use the same muted on-foot replay twice via
+`scripts.performance.launch`. Set `RISING_SUN_EAGL=direct`,
+`RISING_SUN_PRESENTATION=3` and `RISING_SUN_LOOK_TEST=1` in `extra_env`.
+Add `RISING_SUN_NO_FRESH_LOOK=1` for the control run. The test injects
+small pans, stops and reversals once per eligible scene only during
+profiling replays. Use `RISING_SUN_LOOK_PROFILE=1` alone to record real
+Direct mouse movement without injecting anything.
+
+Each eligible `[fresh-look]` record reports the latest input age at
+pose sampling (`age_us`), age at gameplay consumption (`consumed_us`)
+and how far the prior preview preceded consumption of that same input
+(`lead_us`). `residual_urad` measures the angular difference between the
+prior rendered target and the next camera, including recoil and other
+camera motion. A value of −1 means no matching sample. These are host
+timings from input delivery, excluding display and device latency.
+
+On an Apple silicon slot 3 replay, both arms produced identical player,
+soldier and scenario traces over updates 25,200–25,380. Across the full
+run, 138 injected turns paired with the next game read. The median lead
+at pose upload was 3.51 ms. Median angular error fell from 12,649 to 0
+microradians. Nineteen samples retained one step of error, primarily at
+the start of turns. These offscreen measurements use synthetic delivery
+at submission. They do not measure physical mouse-to-screen latency.
+
 ## Reproduce the measurements
 
 Build Enhanced, then [register trusted checkpoints](Performance.md#build-a-local-library).

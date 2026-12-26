@@ -5,6 +5,7 @@
 #include <array>
 #include <atomic>
 #include <cmath>
+#include <chrono>
 #include <cstdint>
 #include <mutex>
 #include <filesystem>
@@ -166,22 +167,45 @@ struct Input {
     Pad physical{};
     bool invert = false, native = false;
     double zoom = 0.5;
-    // Direct look consumes displacement, not a velocity. Keep it pending
-    // through intermediate PAD polls and consume it once at the facing step.
-    std::pair<double, double> aim(bool scoped) {
+    // AppKit records displacement and its latest delivery time. Only the
+    // facing step consumes it. The Metal preview reads the same conversion
+    // under the same session lock without changing input or game state.
+    struct Facing {
+        unsigned serial = 0, epoch = 0;
+        float yaw = 0, pitch = 0;
+        bool scoped = false;
+        double sample = 0, consumed = 0;
+    } facing;
+    double arrived = 0;
+    static double now() {
+        return std::chrono::duration<double>(std::chrono::steady_clock::now().time_since_epoch()).count();
+    }
+    void motion(double x, double y) {
+        dx += x;
+        dy += y;
+        if (native && (x || y))
+            arrived = now();
+    }
+    std::pair<double, double> pendingAim(bool scoped) const {
         const double gain = 0.002 * sensitivity * (scoped ? zoom : 1.0);
-        auto take = [gain](double &delta) {
-            const double angle = std::exchange(delta, 0.0) * gain;
+        auto scale = [gain](double delta) {
+            const double angle = delta * gain;
             return std::isfinite(angle) ? std::clamp(angle, -3.0, 3.0) : 0.0;
         };
-        return {-take(dx), (invert ? -1 : 1) * take(dy)};
+        return {-scale(dx), (invert ? -1 : 1) * scale(dy)};
+    }
+    std::pair<double, double> aim(bool scoped) {
+        const auto result = pendingAim(scoped);
+        dx = dy = arrived = 0;
+        return result;
     }
     double lookGain = 1;
     double sensitivity = 1, deadzone = 0.14, dx = 0, dy = 0, mx = 0, my = 0, last = 0;
 
     void releaseMouse() {
         clicks.fill(false);
-        dx = dy = mx = my = last = 0;
+        dx = dy = mx = my = last = arrived = 0;
+        facing = {};
     }
     void reset() {
         held.fill(false);
@@ -307,6 +331,7 @@ struct Session {
     bool profiling = false;
     unsigned actionStart = 0, campaignSeed = 0;
     bool campaignTrace = false;
+    bool freshLook = true, lookProfile = false, lookTest = false;
     std::atomic<unsigned> actionEvidence{0};
     int scale = DefaultScale;
     bool showFPS = true;

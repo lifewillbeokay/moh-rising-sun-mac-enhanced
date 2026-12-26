@@ -1041,8 +1041,7 @@ Pad readPad(GCExtendedGamepad *p) {
     case NSEventTypeLeftMouseDragged:
     case NSEventTypeRightMouseDragged:
     case NSEventTypeOtherMouseDragged:
-        in.dx += event.deltaX;
-        in.dy += event.deltaY;
+        in.motion(event.deltaX, event.deltaY);
         break;
     default:
         return event;
@@ -1699,6 +1698,11 @@ Pad readPad(GCExtendedGamepad *p) {
 namespace enhanced {
 static RisingControls *controls;
 void configure(Session &session) {
+    session.freshLook = !std::getenv("RISING_SUN_NO_FRESH_LOOK");
+    session.lookTest = session.testing && session.profiling && std::getenv("RISING_SUN_LOOK_TEST");
+    session.lookProfile = session.lookTest || std::getenv("RISING_SUN_LOOK_PROFILE");
+    if (session.lookTest)
+        session.input.native = true;
     if (session.testing) {
         if (session.replay && std::getenv("RISING_SUN_16_9")) {
             session.requestedAspect = session.aspect = 2;

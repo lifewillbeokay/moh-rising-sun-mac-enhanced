@@ -3,6 +3,7 @@
 #include "EaglMotion.hpp"
 #include "EaglTexture.hpp"
 #include "EaglShader.hpp"
+#include "FreshLook.hpp"
 #include <unordered_map>
 #include <vector>
 
@@ -135,6 +136,7 @@ struct Scene {
     bool shared[3]{};
     Frame frame;
     ViewHistory motion;
+    FreshLook look;
     bool verifyViews = false;
     id<MTLTexture> views[3][motion::MaxExtra]{};
     unsigned counts[3]{};
@@ -512,6 +514,7 @@ bool begin(Scene &s, unsigned tick, unsigned hz, bool verifyViews) {
     s.uploads[s.next].used = 0;
     s.verifyViews = verifyViews && s.kind == Output::Private;
     s.motion.start(tick, s.kind == Output::Private ? hz : 0);
+    s.look.begin(s.motion.limit && !s.verifyViews);
     s.recording = true;
     s.stats = {};
     s.blur = {};
@@ -816,6 +819,7 @@ bool encode(Scene &s, Mesh &mesh, const Draw &draw, Bytes ram, const Skeleton *s
         }
         s.motion.record(s.frame.parameters.size(), mesh, draw, mesh.src.format.skinned ? skin : nullptr, ram,
                         draw.count ? reinterpret_cast<uintptr_t>((__bridge void *)images[0]) : 0);
+        s.look.record(s.frame.parameters.size(), draw, ram);
         s.frame.parameters.emplace_back().value = p;
         if (fast)
             s.stats.fastQuads += mesh.runs;
@@ -883,7 +887,11 @@ static bool upload(Scene &s) {
     auto &count = s.counts[s.next];
     // The four-sample pass adds a resolve and extra bandwidth. Reserve
     // it for at least one full mesh worth of eligible particle quads.
-    const bool dense = s.motion.limit && s.stats.fastQuads >= MaxVertices / 4 &&
+    // Differently turned views cannot share a single billboard position.
+    // Skip preview for framebuffer feedback, including its seed frame.
+    const bool turning = s.look.sample(s.motion.history, s.motion.tick,
+        !s.stats.historyCopies && !s.stats.skipped && !s.stats.immediateMisses);
+    const bool dense = !turning && s.motion.limit && s.stats.fastQuads >= MaxVertices / 4 &&
                        !s.stats.historyCopies && preparePair(s);
     s.shared[s.next] = false;
     const bool share = dense && !s.motion.pairCooldown;
@@ -926,6 +934,7 @@ static bool upload(Scene &s) {
                            move.slot == ViewHistory::Texture ? p.uv[0] : p.actor.rows[move.slot];
             target = ViewHistory::at(move.previous, target, fraction);
         }
+        s.look.rotate(poses, fraction);
         if (i + 1 == count && s.shared[s.next]) {
             for (size_t j = 0; j < data.size(); ++j) {
                 base[j].value.mask |= 3u << 16;
@@ -933,6 +942,7 @@ static bool upload(Scene &s) {
             }
         }
     }
+    s.look.rotate(base, 1.f);
     return true;
 }
 

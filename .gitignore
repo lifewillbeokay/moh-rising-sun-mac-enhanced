@@ -45,3 +45,4 @@
 !/tests/eagl.mm
 !/tests/eagl_transport.mm
 !/tests/renderer_options.mm
+!tests/fresh_look.hpp
