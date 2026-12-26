@@ -590,16 +590,32 @@ The independent path requires a per-view estimate of at most 8.5 ms.
 The shared path requires the measured pair and estimated single-view
 cost to fit in 27.5 ms.
 
-A dense frame with at least 1,024 eligible particle quads can use a
-shared pass at 2× MSAA. The Apple GPU must support programmable
-sample positions and four samples. It must also be possible to clear
-depth in the pass. A live history copy, other sample counts and devices
+A frame with at least 1,024 fast, unfogged particle quads can use a
+shared pass at 2× MSAA. At 60 Hz the mounted gun on Guadalcanal can
+exhaust the independent budget with only a few hundred overlapping
+fogged quads. If a view costs more than 15 ms and at least 256 fogged
+quads qualify, Adaptive can try the same shared pass. Independent
+particle motion resumes when a whole pair fits in 15 ms. Deterministic
+verification skips this timing decision.
+
+The Apple GPU must support programmable sample positions, four samples
+and an in-pass depth clear. A live history copy, other sample counts and devices
 without these capabilities keep the independent passes. The first trial
 requires a single view at or below 20 ms. Two consecutive shared
 commands over 30 ms or one at or above 33,333 μs trigger six updates
 without sharing. A single shorter spike can fit inside the 33.37 ms
 game update. Independent passes and discontinuities clear the streak.
-A shared command does not replace the independent cost estimate.
+A shared command leaves the stored independent cost estimate intact.
+
+An offscreen mounted-gun replay on Guadalcanal held fire for 480 updates
+at 3× resolution, 16:9 and 2× MSAA. The original renderer produced 20
+intermediate views. The revised renderer produced 467, including 437
+shared passes. Both runs recorded 238 updates with mounted fire and
+identical [campaign traces](Campaign.md). The game ran at 29.97 and
+29.96 updates/s respectively. CPU p95 increased from 18.14 to 22.00 ms
+and the revised run had two intervals above 50 ms versus zero before.
+These are single runs. The counts measure rendered views, independent
+of how many images reach the display.
 
 The [scene encoder](../apple/EaglScene.mm) repeats the device's two
 sample positions in a four-sample target. One pair stores the game
@@ -1179,6 +1195,13 @@ requires alpha testing, and 48 thin quads against a moving occluder
 in paired and independent views. Applying the same change more
 broadly increased the peak difference on Gold, so it stays limited
 to eligible emitters.
+
+The fog shader now evaluates just the single texture layer guaranteed by
+the emitter checks. It uses the general material's UV quantization, tint
+rounding, alpha correction and fog calculation. The [Metal fixture](../tests/eagl_objects.hpp)
+compares RGBA against an always-passing alpha test in the general material
+at 1×, with both blend modes, transformed coordinates and both fog formulas.
+The 2× coverage checks remain separate because a discard can affect MSAA.
 
 In the parallel replay Carrier previously began direct submission
 at update 186, missing the required start at 180. With earlier

@@ -2045,6 +2045,8 @@ void particleCoordinates() {
     }
 }
 
+#include "eagl_objects.hpp"
+
 // Cover every pair of 7-bit fractional texture coordinates on actual
 // filtered IA8 samples. A buffer of float inputs alone does not exercise
 // contraction differences between the particle and general fragment stages.
@@ -2080,6 +2082,7 @@ void filteredParticleChannels() {
         assert(finish(*scene, stats, pixels));
         assert(stats.fastQuads == 1 && stats.replayDraws == 1 && !stats.changedRGB);
         assert((pixels[0] & 0xffffff) != (pixels.back() & 0xffffff));
+        fogParticleChannels(f, mesh, d, side, pixels);
     }
 }
 
@@ -2379,8 +2382,6 @@ void scrollPixels(unsigned samples) {
     assert(!submit(5, 2.f / 32, 0).views && copyResolved(*scene, expected) && expected == current);
 }
 
-#include "eagl_objects.hpp"
-
 void viewHistory() {
     Fixture fixture;
     Mesh mesh = fixture.build();
@@ -2421,6 +2422,8 @@ void viewHistory() {
     actor.rows[0][3] += .1f;
     poses.timing(24000, 2);
     assert(!frame(10, false) && !poses.history.last);
+    fogBudget();
+
     ViewHistory dense;
     dense.timing(19000, 0);
     auto pair = [&](unsigned tick, bool shareable) {

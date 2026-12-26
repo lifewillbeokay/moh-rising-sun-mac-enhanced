@@ -302,7 +302,24 @@ inline ushort3 mixFog(ushort3 color, ushort3 fog, float amount) {
     return (color * (ushort(256) - w) + fog * w) >> 8;
 }
 
-template<bool alphaTest = true>
+inline float4 finishColor(Vertex in, constant Params &p, ushort4 c) {
+    if (c.a == 1)
+        c.a = 0;
+    if (p.fog.w > 0.f || p.fog.y > p.fog.x) {
+        uint color = as_type<uint>(p.fog.z);
+        ushort3 fog = ushort3((color >> 24), (color >> 16) & 255, (color >> 8) & 255);
+        float amount;
+        if (p.fog.w > 0.f) {
+            int z = clamp(int((1.f - in.position.z) * 16777216.f), 0, 16777215);
+            amount = p.fog.x / float(int(p.fog.w) - (z >> 2)) - p.fog.y;
+        } else {
+            amount = (in.distance - p.fog.x) / (p.fog.y - p.fog.x);
+        }
+        c.rgb = mixFog(c.rgb, fog, amount);
+    }
+    return float4(c) / 255.f;
+}
+
 inline float4 materialColor(Vertex in, constant Params &p, texture2d<float> t0, texture2d<float> t1,
                             texture2d<float> t2, sampler s0, sampler s1, sampler s2) {
     ushort4 tint = channel8(in.color);
@@ -337,23 +354,9 @@ inline float4 materialColor(Vertex in, constant Params &p, texture2d<float> t0, 
         c.a = scale8(scale8(c.a * w) * w);
         c.rgb = min(c.rgb * ushort(2), ushort3(255));
     }
-    if (alphaTest && !accepts(c.a, p.alpha))
+    if (!accepts(c.a, p.alpha))
         discard_fragment();
-    if (c.a == 1)
-        c.a = 0;
-    if (p.fog.w > 0.f || p.fog.y > p.fog.x) {
-        uint color = as_type<uint>(p.fog.z);
-        ushort3 fog = ushort3((color >> 24), (color >> 16) & 255, (color >> 8) & 255);
-        float amount;
-        if (p.fog.w > 0.f) {
-            int z = clamp(int((1.f - in.position.z) * 16777216.f), 0, 16777215);
-            amount = p.fog.x / float(int(p.fog.w) - (z >> 2)) - p.fog.y;
-        } else {
-            amount = (in.distance - p.fog.x) / (p.fog.y - p.fog.x);
-        }
-        c.rgb = mixFog(c.rgb, fog, amount);
-    }
-    return float4(c) / 255.f;
+    return finishColor(in, p, c);
 }
 
 // For rain and smoke without a cutout, compile out the discard itself.
@@ -361,7 +364,11 @@ inline float4 materialColor(Vertex in, constant Params &p, texture2d<float> t0, 
 // coverage at the diagonal of thin, translucent fogged billboards.
 fragment float4 fogParticle(Vertex in [[stage_in]], constant Params &p [[buffer(0)]],
                             texture2d<float> image [[texture(0)]], sampler s [[sampler(0)]]) {
-    return materialColor<false>(in, p, image, image, image, s, s, s);
+    // The encoder guarantees one particle layer without camera fade.
+    // Keep the general UV, tint and fog math, including alpha writes.
+    ushort4 tint = channel8(in.color);
+    ushort4 base = fetch(image, s, in.uv0, p.bias.x);
+    return finishColor(in, p, scale8(tint * weight(base), true));
 }
 
 fragment float4 shade(Vertex in [[stage_in]], constant Params &p [[buffer(0)]],

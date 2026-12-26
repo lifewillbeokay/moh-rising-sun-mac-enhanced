@@ -890,6 +890,8 @@ bool encode(Scene &s, Mesh &mesh, const Draw &draw, Bytes ram, const Skeleton *s
         s.frame.parameters.emplace_back().value = p;
         if (fast)
             s.stats.fastQuads += mesh.runs;
+        if (program == Program::FogParticle)
+            s.motion.fogQuads += mesh.runs;
         if (draw.method == ParticleVertex)
             s.stats.quads += mesh.runs;
         s.stats.actors += mesh.src.format.skinned;
@@ -997,14 +999,15 @@ static bool upload(Scene &s) {
     const auto &data = s.frame.parameters;
     const auto bytes = data.size() * sizeof(Parameters);
     auto &count = s.counts[s.next];
-    // The four-sample pass adds a resolve and extra bandwidth. Reserve
-    // it for at least one full mesh worth of eligible particle quads.
+    // The four-sample pass adds a resolve and extra bandwidth. Use it
+    // for a full mesh of fast quads or costly fogged particle batches.
     // Differently turned views cannot share a single billboard position.
     // Skip preview for framebuffer feedback, including its seed frame.
     const bool turning = s.look.sample(s.motion.history, s.motion.tick,
         !s.stats.historyCopies && !s.stats.skipped && !s.stats.immediateMisses);
-    const bool dense = !turning && s.motion.limit && s.stats.fastQuads >= MaxVertices / 4 &&
-                       !s.stats.historyCopies && preparePair(s);
+    const bool dense = !turning && s.motion.limit && !s.stats.historyCopies &&
+                       (s.stats.fastQuads >= MaxVertices / 4 || (!s.verifyViews && s.motion.shareFog())) &&
+                       preparePair(s);
     s.shared[s.next] = false;
     const bool share = dense && !s.motion.pairCooldown;
     count = s.motion.finish(!s.stats.skipped && !s.stats.immediateMisses, s.verifyViews, dense);
