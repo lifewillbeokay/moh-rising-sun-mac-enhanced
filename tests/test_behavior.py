@@ -20,6 +20,9 @@ class BehaviorTests(unittest.TestCase):
     def test_delayed_sound_context_and_source_lifetime(self):
         subprocess.run([self.binary, "hearing"], check=True)
 
+    def test_close_unsuppressed_player_gunfire(self):
+        subprocess.run([self.binary, "gunfire"], check=True)
+
     def test_gun_relative_distance(self):
         subprocess.run([self.binary, "gunner"], check=True)
 

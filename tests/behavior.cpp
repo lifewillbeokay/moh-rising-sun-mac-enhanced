@@ -107,6 +107,92 @@ void hearing() {
     assert(!intercept(cpu) && m.word(a + 20) == Source);
 }
 
+constexpr Address Soldier = 0x80d00000, Shooter = Soldier + 0x1000,
+                  Weapon = Soldier + 0x2000, Props = Weapon + 0x400;
+
+void shot(Fixture &f, unsigned bullet = 20, float volume = 3) {
+    auto m = f.m;
+    m.putWord(Soldier + 0x598, 0x02040000);
+    m.put(Soldier + 0x638, 1);
+    m.putWord(Soldier + 0x7b4, Soldier);
+    m.putWord(Soldier + 0x7b8, Soldier + 0x20);
+    m.putWord(Shooter + 8, Player);
+    m.putWord(Shooter + 0x598, 0x01050000);
+    m.putWord(Stack + 0x74, 0x800f4178);
+    m.putWord(Stack + 0xdc, 0x800f4240);
+    m.putWord(Stack + 0x104, Weapon);
+    m.putWord(Stack + 0x114, 0x8014ce24);
+    m.putWord(Weapon + 0x300, Props);
+    m.putWord(Weapon + 0x370, Player);
+    m.putWord(Props + 0xc, (bullet << 16) | 1);
+    m.putWord(Props + 0x60, 14 << 16);
+    m.put(Props + 0x64, volume);
+}
+
+void gunfireRange() {
+    Fixture f;
+    auto &cpu = f.cpu;
+    cpu.pc = cpu.lr = HearingRange;
+    cpu.gpr[3] = Soldier;
+    cpu.gpr[26] = Soldier + 0x7b0;
+    cpu.gpr[27] = Shooter;
+    cpu.gpr[31] = 1;
+    auto check = [&](float base, float volume, float expected) {
+        cpu.fpr[1] = base;
+        cpu.fpr[31] = volume;
+        assert(!intercept(cpu) && cpu.pc == HearingRange);
+        assert(cpu.fpr[1] == expected && cpu.fpr[31] == volume);
+    };
+    shot(f);
+    const auto before = f.ram;
+    check(1, 3, 4.f / 3);
+    check(5, 3, 5); // alerted hearing
+    check(0, 3, 0);
+    check(1, 0, 1);
+    check(1, 2, 1);
+    assert(before == f.ram && counters.gunfire == 1);
+    for (unsigned bullet : {6, 19, 27, 14, 99}) {
+        shot(f, bullet); // suppressed, tool or unknown even at full volume
+        check(1, 3, 1);
+    }
+    shot(f, 5);
+    f.m.putWord(Props + 0x60, 50 << 16); // flare
+    check(1, 3, 1);
+    shot(f, 21, 5);
+    check(0.5f, 5, 0.8f);
+    check(0.8f, 5, 0.8f);
+    shot(f);
+    auto reject = [&](Address field, unsigned value) {
+        const auto saved = f.m.word(field);
+        f.m.putWord(field, value);
+        check(1, 3, 1);
+        f.m.putWord(field, saved);
+    };
+    reject(Props + 0xc, 20 << 16);
+    reject(Props + 0x64, 0);
+    reject(Weapon + 0x300, 0x817ffffc);
+    reject(Weapon + 0x370, Buddy);
+    reject(Shooter + 8, Buddy);
+    reject(Soldier + 0x598, 0x01040000);
+    reject(Soldier + 0x598, 0x02070000);
+    for (auto offset : {0x74, 0xdc, 0x104, 0x114})
+        reject(Stack + offset, 0);
+    reject(0x802c1b30, 1);
+    reject(0x802c1b3c, 2);
+    gunfireEnabled = false;
+    check(1, 3, 1);
+    gunfireEnabled = true;
+    for (auto reg : {1, 3, 26, 27, 31}) {
+        const auto saved = cpu.gpr[reg];
+        cpu.gpr[reg] = reg == 31 ? 48 : 0x817ffffc;
+        check(1, 3, 1);
+        cpu.gpr[reg] = saved;
+    }
+    cpu.lr += 4;
+    check(1, 3, 1);
+    assert(counters.gunfire == 2);
+}
+
 void gunnerDistance() {
     Fixture f;
     auto &cpu = f.cpu;
@@ -254,7 +340,7 @@ void zones() {
 void guards() {
     Fixture f;
     auto &cpu = f.cpu;
-    for (auto pc : {TimerAccepted, TriggerEvent, ProcessEvent, GunnerRange, EnterArea, ExitArea, TankAfterStatus}) {
+    for (auto pc : {TimerAccepted, TriggerEvent, ProcessEvent, HearingRange, GunnerRange, EnterArea, ExitArea, TankAfterStatus}) {
         assert(boundary(pc) && !dispatch::routed(pc));
         assert(dispatch::NeedsYieldCheck.at((pc - dispatch::FirstChunk) >> 12));
     }
@@ -445,6 +531,37 @@ void translated(const char *file) {
         assert(counters.staleSources == (hearingEnabled ? 2u : 0u));
     }
 
+    // Run PropagateSoundToMe through the real distance gate. An audible
+    // gunshot reaches IsValidTargetTeam. A miss unwinds both MakeNoise frames.
+    auto audible = [&](float distance, unsigned bullet = 20) {
+        shot(f, bullet);
+        begin(0x800f4260);
+        cpu.lr = 0x800f4178;
+        cpu.gpr[1] = Stack + 112;
+        cpu.gpr[3] = Soldier + 0x7b0;
+        cpu.gpr[4] = 1;
+        cpu.gpr[5] = Stack + 0xe0;
+        cpu.gpr[6] = Shooter;
+        cpu.gpr[7] = 1;
+        cpu.gpr[31] = Soldier; // last listener in MakeNoise
+        cpu.fpr[1] = 3;
+        m.put(Stack + 0xe0, 0);
+        m.put(Stack + 0xe4, 0);
+        m.put(Stack + 0xe8, distance);
+        for (int n = 0; n < 16 && cpu.pc != 0x8014ce24 && cpu.pc != 0x800dce8c; ++n) {
+            if (boundary(cpu.pc))
+                assert(!intercept(cpu));
+            assert(module->dispatch(&cpu, cpu.pc) && !cpu.exception);
+        }
+        assert(cpu.pc == 0x8014ce24 || cpu.pc == 0x800dce8c);
+        return cpu.pc == 0x800dce8c;
+    };
+    gunfireEnabled = false;
+    assert(audible(2.99f) && !audible(3) && !audible(3.62f));
+    gunfireEnabled = true;
+    assert(audible(3.62f) && audible(3.99f) && !audible(4) && !audible(4.01f));
+    assert(!audible(3.62f, 19) && audible(2.99f, 19));
+
     // Execute the actual player loop from GetPosition through both cone
     // tests and the return. Translate, rotate and reverse the same setup.
     auto leave = [&](float y, float delta, bool rotate = false) {
@@ -544,6 +661,8 @@ int main(int argc, char **argv) {
     const std::string_view test(argv[1]);
     if (test == "hearing")
         hearing();
+    else if (test == "gunfire")
+        gunfireRange();
     else if (test == "gunner")
         gunnerDistance();
     else if (test == "tank")

@@ -24,8 +24,35 @@ The 32-byte event payload holds the source identity in the threat's final
 padding word. A marker in the allocated block's unused free-list link
 disappears on release. If the pool layout fails validation or at least
 64 of the 128 blocks are busy, registration keeps the original shared
-pointer. The profile counts these fallbacks. Hearing range, immediate threat
-ranking and listener selection remain under the original game's control.
+pointer. The profile counts these fallbacks. The timer change leaves
+immediate threat ranking and listener selection to the game.
+
+### Nearby gunfire
+
+Some idle riflemen have a hearing distance of one unit. With a Thompson
+noise multiplier of three, the original game discards a shot just three
+units away, before it creates a threat or starts a timer.
+
+Enhanced sets a four-unit minimum effective range for enemy soldiers
+hearing the single player's unsuppressed gunfire. It checks the
+`FireBullet` and `MakeNoise` callers, weapon holder, projectile type
+and noise value. The Welrod, Sten, flares, tools, unknown bullet types,
+NPC fire and other noises keep their original behavior. Zero hearing
+and longer ranges are preserved. At `0x800f4294` only the return value
+for this sound changes. The original test still requires a distance
+strictly below the effective range, including height. Hearing a shot
+doesn't force a target, turn or attack.
+
+An isolated replay of slot 5 in Fall of the Philippines used the same
+starting view and six updates of downward stick input, then tapped fire
+at update 535. The left rifleman was about 3.62 units from the player.
+With the minimum disabled he had no gunshot threat and ran for cover.
+With it enabled he recorded the player's position at update 538, reacted
+at 539 and faced the player by 582 before later taking cover. The right
+rifleman died at 539 in both runs. With the same aim and no shot, both
+stayed idle. A nine-round burst also made the left rifleman turn.
+These checks used an offscreen test build with virtual pad input and
+read-only logging of health, threats, position and facing.
 
 ## 5. Mounted machine gunners
 
@@ -89,6 +116,8 @@ and inspects the arguments at entry to the script interpreter.
 
 | Controlled case | Original | Enhanced |
 | --- | --- | --- |
+| Unsuppressed shot at 3.62 units, base range 1 and volume 3 | Reject | Reach team check |
+| Same shot at 4 units, or Sten at 3.62 units | Reject | Reject |
 | Listeners A and B hear X=2 and X=32, respectively | Both get the last position | A gets 2 and B gets 32 in both orders |
 | Player one unit behind a gun at Y=3, then Y=103 | Leave, then stay | Leave in both locations |
 | Player behind the gun at distances 4.99, 5 and 5.01 far from the origin | Stay at all three | Leave only at 4.99 |
@@ -112,6 +141,7 @@ snapshots still validate their sources and mixed overlaps still unwind.
 
 ```sh
 RISING_SUN_ORIGINAL_HEARING=1 ./scripts/run.sh
+RISING_SUN_ORIGINAL_GUNFIRE=1 ./scripts/run.sh
 RISING_SUN_ORIGINAL_GUNNER=1 ./scripts/run.sh
 RISING_SUN_ORIGINAL_ZONES=1 ./scripts/run.sh
 RISING_SUN_ORIGINAL_TANK_AIM=1 ./scripts/run.sh
@@ -121,7 +151,8 @@ RISING_SUN_ORIGINAL_TANK_AIM=1 ./scripts/run.sh
 `snapshots` counts accepted private sound copies, `fallbacks` counts failed
 allocations and `staleSources` counts cleared source pointers. `distances`
 counts corrected range checks and `overlaps` counts entries into mixed
-zones. `tankAims` counts updates routed through the hotel marker check.
+zones. `gunfire` counts listener range adjustments, including listeners
+still too far away. `tankAims` counts updates routed through the hotel marker check.
 It does not count shots. A zero counter gives no coverage for that branch.
 
 The local 145-second boot test reached the first mission after saving to
