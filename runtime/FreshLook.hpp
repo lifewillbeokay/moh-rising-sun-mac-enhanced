@@ -71,7 +71,7 @@ struct FreshLook {
         if (s && adaptive && directPlay() && s->presentation == motion::Native &&
             s->single && s->onFoot && s->logical && (s->freshLook || s->lookProfile)) {
             std::lock_guard lock(s->mutex);
-            collecting = s->input.native;
+            collecting = s->input.native || s->input.padTime || s->stickTest;
         }
     }
 
@@ -113,20 +113,31 @@ struct FreshLook {
             auto &in = s->input;
             // Profile replays inject once per scene, after gameplay input,
             // independent of whether the preview itself is enabled.
-            if (s->lookTest) {
+            if (s->lookTest || s->stickTest) {
                 const int phase = tick % 32;
                 const int direction = phase < 8 ? 1 : phase >= 16 && phase < 24 ? -1 : 0;
-                in.motion(6 * direction, 2 * direction);
+                if (s->stickTest) {
+                    in.physical.cx = .67 * direction;
+                    in.physical.cy = .54 * direction;
+                    in.padTime = Input::now();
+                } else {
+                    in.motion(6 * direction, 2 * direction);
+                }
             }
             read = in.facing;
             // Reject scripted cameras, scene changes, rolls, extreme
             // pitch and scopes. The original handles all these inputs.
-            if (!in.native || !read.serial || read.scoped || read.epoch != s->motionEpoch ||
+            if ((!in.native && !read.curve.valid()) || !read.serial || read.scoped || read.epoch != s->motionEpoch ||
                 !(std::abs(view[0][2]) < .01f && std::abs(pitch) < 1.f &&
                   std::abs(angle(yaw - read.yaw)) < .02f && std::abs(pitch - read.pitch) < .02f))
                 return false;
-            std::tie(dx, dy) = in.pendingAim(false);
-            arrived = in.arrived;
+            if (in.native && in.arrived) {
+                std::tie(dx, dy) = in.pendingAim(false);
+                arrived = in.arrived;
+            } else {
+                std::tie(dx, dy) = in.pendingStick(read.curve);
+                arrived = in.padTime;
+            }
             now = Input::now();
         }
         current = {tick, read.serial, read.epoch, yaw, pitch, 0, 0, arrived, now};

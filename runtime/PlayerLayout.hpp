@@ -48,6 +48,36 @@ struct ProfilePrefix {
     std::byte beforeSave[0x31664];
     SavePrefix save;
 };
+// GR8E69 CInputManager, the first CGcDevice and active profile.
+constexpr std::uint32_t InputManager = 0x803077c4;
+struct ControllerProfile {
+    std::byte nameAndOptions[0x20];
+    float sensitivity, turnSpeed;
+    std::byte tail[0xc598 - 0x28];
+};
+struct ControllerSettings {
+    std::uint32_t language;
+    ControllerProfile players[4];
+    std::byte beforeIndex[0x321e0 - 0x31664];
+    std::int8_t index[4];
+};
+struct InputEvent {
+    std::uint8_t flags, deadZone;
+    std::uint16_t reserved;
+    std::int32_t previous, value;
+};
+struct InputManagerPrefix {
+    std::byte beforeEvents[0x60];
+    InputEvent events[181];
+    std::byte beforeMap[0x23c0 - 0x60 - 181 * sizeof(InputEvent)];
+    std::uint32_t keymap;
+    std::byte beforeInvert[0x23f4 - 0x23c4];
+    std::int32_t invert;
+};
+static_assert(sizeof(InputEvent) == 12 && offsetof(InputManagerPrefix, events[8]) == 0xc0);
+static_assert(offsetof(InputManagerPrefix, keymap) == 0x23c0 && offsetof(InputManagerPrefix, invert) == 0x23f4);
+static_assert(sizeof(ControllerProfile) == 0xc598 && offsetof(ControllerSettings, players[0].sensitivity) == 0x24);
+static_assert(offsetof(ControllerSettings, index) == 0x321e0);
 struct KeyBinding {
     std::uint16_t key, event;
 };
@@ -92,8 +122,8 @@ struct PlayerPrefix {
     std::byte beforeWorld[0x50];
     MatrixRow localToWorld[4];
     std::byte beforeFacing[0x274 - 0x90];
-    float yaw, pitch;
-    std::byte beforePathFlags[0xd44 - 0x27c];
+    float yaw, pitch, pitchRate, yawRate;
+    std::byte beforePathFlags[0xd44 - 0x284];
     std::uint32_t pathFlags;
     std::byte beforeFlags[4];
     std::uint32_t flags;
@@ -129,6 +159,7 @@ static_assert(std::is_standard_layout_v<MatrixRow> && sizeof(MatrixRow) == 16 &&
 static_assert(offsetof(MatrixRow, x) == 0 && offsetof(MatrixRow, y) == 4);
 static_assert(offsetof(MatrixRow, z) == 8 && offsetof(MatrixRow, w) == 12);
 static_assert(std::is_standard_layout_v<PlayerPrefix> && sizeof(PlayerPrefix) == 0x1e00);
+static_assert(offsetof(PlayerPrefix, pitchRate) == 0x27c && offsetof(PlayerPrefix, yawRate) == 0x280);
 static_assert(offsetof(PlayerPrefix, yaw) == 0x274 && offsetof(PlayerPrefix, pitch) == 0x278);
 static_assert(offsetof(PlayerPrefix, pathFlags) == 0xd44 && offsetof(PlayerPrefix, flags) == 0xd4c);
 static_assert(offsetof(PlayerPrefix, deathTimer) == 0xdc0);

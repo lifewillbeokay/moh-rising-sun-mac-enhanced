@@ -82,6 +82,32 @@ struct Memory {
                !(word(p + offsetof(PlayerPrefix, lookAtActive)) &&
                  number(p + offsetof(PlayerPrefix, lookAtTime)) > 0);
     }
+    Input::StickCurve stickCurve() const {
+        using Manager = guest::InputManagerPrefix;
+        using Settings = guest::ControllerSettings;
+        const auto base = word(guest::GameSettings + offsetof(guest::SettingsPrefix, profile));
+        const auto map = word(guest::InputManager + offsetof(Manager, keymap));
+        // Only the normal C-stick yaw/pitch assignments. An alternate
+        // layout may be using one or both axes for locomotion.
+        if (!contains(base, sizeof(Settings)) || map != guest::Keymap ||
+            word(map + 3 * sizeof(guest::KeyBinding)) != 0x0008000f ||
+            word(map + 4 * sizeof(guest::KeyBinding)) != 0x00090010)
+            return {};
+        const auto index = word(base + offsetof(Settings, index)) >> 24;
+        if (index >= 4)
+            return {};
+        const auto profile = base + offsetof(Settings, players) + index * sizeof(guest::ControllerProfile);
+        const float gain = number(profile + offsetof(guest::ControllerProfile, sensitivity));
+        const float rate = number(profile + offsetof(guest::ControllerProfile, turnSpeed));
+        const auto x = word(guest::InputManager + offsetof(Manager, events[8]));
+        const auto y = word(guest::InputManager + offsetof(Manager, events[9]));
+        const auto invert = word(guest::InputManager + offsetof(Manager, invert));
+        const int dx = (x >> 16) & 255, dy = (y >> 16) & 255;
+        if (!(gain >= 0 && gain <= 1 && rate >= 0 && rate <= 1) || invert > 1 ||
+            (x >> 24) != 13 || (y >> 24) != 13 || dx >= 127 || dy >= 127)
+            return {};
+        return {std::max(.01f, gain), rate < .5 ? rate + .5 : 3 * rate - .5, dx, dy, bool(invert)};
+    }
     // GR8E69 g_keymap has 16-bit action IDs and pad codes, updated
     // in place by CGameSettings::ButtonArrayToKeymap. Key IDs 6–22
     // occupy entries 1–17. Unknown layouts must not synthesize buttons.
@@ -167,15 +193,17 @@ inline void mark(Session &s, unsigned bit) {
         s.features.fetch_or(bit);
 }
 
-inline void facing(Session &s, Memory mem, uint32_t p) {
+inline void facing(Session &s, Memory mem, uint32_t p, double dt = 0) {
     if (!s.onFoot || !mem.onFoot(p))
         return;
     std::lock_guard lock(s.mutex);
-    if (!s.input.native)
+    const bool pad = s.input.padTime && s.single && s.presentation == motion::Native &&
+                     (s.freshLook || s.lookProfile);
+    if (!s.input.native && !pad)
         return;
     const bool scoped = mem.pathFlags(p) & 0x08000000u;
-    const double sample = s.input.arrived;
-    auto [x, y] = s.input.aim(scoped);
+    const double sample = s.input.native ? s.input.arrived : 0;
+    auto [x, y] = s.input.native ? s.input.aim(scoped) : std::pair<double, double>{};
     const float yaw = mem.number(p + offsetof(PlayerPrefix, yaw));
     const float pitch = mem.number(p + offsetof(PlayerPrefix, pitch));
     if (!std::isfinite(yaw) || !std::isfinite(pitch))
@@ -188,6 +216,13 @@ inline void facing(Session &s, Memory mem, uint32_t p) {
     read.yaw = float(yaw + x);
     read.pitch = float(pitch + y);
     read.scoped = scoped;
+    read.curve = pad && !scoped ? mem.stickCurve() : Input::StickCurve{};
+    if (read.curve.valid() && dt > 0 && dt <= 3) {
+        // 800b0a88/8c apply f30 immediately after this hook. Compare the
+        // camera to that integrated pose, including fast turns and wraps.
+        read.yaw += float(dt * mem.number(p + offsetof(PlayerPrefix, yawRate)));
+        read.pitch += float(dt * mem.number(p + offsetof(PlayerPrefix, pitchRate)));
+    }
     if (sample) {
         read.sample = sample;
         read.consumed = s.lookProfile ? Input::now() : 0;
@@ -214,7 +249,7 @@ template <class Guest> bool intercept(Guest &cpu) {
     if (cpu.pc == 0x800b0a70 && cpu.gpr[31] == p && lr == cpu.pc) {
         // AttemptUpdateFacing immediately after ShakeCamera. The original
         // integration, recoil, angle wrapping and pitch limits still run.
-        facing(*s, mem, p);
+        facing(*s, mem, p, cpu.fpr[30]);
     } else if (cpu.pc == 0x8012c4dc) {
         // SetPerspective takes half angles, not degrees. Preserve the
         // original zoom ratio and the size of the first-person weapon.

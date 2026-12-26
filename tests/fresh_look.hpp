@@ -123,5 +123,66 @@ void freshLook() {
     s.input.releaseMouse();
     s.input.motion(5, 1);
     assert(!sample());
+
+    // Controller preview works with simulated mouse look selected. The
+    // verified profile, manager and axes are independent guest fixtures.
+    s.input.reset();
+    s.input.native = false;
+    s.input.padTime = enhanced::Input::now();
+    constexpr unsigned profile = Base + 0x50000, manager = 0x803077c4, map = 0x802c2f2c;
+    f.word(0x802f80c8, profile);
+    f.memory.put(profile + 0x24, .3f);
+    f.memory.put(profile + 0x28, .5f);
+    f.word(manager + 0x23c0, map);
+    f.word(manager + 0xc0, 0x0d080000);
+    f.word(manager + 0xcc, 0x0d080000);
+    f.word(map + 12, 0x0008000f);
+    f.word(map + 16, 0x00090010);
+    f.memory.put(player + 0x274, 0);
+    f.memory.put(player + 0x278, 0);
+    f.memory.put(player + 0x280, -.036f);
+    enhanced::play::facing(s, f.memory, player, 2);
+    assert(s.input.facing.curve.valid() && s.input.facing.yaw == -.072f);
+    v[0][0] = std::cos(-.072f);
+    v[0][1] = std::sin(-.072f);
+    v[1][2] = 1;
+    v[2][2] = 0;
+    auto &in = s.input;
+    // An event after the facing read is visible before any further poll.
+    in.physical.cx = .65;
+    in.physical.cy = .48;
+    in.padTime = enhanced::Input::now();
+    const auto original = f.ram;
+    assert(sample() && look.current.x < 0 && look.current.y < 0);
+    const auto firstTurn = look.current.x;
+    assert(sample() && look.current.x == firstTurn && original == f.ram);
+    in.lookGain = .5;
+    in.padTime = enhanced::Input::now();
+    assert(sample() && look.current.x > firstTurn);
+    in.lookGain = 1;
+    in.physical.cx = -.65;
+    f.word(manager + 0x23f4, 1);
+    enhanced::play::facing(s, f.memory, player, 2);
+    assert(sample() && look.current.x > 0 && look.current.y > 0);
+    in.physical.cx = .1;
+    in.physical.cy = 0;
+    assert(!sample());
+    in.physical.cx = 1;
+    in.padTime -= .1;
+    assert(!sample());
+    in.padTime = enhanced::Input::now();
+    in.held[in.bindings[enhanced::LookLeft]] = true;
+    assert(!sample());
+    in.held.fill(false);
+    in.native = true;
+    in.motion(-4, 0);
+    assert(sample() && look.current.x == .008f && in.dx == -4);
+    in.reset();
+    assert(!sample() && !in.padTime);
+    f.word(map + 12, 0x00080011);
+    assert(!f.memory.stickCurve().valid());
+    f.word(map + 12, 0x0008000f);
+    f.word(profile + 0x321e0, 0xff000000);
+    assert(!f.memory.stickCurve().valid());
     enhanced::play::session = old;
 }

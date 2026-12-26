@@ -14,6 +14,9 @@
 #include <string_view>
 
 namespace enhanced {
+namespace motion {
+enum Mode { Direct, Independent, Smooth, Native };
+}
 constexpr int MaxScale = 4;
 constexpr int DefaultScale = 3;
 
@@ -287,13 +290,20 @@ struct Input {
     // AppKit records displacement and its latest delivery time. Only the
     // facing step consumes it. The Metal preview reads the same conversion
     // under the same session lock without changing input or game state.
+    struct StickCurve {
+        double sensitivity = 0, speed = 0;
+        int deadX = 0, deadY = 0;
+        bool invert = false;
+        bool valid() const { return speed > 0; }
+    };
     struct Facing {
+        StickCurve curve;
         unsigned serial = 0, epoch = 0;
         float yaw = 0, pitch = 0;
         bool scoped = false;
         double sample = 0, consumed = 0;
     } facing;
-    double arrived = 0;
+    double arrived = 0, padTime = 0;
     static double now() {
         return std::chrono::duration<double>(std::chrono::steady_clock::now().time_since_epoch()).count();
     }
@@ -326,6 +336,7 @@ struct Input {
         clicks.fill(false);
         dx = dy = mx = my = last = arrived = 0;
         facing = {};
+        padTime = 0;
     }
     void reset() {
         stance = {};
@@ -385,18 +396,6 @@ struct Input {
             my = velocity(dy, my);
             last = now;
         }
-        auto stick = [&](double x, double y, double radius, double gain = 1) {
-            const double length = std::hypot(x, y);
-            if (length <= deadzone)
-                return std::array{0.0, 0.0};
-            // Apply sensitivity after the radial dead zone. Keep full throw,
-            // diagonal direction and the original linear response at 100%.
-            double r = std::min(1.0, (length - deadzone) / (1 - deadzone));
-            if (gain != 1 && r < 1)
-                r = gain * r / (1 + (gain - 1) * r);
-            const double scale = radius * r / length;
-            return std::array{x * scale, y * scale};
-        };
         auto move = stick(physical.x, physical.y, 0.75);
         auto look = stick(physical.cx, physical.cy, 0.53, lookGain);
         auto axis = [](double keys, double pad, double mouse = 0.0) {
@@ -412,6 +411,37 @@ struct Input {
         out.cx = axis(key(LookRight) - key(LookLeft), look[0], mx);
         out.cy = axis(key(LookUp) - key(LookDown), look[1], invert ? my : -my);
         return out;
+    }
+
+    std::array<double, 2> stick(double x, double y, double radius, double gain = 1) const {
+        const double length = std::hypot(x, y);
+        if (!std::isfinite(length) || length <= deadzone)
+            return std::array{0.0, 0.0};
+        // Apply sensitivity after the radial dead zone. Keep full throw,
+        // diagonal direction and the original linear response at 100%.
+        double r = std::min(1.0, (length - deadzone) / (1 - deadzone));
+        if (gain != 1 && r < 1)
+            r = gain * r / (1 + (gain - 1) * r);
+        const double scale = radius * r / length;
+        return std::array{x * scale, y * scale};
+    }
+
+    // The right stick is a rate. Predict one 60 Hz step from the same
+    // radial response as the pad poll, using the game's axis dead zones,
+    // nonlinear stick response and Y polarity. Never run a second poll.
+    std::pair<double, double> pendingStick(const StickCurve &curve) const {
+        if (!curve.valid() || dx || dy || mx || my || pressed(LookUp) || pressed(LookDown) ||
+            pressed(LookLeft) || pressed(LookRight))
+            return {};
+        const auto [x, y] = stick(physical.cx, physical.cy, .53, lookGain);
+        const auto axis = [&](double v, int dead) {
+            // PADClamp subtracts 15 before CGcDevice saturates at 34.
+            const double raw = std::clamp((std::round(std::abs(v) * 127) - 15) / 34, 0., 1.);
+            const double amount = std::max(0., (127 * raw - dead) / (127 - dead));
+            const double gain = .5 * curve.sensitivity * curve.sensitivity + .8725;
+            return std::copysign(std::pow(amount, 3 - 2 * curve.sensitivity) * gain * curve.speed, v);
+        };
+        return {-.04 * axis(x, curve.deadX), (curve.invert ? .016 : -.016) * axis(y, curve.deadY)};
     }
 };
 
@@ -478,7 +508,7 @@ struct Session {
     bool profiling = false;
     unsigned actionStart = 0, campaignSeed = 0;
     bool campaignTrace = false;
-    bool freshLook = true, lookProfile = false, lookTest = false;
+    bool freshLook = true, lookProfile = false, lookTest = false, stickTest = false;
     std::atomic<unsigned> actionEvidence{0};
     std::atomic<int> scale{DefaultScale};
     std::atomic<int> anisotropy{0}; // Authored, then 2x, 4x, 8x and 16x
