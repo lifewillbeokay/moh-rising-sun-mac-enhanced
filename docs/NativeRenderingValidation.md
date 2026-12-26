@@ -369,8 +369,9 @@ Day of Infamy gameplay window the playable path averaged 29.97 game FPS
 at 100% clock speed. No DMA underruns or intervals of at least 50 ms
 occurred across 2,218 frames in the measured window. The run used 3×
 scale, media filtering, the native geometry bridge and Smooth Motion's
-Native setting. It exercised keyboard, mouse, virtual gamepad, the FPS
-counter and display changes. Display refresh timing was not measured.
+Adaptive setting (then called Native). It exercised keyboard, mouse,
+virtual gamepad, the FPS counter and display changes. Display refresh
+timing was not measured.
 
 A 42-second deck-combat replay checked quick and numbered saves and
 restores, pause, telemetry, controls, aim, zoom, HUD, aspect and MSAA.
@@ -659,8 +660,8 @@ measurements from a physical display.
 
 The staged app also passed a 145-second offscreen boot from a fresh
 card, saved a new profile and entered Day of Infamy. The run used the
-playable `RISING_SUN_EAGL=native` bridge, Smooth Motion Native, media
-filtering and 3× graphics. Keyboard, mouse, virtual gamepad, counter and
+playable `RISING_SUN_EAGL=native` bridge, Adaptive motion (then called
+Native), media filtering and 3× graphics. Keyboard, mouse, virtual gamepad, counter and
 display toggles were exercised. The 74-second gameplay window averaged
 29.98 game FPS at 100% speed with no audio underruns or intervals of
 50 ms or more in 2,218 frames.

@@ -1,9 +1,8 @@
 # Native rendering in Enhanced
 
-Choose **F1 → Display → Smooth Motion → Native** to try the experimental
-scene renderer in solo play. Leave **Smooth Motion** off for the lowest
-display overhead. Keep the **60 FPS** option for comparison with the
-[earlier single-view renderer](SmoothMotion.md).
+Choose **F1 → Display → Smooth Motion → Adaptive** to target your
+display’s refresh rate in solo play. Choose **Off** for the lowest display
+overhead.
 
 The target depends on the display. A 60 Hz Mac can show one extra view per
 update. The targets on 90 Hz and 120 Hz displays are two and three extra
@@ -17,7 +16,7 @@ the app to try the [pre-GX renderer](#9-decoder-bypass-and-output-experimental).
 It takes over eligible solo gameplay after two complete qualification
 frames. Menus, transitions and unsupported scenes keep the reference
 renderer. This choice is separate from Smooth Motion. For the 60 Hz
-test configuration, use Direct with Native motion, Performance timing,
+test configuration, use Direct with Adaptive motion, Performance timing,
 3× resolution, 16:9 and 2× MSAA.
 
 Keep Reference for normal play while image differences remain. See the
@@ -49,7 +48,7 @@ for the scope of the on-screen, gameplay and save tests.
 
 By default Enhanced runs the game, reads the GX stream and observes the original
 framebuffer. The first three changes below are available even with Smooth
-Motion off. The new scene worker runs only in Native mode. The current design
+Motion off. The scene worker runs only in Adaptive mode. The current design
 keeps the original animation uploads and graphics backend for verification,
 game-visible results and unsupported draws. It still pays for guest logic
 and command decoding.
@@ -510,7 +509,7 @@ putting new poses in the reference renderer's queue. Skinned geometry
 can reuse its immutable buffers while the authored strip and attribute
 bytes still match. Each actor instance gets fresh lighting and bones.
 
-[Native motion](../runtime/EaglMotion.hpp) matches rigid transforms and
+[Motion interpolation](../runtime/EaglMotion.hpp) matches rigid transforms and
 skin slots by the authored strip, position stream, material and lens.
 Repeated instances select the nearest unused pose. A discontinuous tick,
 camera cut, missing pose coverage or an unchanged scene
@@ -537,7 +536,7 @@ how many views fit in 30 ms.
 
 On a 60 Hz screen the NTSC update rate produces about 59.94 images
 per second with one midpoint. The gap adds up to one refresh in about
-500 game updates. In Native motion mode, the worker records the time
+500 game updates. In Adaptive mode, the worker records the time
 from submitting each pair to displaying its real image. Four recent
 measurements below three refresh periods (50 ms) can request one extra pose. The correction
 renders the scene at one-third and two-thirds of the interval before
@@ -587,11 +586,11 @@ frame and its optional extra views with the exact VI source texture.
 It discards consumed, stale and pre-restore associations. When a camera
 cut leaves just the game frame, the same scaler handles that frame.
 
-Direct uses native composition with all four Smooth Motion settings.
+Direct uses native composition with both Smooth Motion settings.
 With motion off it encodes directly into the drawable, without a second
-copy or a display worker. Independent hands one real image to the worker.
-60 FPS requests one midpoint. Native selects a view count from panel
-timing, motion history and recent GPU work.
+copy or a display worker. Adaptive selects a view count from panel
+timing, motion history and recent GPU work. The [benchmark](SmoothMotion.md)
+also tests the worker alone and a fixed midpoint between updates.
 
 The [layout code](../runtime/Screen.hpp) starts with the selected Metal image bounds
 and the actual drawable dimensions. Original mode uses the VI active
@@ -688,7 +687,7 @@ python3 scripts/smoke.py --enhanced --features --deck-state "$DECK_STATE" --scal
 
 For the last command, set `DECK_STATE` to a local deck combat checkpoint.
 `--check-layout` uses the packaged app offscreen with direct rendering
-and Native motion. At the first frame for each aspect and MSAA combination
+and Adaptive motion. At the first frame for each aspect and MSAA combination
 it computes the reference rectangles independently, draws the reference
 output and checks every resulting surface, including intermediate views.
 The fresh boot covers Original at 1× sampling. The deck run requires
@@ -928,7 +927,7 @@ original game is then run at the two exact post-release capture updates.
 | [Scene](../tests/scene.mm) | Cadence, backpressure, three pose renders, screen crop, filtering, borders, unpaired frames, dependency barriers, queue order and teardown |
 
 For a process-wide comparison set `RISING_SUN_NO_NATIVE_RENDERER=1` before
-launch. Native then uses the earlier **60 FPS** path. Alternatively disable
+launch. Adaptive then uses the fixed 60 FPS test path. Alternatively disable
 individual changes with `RISING_SUN_NO_NATIVE_GEOMETRY=1`,
 `RISING_SUN_NO_NATIVE_MATERIALS=1` or `RISING_SUN_NO_NATIVE_SKINNING=1`.
 These switches leave the older particle optimization in place. Classic has

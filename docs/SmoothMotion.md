@@ -1,11 +1,13 @@
 # Smooth Motion and performance measurements
 
-Enhanced still targets 29.97 game updates per second. For a second view
-between updates, choose **F1 → Display → Smooth Motion → 60 FPS**. The
-option starts off. Try **Independent** to test the same presentation
-worker at the game's original rate. Game timing, resolution and MSAA
-remain separate settings. The [Native mode](NativeRendering.md) also supports higher refresh rates.
-All modes preserve the selected resolution and MSAA.
+Choose **F1 → Display → Smooth Motion → [Adaptive](NativeRendering.md)**
+to draw additional frames in solo play at up to 120 FPS. **Off** is the
+default. Both preserve game timing, resolution and MSAA.
+
+The [benchmark](../scripts/benchmark_enhancements.py) retains two test modes
+outside the player menu. Independent (stage 4) runs the display worker at
+the game rate. Fixed 60 FPS (stage 5) requests one intermediate view per
+update. These isolate the cost of presentation and interpolation.
 
 ## What changes in each stage
 
@@ -32,7 +34,7 @@ keep a producer from overwriting an image before the worker submits it.
 The worker has no access to guest RAM. The game continues to own input,
 audio, AI, timers, hit detection and scoring.
 
-In 60 FPS mode, Enhanced records supported draws for the duration of a
+In the fixed 60 FPS test, Enhanced records supported draws for the duration of a
 render pass and replays them into separate color and depth targets.
 [Pose history](../runtime/Motion.hpp) matches nearby instances across
 consecutive updates using the pipeline, material, vertex layout and lens.

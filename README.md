@@ -71,10 +71,10 @@ mission transitions and multiplayer still need more testing.
   path for solo gameplay, choose **F1 → Display → Renderer → Direct** and
   reopen Enhanced. Some [image differences and frame pacing issues](docs/NativeRenderingValidation.md#integrated-direct-renderer-on-apple-m1)
   remain. This choice works independently of Smooth Motion.
-- **Smooth Motion.** Try [Native](docs/NativeRendering.md) for extra 3D
-  views at up to 120 Hz, or [60 FPS](docs/SmoothMotion.md) for one extra
-  view per game update. Both are experimental and depend on GPU headroom.
-  Solo gameplay still targets 29.97 updates per second. Smooth Motion starts off.
+- **Smooth Motion.** Leave it **Off** (default) or choose
+  [Adaptive](docs/NativeRendering.md) for smoother camera movement at up to
+  120 FPS, depending on your display and GPU. Solo gameplay still targets
+  29.97 updates per second.
 - **Campaign.** [Companions can step out of doorways](docs/Navigation.md).
   [AI fixes](docs/Behavior.md) also cover delayed sounds, mounted guns
   and backtracking through companion zones.
