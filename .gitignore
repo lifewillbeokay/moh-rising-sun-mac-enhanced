@@ -26,7 +26,9 @@
 !/tests/enhanced.cpp
 !/tests/navigation.cpp
 !/tests/SceneryFixture.hpp
+!/tests/FallenFixture.hpp
 !/tests/scenery.cpp
+!/tests/body_tracking.cpp
 !/tests/props.cpp
 !/tests/probes.cpp
 !/tests/cover_clearance.cpp

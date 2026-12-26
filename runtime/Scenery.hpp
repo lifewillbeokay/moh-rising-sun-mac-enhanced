@@ -63,6 +63,63 @@ inline float triangleDistance(Vec p, Vec v, Vec a, Vec b, Vec c) {
     return std::min({edgeDistance(p, v, a, b), edgeDistance(p, v, b, c), edgeDistance(p, v, c, a)});
 }
 
+// Shared read-only CDB traversal. The query chooses which normals to
+// inspect and how to test a triangle. False stops on invalid data or veto.
+template <class Query> bool visitGroup(Query &q, unsigned g) {
+    const auto m = q.m;
+    if (!Memory::contains(g, sizeof(GroupPrefix)))
+        return false;
+    const Vec normal = read(m, g + offsetof(GroupPrefix, normal));
+    if (!normal.valid() || !std::isfinite(m.number(g + offsetof(GroupPrefix, distance))))
+        return false;
+    if (!q.accepts(normal))
+        return true;
+    const float plane = m.number(g + offsetof(GroupPrefix, distance));
+    const float d0 = normal.dot(q.from) - plane, d1 = normal.dot(q.to) - plane;
+    if (std::min(d0, d1) > q.radius || std::max(d0, d1) < -q.radius)
+        return true;
+    const unsigned mark = m.word(g + offsetof(GroupPrefix, mark)), count = std::min(mark, 0u - mark);
+    if (count > q.budget || !Memory::contains(g, sizeof(GroupPrefix) + count * sizeof(abi::Address)))
+        return false;
+    q.budget -= count;
+    for (unsigned i = 0; i < count; ++i) {
+        const auto tri = m.word(g + sizeof(GroupPrefix) + i * sizeof(abi::Address));
+        if (!Memory::contains(tri, sizeof(Triangle)) || !q.triangle(tri))
+            return false;
+    }
+    return true;
+}
+
+// Visit both sides of a split reached by the swept sphere. Bound depth
+// and total work independently in case a streaming record is incomplete.
+template <class Query> bool visitNode(Query &q, unsigned node, unsigned depth) {
+    const auto m = q.m;
+    if (!depth || !q.budget || !Memory::contains(node, sizeof(Branch)))
+        return false;
+    --q.budget;
+    if (m.word(node + offsetof(Branch, type)) == 1) {
+        const Vec normal = read(m, node + offsetof(Branch, normal));
+        const float plane = m.number(node + offsetof(Branch, distance));
+        if (!normal.valid() || !std::isfinite(plane))
+            return false;
+        const float d0 = normal.dot(q.from) - plane, d1 = normal.dot(q.to) - plane;
+        const auto front = m.word(node + offsetof(Branch, front));
+        const auto back = m.word(node + offsetof(Branch, back));
+        return (!front || std::max(d0, d1) < -q.radius || visitNode(q, front, depth - 1)) &&
+               (!back || std::min(d0, d1) > q.radius || visitNode(q, back, depth - 1));
+    }
+    if (m.word(node + offsetof(LeafPrefix, type)) != 2 || !Memory::contains(node, sizeof(LeafPrefix)))
+        return false;
+    const unsigned count = m.word(node + offsetof(LeafPrefix, groupCount));
+    if (count > q.budget || !Memory::contains(node, sizeof(LeafPrefix) + count * sizeof(abi::Address)))
+        return false;
+    q.budget -= count;
+    for (unsigned i = 0; i < count; ++i)
+        if (!visitGroup(q, m.word(node + sizeof(LeafPrefix) + i * sizeof(abi::Address))))
+            return false;
+    return true;
+}
+
 struct Sweep {
     Memory m;
     Vec from, to;
@@ -70,7 +127,10 @@ struct Sweep {
     unsigned budget = 16384;
     bool blocked = false;
 
-    bool clearTriangle(unsigned tri) {
+    // Floor support and traversable slopes stay with guest locomotion.
+    static bool accepts(Vec n) { return std::abs(n.z) < 0.642f; }
+
+    bool triangle(unsigned tri) {
         const auto material = m.word(tri + offsetof(Triangle, flags));
         const auto db = m.word((material & abi::NegativeFlags) ? abi::FirstDatabase : abi::SecondDatabase);
         const unsigned surface = material & 0xffff;
@@ -100,61 +160,6 @@ struct Sweep {
             return true;
         blocked = true;
         return false;
-    }
-
-    bool clearGroup(unsigned g) {
-        if (!Memory::contains(g, sizeof(GroupPrefix)))
-            return false;
-        const Vec normal = read(m, g + offsetof(GroupPrefix, normal));
-        // Match the soldier's walkable-surface threshold. Floor support and
-        // traversable slopes remain the responsibility of normal locomotion.
-        if (!normal.valid() || !std::isfinite(m.number(g + offsetof(GroupPrefix, distance))))
-            return false;
-        if (std::abs(normal.z) >= 0.642f)
-            return true;
-        const float plane = m.number(g + offsetof(GroupPrefix, distance));
-        const float d0 = normal.dot(from) - plane, d1 = normal.dot(to) - plane;
-        if (std::min(d0, d1) > radius || std::max(d0, d1) < -radius)
-            return true;
-        const unsigned mark = m.word(g + offsetof(GroupPrefix, mark)), count = std::min(mark, 0u - mark);
-        if (count > budget || !Memory::contains(g, sizeof(GroupPrefix) + count * sizeof(abi::Address)))
-            return false;
-        budget -= count;
-        for (unsigned i = 0; i < count; ++i) {
-            const auto tri = m.word(g + sizeof(GroupPrefix) + i * sizeof(abi::Address));
-            if (!Memory::contains(tri, sizeof(Triangle)) || !clearTriangle(tri))
-                return false;
-        }
-        return true;
-    }
-
-    // Visit both sides of a split reached by the swept sphere. Bound depth
-    // and total work independently in case a streaming record is incomplete.
-    bool clearNode(unsigned node, unsigned depth) {
-        if (!depth || !budget || !Memory::contains(node, sizeof(Branch)))
-            return false;
-        --budget;
-        if (m.word(node + offsetof(Branch, type)) == 1) {
-            const Vec normal = read(m, node + offsetof(Branch, normal));
-            const float plane = m.number(node + offsetof(Branch, distance));
-            if (!normal.valid() || !std::isfinite(plane))
-                return false;
-            const float d0 = normal.dot(from) - plane, d1 = normal.dot(to) - plane;
-            const auto front = m.word(node + offsetof(Branch, front));
-            const auto back = m.word(node + offsetof(Branch, back));
-            return (!front || std::max(d0, d1) < -radius || clearNode(front, depth - 1)) &&
-                   (!back || std::min(d0, d1) > radius || clearNode(back, depth - 1));
-        }
-        if (m.word(node + offsetof(LeafPrefix, type)) != 2 || !Memory::contains(node, sizeof(LeafPrefix)))
-            return false;
-        const unsigned count = m.word(node + offsetof(LeafPrefix, groupCount));
-        if (count > budget || !Memory::contains(node, sizeof(LeafPrefix) + count * sizeof(abi::Address)))
-            return false;
-        budget -= count;
-        for (unsigned i = 0; i < count; ++i)
-            if (!clearGroup(m.word(node + sizeof(LeafPrefix) + i * sizeof(abi::Address))))
-                return false;
-        return true;
     }
 
     bool clear() {
@@ -193,7 +198,7 @@ struct Sweep {
                 return false;
             const auto root = m.word(db + (m.word(db + offsetof(DatabasePrefix, branchCount))
                 ? offsetof(DatabasePrefix, branchRoot) : offsetof(DatabasePrefix, leafRoot)));
-            if (root && !clearNode(root, 32))
+            if (root && !visitNode(*this, root, 32))
                 return false;
         }
         return !count || link == head;

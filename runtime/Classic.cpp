@@ -71,7 +71,9 @@ unsigned enhanced::eagl::queuedBursts() {
 void enhanced::eagl::liveBoundary(const Session &s, play::Memory ram, unsigned context) {
     auto &owner = localCache();
     const auto tick = s.logical.load();
-    const bool game = tick && s.single && !s.pausedView && play::readState(ram).mission;
+    const auto state = tick && s.single ? play::readState(ram) : play::PlayState{};
+    const bool paused = s.pausedView || state.paused;
+    const bool game = !paused && state.mission;
     if (!owner && !game)
         return;
     if (!owner)
@@ -84,6 +86,10 @@ void enhanced::eagl::liveBoundary(const Session &s, play::Memory ram, unsigned c
     const LiveFrame frame{tick, s.motionEpoch.load(), context, progress.mission, progress.level, target,
         game && c.fifo.compatible(ram, context) && canScanOut(), s.activeAspect.load()};
     auto &run = c.stream;
+    auto &parked = c.pausedBodies;
+    if (parked.kept && (parked.surface != target || parked.restore != s.restoreEpoch ||
+        (!paused && (!game || parked.mission != progress.mission || parked.level != progress.level))))
+        parked = {};
     switch (nextFrame(c, frame)) {
     case Decision::Reference:
         if (c.live.cooldown)
@@ -109,6 +115,9 @@ void enhanced::eagl::liveBoundary(const Session &s, play::Memory ram, unsigned c
         if (!checked.failed && checked.completed == run.submitted) {
             c.clearPending();
             armLive(c, frame, true);
+            if (parked.kept)
+                swapBodies(*c.scene, parked.kept);
+            bodyFrame(*c.scene, ram, tick);
             c.fifo.boundary(true, queuedBursts());
             std::fprintf(stderr, "[eagl-live] begin=1 update=%u checked=%u width=%u height=%u samples=%u\n",
                          tick, checked.completed, target.width, target.height, target.samples);
@@ -118,8 +127,15 @@ void enhanced::eagl::liveBoundary(const Session &s, play::Memory ram, unsigned c
         break;
     }
     case Decision::Continue:
+        if (c.live.stage == Cache::Live::Playing)
+            bodyFrame(*c.scene, ram, tick);
         return;
     case Decision::Release:
+        // Keep only the visual cache, never the previous camera history.
+        if (c.scene && persistentBodies() && keepBodies(c, frame, paused)) {
+            parked = {nullptr, c.target, c.live.mission, c.live.level, s.restoreEpoch.load()};
+            swapBodies(*c.scene, parked.kept);
+        }
         break;
     case Decision::Retire:
         break;
@@ -134,6 +150,8 @@ void enhanced::eagl::liveBoundary(const Session &s, play::Memory ram, unsigned c
         return;
     const auto gpu = drain(*c.scene);
     const unsigned errors = liveErrors(c, gpu);
+    if (errors)
+        parked = {};
     if (run.direct || errors)
         std::fprintf(stderr, "[eagl-live] begin=0 update=%u direct=%u frames=%u registered=%u errors=%u saves=%u\n",
                      tick, unsigned(run.direct), run.submitted, run.registered, errors, c.pendingSaves);
