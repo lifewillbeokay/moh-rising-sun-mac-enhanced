@@ -2,7 +2,7 @@
 #pragma once
 
 #include "Dispatch.hpp"
-#include "Play.hpp"
+#include "NativeEngine.hpp"
 #include <cstdint>
 #include <cstring>
 
@@ -18,18 +18,8 @@ constexpr std::uint32_t Fill = 0x80266778, FillLoop = 0x802667ac;
 
 constexpr bool candidate(std::uint32_t pc) {
     return pc == TimeStart || pc == TimeRead || pc == TimeEnd ||
-           pc == Fill || pc == FillLoop || pc - Camera <= 3 * AxisStride;
-}
-
-// Leave code, aliases, unaligned and external accesses to the module.
-constexpr bool data(std::uint32_t address, std::uint32_t bytes) {
-    return address >= 0x80295994 && address < 0x81800000 && !(address & 3) &&
-           bytes <= 0x81800000 - address &&
-           (address >= 0x8052b7e0 || address + bytes <= 0x80500000);
-}
-
-template <class Guest> inline void compare(Guest &cpu, unsigned result) {
-    cpu.cr = (cpu.cr & 0x0fffffffu) | ((result | (cpu.xer >> 31)) << 28);
+           pc == Fill || pc == FillLoop || pc - Camera <= 3 * AxisStride ||
+           engine::candidate(pc);
 }
 
 template <class Guest> inline bool systemTime(Guest &cpu, play::Memory mem) {
@@ -104,12 +94,7 @@ template <class Guest> inline bool cameraAxis(Guest &cpu, play::Memory mem) {
         return false;
     const auto x = mem.word(src), y = mem.word(src + 4), z = mem.word(src + 8);
     const auto pad = mem.word(w);
-    // Use exact host widening only for finite normals and signed zeros.
-    const auto simple = [](std::uint32_t raw) {
-        raw &= 0x7fffffffu;
-        return !raw || raw - 0x00800000u < 0x7f000000u;
-    };
-    if (!simple(x) || !simple(y) || !simple(z) || !simple(pad))
+    if (!simpleFloat(x) || !simpleFloat(y) || !simpleFloat(z) || !simpleFloat(pad))
         return false;
 
     r[3] = src;
@@ -182,7 +167,9 @@ template <class Guest> inline bool handle(Guest &cpu) {
     case FillLoop:
         return fill(cpu);
     default:
-        return cameraAxis(cpu, {cpu.ram});
+        if (cpu.pc - Camera <= 3 * AxisStride)
+            return cameraAxis(cpu, {cpu.ram});
+        return engine::handle(cpu, {cpu.ram});
     }
 }
 } // namespace enhanced::native

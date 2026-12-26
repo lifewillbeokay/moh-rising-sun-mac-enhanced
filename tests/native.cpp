@@ -26,7 +26,9 @@ using namespace enhanced;
 using namespace enhanced::native;
 constexpr unsigned Stack = 0x81600000, Output = 0x80900000, Object = 0x80800000;
 constexpr unsigned PCs[] = {TimeStart, TimeRead, TimeEnd, Camera, Camera + AxisStride,
-                            Camera + 2 * AxisStride, Camera + 3 * AxisStride, Fill, FillLoop};
+                            Camera + 2 * AxisStride, Camera + 3 * AxisStride, Fill, FillLoop,
+                            engine::DeviceCount, engine::PortNumber, engine::GetValue, engine::EventTable,
+                            engine::GetValueReturn, engine::GetPosition, engine::PositionReturn};
 std::vector<unsigned char> ram(0x1800000);
 play::Memory mem{ram.data()};
 
@@ -109,6 +111,70 @@ void fillTests() {
     assert(cpu.gpr[5] == UINT32_MAX && cpu.gpr[9] == Output + 1024);
 }
 
+void actionTests() {
+    engine::measure = true;
+    ram[Object - 0x80000000 + 4 * engine::SlotBytes] = 2;
+    auto count = setup(engine::DeviceCount);
+    assert(handle(count) && count.gpr[3] == 2 && count.downcount == -2);
+    for (unsigned slot = 0; slot < 4; ++slot) {
+        const auto pad = Object + slot * engine::SlotBytes;
+        for (unsigned type : {0u, 2u, 254u, 255u}) {
+            ram[pad - 0x80000000] = type;
+            auto port = setup(engine::PortNumber);
+            port.gpr[4] = slot;
+            assert(handle(port) && port.gpr[3] == type && port.downcount == -5);
+            auto cpu = setup(engine::GetValue);
+            const auto index = slot ? engine::EventCount - 1 : 0;
+            const auto field = pad + engine::TableOffset + engine::ActionBytes * index + 8;
+            mem.putWord(field, 0xdeadbeef);
+            cpu.gpr[4] = slot;
+            cpu.gpr[5] = index;
+            cpu.gpr[31] = 42;
+            cpu.xer = 0x80000000;
+            cpu.cr = 0x01234567;
+            assert(handle(cpu) && cpu.pc == engine::EventTable && cpu.downcount == -14);
+            assert(cpu.lr == engine::GetValueReturn && cpu.gpr[1] == Stack - 24);
+            assert(mem.word(Stack - 24) == Stack - 16 && mem.word(Stack - 16) == Stack);
+            assert(mem.word(Stack - 4) == 42 && mem.word(Stack + 4) == 0x80100003);
+            cpu.downcount = 0;
+            assert(handle(cpu) && cpu.pc == engine::GetValueReturn);
+            assert(cpu.downcount == (type == 255 ? -7 : -5));
+            assert(cpu.cr == (type == 255 ? 0x31234567u : type == 254 ? 0x91234567u : 0x51234567u));
+            cpu.downcount = 0;
+            assert(handle(cpu) && cpu.pc == 0x80100000 && cpu.lr == 0x80100003);
+            assert(cpu.downcount == (type == 255 ? -15 : -18));
+            assert(cpu.gpr[3] == (type == 255 ? 0 : 0xdeadbeef));
+            assert(cpu.gpr[1] == Stack && cpu.gpr[31] == 42);
+        }
+    }
+    auto &n = engine::counters;
+    assert(n.counts == 1 && n.ports == 16 && n.actions == 16 && n.devices == 16 &&
+           n.results == 16 && !n.fallback);
+}
+
+void positionTests() {
+    engine::measure = true;
+    auto cpu = setup(engine::GetPosition);
+    mem.putWord(Object + 8, Object + 128);
+    mem.put(Object + 144, -1.5f);
+    mem.putWord(Object + 148, 0x80000000);
+    mem.put(Object + 152, 0.5f);
+    assert(handle(cpu) && cpu.pc == 0x80100000 && cpu.downcount == -18);
+    assert(mem.word(Output + 4) == 0x80000000 && mem.number(Output) == -1.5);
+    assert(cpu.fpr[13] == -1.5 && cpu.ps1[0] == .5 && mem.number(Output + 8) == .5);
+    assert(cpu.cr == 0x20000000 && cpu.gpr[9] == Object + 128);
+    cpu = setup(engine::GetPosition);
+    mem.putWord(Object, 0x40000001);
+    assert(handle(cpu) && cpu.pc == 0x801267d8 && cpu.lr == engine::PositionReturn);
+    assert(cpu.downcount == -8 && cpu.gpr[3] == Object + 8 && cpu.gpr[1] == Stack - 8);
+    assert(cpu.cr == 0x40000000 && cpu.gpr[0] == 0x40000001 && cpu.gpr[9] == 0x40000000);
+    cpu.pc = cpu.lr;
+    cpu.downcount = 0;
+    assert(handle(cpu) && cpu.pc == 0x80100000 && cpu.gpr[1] == Stack && cpu.downcount == -6);
+    auto &n = engine::counters;
+    assert(n.positions == 1 && n.delegated == 1 && n.returns == 1 && !n.fallback);
+}
+
 void guards() {
     const auto reject = [](Guest cpu) {
         const auto saved = cpu;
@@ -176,6 +242,41 @@ void guards() {
         cpu.gpr[5] = bytes;
         reject(cpu);
     }
+    engine::measure = true;
+    engine::enabled = false;
+    reject(setup(engine::DeviceCount));
+    assert(engine::counters.fallback == 1 && engine::counters.counts == 0);
+    engine::enabled = true;
+    cpu = setup(engine::GetValue);
+    cpu.gpr[4] = 4;
+    reject(cpu);
+    cpu.gpr[4] = 1;
+    cpu.gpr[5] = engine::EventCount;
+    reject(cpu);
+    cpu.gpr[5] = 0;
+    cpu.gpr[1] = Object + 24;
+    reject(cpu);
+    cpu = setup(engine::PortNumber);
+    cpu.lr = engine::GetValue;
+    reject(cpu);
+    cpu = setup(engine::GetValueReturn);
+    reject(cpu); // no known local return on the stack
+    mem.putWord(Stack + 12, engine::GetValue + 24);
+    cpu.gpr[31] = engine::EventCount;
+    reject(cpu);
+    mem.putWord(Stack + 12, 0);
+    cpu = setup(engine::GetPosition);
+    reject(cpu); // missing object
+    mem.putWord(Object + 8, Object + 128);
+    cpu.msr = 0;
+    reject(cpu);
+    cpu.msr = 0x2000;
+    mem.putWord(Object + 144, 0x7f800001);
+    reject(cpu);
+    mem.putWord(Object + 144, 0);
+    cpu.gpr[4] = Stack - 4;
+    reject(cpu);
+    mem.putWord(Object + 8, 0);
     assert(before == ram);
 }
 #else
@@ -242,6 +343,34 @@ void compareModule(const StaticRecompModuleDesc &module) {
                 cpu.gpr[5] = 16 * (1 + i % 96);
                 cpu.gpr[0] = (cpu.gpr[4] & 255) * 0x01010101u;
             }
+            if (engine::candidate(pc)) {
+                // Vary every port, table slot, port byte and both
+                // position representations. Include overlapping vectors.
+                cpu.lr = 0x80100000u | (rng() & 0xffff);
+                cpu.gpr[3] = Object;
+                cpu.gpr[4] = i % engine::MaxDevices;
+                cpu.gpr[5] = rng() % engine::EventCount;
+                seed(Object + engine::MaxDevices * engine::SlotBytes, rng());
+                seed(Object + cpu.gpr[4] * engine::SlotBytes, rng());
+                if (pc == engine::EventTable)
+                    seed(Object, (i % 256) << 24);
+                if (pc == engine::GetValueReturn) {
+                    cpu.gpr[3] = i & 1 ? Object + engine::TableOffset : 0;
+                    cpu.gpr[31] = rng() % engine::EventCount;
+                    seed(Object + engine::TableOffset + cpu.gpr[31] * engine::ActionBytes + 8, rng());
+                    seed(Stack + 12, engine::GetValue + 24);
+                    seed(Stack + 28, cpu.lr);
+                }
+                if (pc == engine::GetPosition) {
+                    cpu.gpr[4] = i & 2 ? Output : Object + 148;
+                    seed(Object, rng());
+                    seed(Object + 8, Object + 128);
+                    for (unsigned j = 144; j <= 152; j += 4)
+                        seed(Object + j, (rng() & 0x807fffff) | ((1 + rng() % 254) << 23));
+                }
+                if (pc == engine::PositionReturn)
+                    seed(Stack + 12, cpu.lr);
+            }
             auto stock = cpu;
             stock.ram = baseline.data();
             assert(module.dispatch(&stock, pc) && !stock.exception);
@@ -262,6 +391,12 @@ void benchmark(const StaticRecompModuleDesc &module) {
     using Clock = std::chrono::steady_clock;
     for (auto pc : PCs) {
         auto cpu = setup(pc);
+        if (engine::candidate(pc)) {
+            mem.putWord(Object, 0);
+            mem.putWord(Object + 8, Object + 128);
+            mem.putWord(Stack + 12, pc == engine::GetValueReturn ? engine::GetValue + 24 : cpu.lr);
+            mem.putWord(Stack + 28, cpu.lr);
+        }
         std::array<double, 7> stock{}, native{};
         unsigned checksum = 0;
         constexpr unsigned count = 150000;
@@ -276,6 +411,11 @@ void benchmark(const StaticRecompModuleDesc &module) {
                 cpu.gpr[4] = Output | (pc == Fill || pc == FillLoop ? 0x34 : 0);
                 cpu.gpr[5] = 256;
                 cpu.gpr[11] = Output;
+                if (engine::candidate(pc)) {
+                    cpu.lr = 0x80100003;
+                    cpu.gpr[4] = pc == engine::GetPosition ? Output : 2;
+                    cpu.gpr[5] = cpu.gpr[31] = 17;
+                }
                 cpu.timebase = j;
                 if (optimized)
                     assert(candidate(cpu.pc) && handle(cpu));
@@ -295,7 +435,7 @@ void benchmark(const StaticRecompModuleDesc &module) {
 #endif
 
 int main(int argc, char **argv) {
-    enabled = dispatch::active = true;
+    engine::enabled = enabled = dispatch::active = true;
 #ifdef CHECK_GAME_MODULE
     assert(argc == 2 || argc == 3);
     auto *lib = dlopen(argv[1], RTLD_NOW | RTLD_LOCAL);
@@ -320,6 +460,10 @@ int main(int argc, char **argv) {
         cameraTests();
     else if (suite == "fill")
         fillTests();
+    else if (suite == "action")
+        actionTests();
+    else if (suite == "position")
+        positionTests();
     else {
         assert(suite == "guards");
         guards();
