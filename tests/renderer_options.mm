@@ -5,7 +5,8 @@
 #include <cassert>
 
 namespace enhanced {
-void setDisplay(const Session &) { std::abort(); }
+int refreshCount = 0;
+void setDisplay(const Session &) { ++refreshCount; }
 void pauseFor(Session &, bool) { std::abort(); }
 const char *checkpointError(const Session &, int, bool) { std::abort(); }
 bool checkpoint(Session &, int, bool) { std::abort(); }
@@ -120,6 +121,22 @@ int main(int argc, char **argv) {
         configure(disabled);
         assert(!disabled.input.wheelEnabled && disabled.input.holdCrouch);
         panel->options.select(Display);
+        assert(Options::fitWindow(1920, 1080, 2) == 3);
+        assert(Options::fitWindow(1920, 900, 0) == 3);
+        assert(Options::fitWindow(1280, 800, 1) == 2);
+        assert(Options::fitWindow(2400, 1200, 3) == 4);
+        assert(Options::fitWindow(640, 448, 2) == 1);
+        assert(Options::fitWindow(8000, 6000, 0) == MaxScale);
+        assert(Options::fitWindow(NAN, 900, 2) == DefaultScale);
+        panel->options.row = Options::Anisotropy;
+        assert([[panel row:Options::Anisotropy][1] isEqual:@"Original"]);
+        for (int i = 1; i <= 5; ++i) {
+            [panel choose];
+            Session restored;
+            configure(restored);
+            assert(refreshCount == i && restored.anisotropy == i % 5 && current.anisotropy == i % 5);
+        }
+        assert([[panel row:Options::FitWindow][1] hasPrefix:@"Apply "]);
         // Saved motion mode 3 keeps its behavior under the new name.
         assert([[panel row:Options::SmoothMotion][1] isEqual:@"Adaptive"]);
         panel->options.row = Options::Renderer;

@@ -183,10 +183,10 @@ void testOptions() {
     assert(in.poll(3).buttons[A]);
     assert(menu.assign(in, Unbound) && !in.poll(4).buttons[A]);
     menu.select(Display);
-    assert(menu.rows() == 14 && !menu.assign(in, 2));
+    assert(menu.rows() == Options::DisplayRows && !menu.assign(in, 2));
     menu.move(-1);
     menu.scroll(12);
-    assert(menu.row == Options::Renderer && menu.first == 2);
+    assert(menu.row == Options::Renderer && menu.first == Options::DisplayRows - 12);
     menu.move(-1);
     assert(menu.row == Options::SmoothMotion);
     menu.move(1);

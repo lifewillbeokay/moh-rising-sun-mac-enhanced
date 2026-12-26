@@ -9,7 +9,8 @@ namespace enhanced::eagl {
 // The wider lens and HUD placement already account for the chosen aspect.
 // Using the window ratio here changes sample locations, mip levels and blur.
 inline Surface liveSurface(const Session &s, unsigned samples, bool trueColor) {
-    return {FifoWindow::Width * s.scale, FifoWindow::Height * s.scale, samples, trueColor};
+    const int scale = s.scale.load();
+    return {FifoWindow::Width * scale, FifoWindow::Height * scale, samples, trueColor};
 }
 
 // Only the blank surface and pipelines can cross this boundary. The

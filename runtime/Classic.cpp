@@ -187,7 +187,10 @@ void enhanced::eagl::signal(unsigned pc, unsigned arg) {
 }
 
 void enhanced::setDisplay(const Session &session) {
-    Config::SetBase(Config::GFX_EFB_SCALE, session.scale);
+    Config::SetBase(Config::GFX_EFB_SCALE, session.scale.load());
+    const int af = session.anisotropy.load();
+    Config::SetBase(Config::GFX_ENHANCE_MAX_ANISOTROPY,
+                    af ? AnisotropicFilteringMode(af) : AnisotropicFilteringMode::Default);
     Config::SetBase(Config::GFX_SHOW_FPS, session.showFPS);
     Config::SetBase(Config::GFX_MSAA, unsigned(session.samples));
 }
@@ -1011,7 +1014,7 @@ int run(const std::vector<fs::path> &discs, const Options &options) {
     config.window_title = options.enhanced ? "Rising Sun Enhanced" : "Rising Sun Classic";
     config.show_fps_in_title = false;
     config.graphics.backend = "Metal";
-    config.graphics.internal_resolution_scale = options.enhanced ? desktop.scale : 1;
+    config.graphics.internal_resolution_scale = options.enhanced ? desktop.scale.load() : 1;
     config.graphics.aspect_ratio_mode = 0;
     config.log_callback = log_message;
     auto created = moderngekko::Runtime::Create(std::move(config));
@@ -1234,7 +1237,7 @@ int run(const std::vector<fs::path> &discs, const Options &options) {
         enhanced::install(desktop);
     }
     std::fprintf(stderr, "[%s] Metal %dx 4:3, %s audio, %zu disc(s)\n",
-                 options.enhanced ? "enhanced" : "classic", options.enhanced ? desktop.scale : 1,
+                 options.enhanced ? "enhanced" : "classic", options.enhanced ? desktop.scale.load() : 1,
                  created.runtime->GetConfig().audio.backend.c_str(), discs.size());
     Probe probe;
     if (options.smoke_seconds)

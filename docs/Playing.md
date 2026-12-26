@@ -41,6 +41,8 @@ Open **F1 → Display** to cycle these settings.
 | --- | --- |
 | Game aspect | Original 4:3, 16:10, 16:9 or 21:9. Single-player gameplay shows more at the sides. The compass keeps its original left margin. Ammo, grenades and the weapon name keep their original right margins. Start or Return keeps the same view behind centered pause text. The front end and split screen stay in 4:3. |
 | World field of view | Adjust the width and height of the view from 90% to 130% in 5% steps. 100% uses the original lens. The weapon has its own lens. |
+| Fit resolution to window | Applies the lowest 1×–4× scale that covers the selected game aspect in the current window, up to the 4× cap. This one-time choice uses Retina pixels and stays fixed until you change it. |
+| Anisotropic filtering | Original, 2×, 4×, 8× or 16×. Try 8× for angled surfaces such as floors and roads. Direct applies the override to filtered textures with mipmaps. Reference uses the backend setting. |
 | Anti-aliasing | Off, 2× or 4× Metal MSAA. Switching can briefly stall the game as Metal builds pipelines. Higher settings cost GPU time and memory. |
 | Ammo and compass | Hide after four seconds of inactivity. Button presses, changes in ammunition, low ammo or damage bring them back. |
 | Input hints | Briefly show the current keyboard, mouse or controller bindings in menus and on foot. Show the matching binding for ACTION, JUMP, CROUCH, AIM and FIRE tutorial messages. |

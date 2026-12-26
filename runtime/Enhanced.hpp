@@ -480,7 +480,8 @@ struct Session {
     bool campaignTrace = false;
     bool freshLook = true, lookProfile = false, lookTest = false;
     std::atomic<unsigned> actionEvidence{0};
-    int scale = DefaultScale;
+    std::atomic<int> scale{DefaultScale};
+    std::atomic<int> anisotropy{0}; // Authored, then 2x, 4x, 8x and 16x
     bool showFPS = true;
     std::filesystem::path states;
     PauseOwner pause;
