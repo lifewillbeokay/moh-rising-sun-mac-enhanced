@@ -4,6 +4,7 @@
 #import <CoreGraphics/CoreGraphics.h>
 #import <IOKit/hidsystem/IOLLEvent.h>
 #include "Options.hpp"
+#include "Play.hpp"
 #include "Motion.hpp"
 #include "Saves.hpp"
 #import <QuartzCore/QuartzCore.h>
@@ -47,6 +48,32 @@ NSArray *keyNames() {
         @"Look right"
     ];
 }
+NSString *actionName(int row, const PlayerButtons &actions) {
+    NSString *name = keyNames()[row];
+    NSString *action = nil;
+    if (row == actions.use)
+        action = row == actions.reload ? @"Use / reload" : @"Use";
+    else if (row == actions.reload)
+        action = @"Reload";
+    else if (row == actions.cycle)
+        action = @"Change weapon";
+    else if (row == actions.grenade)
+        action = @"Throw grenade";
+    else if (row == actions.melee)
+        action = @"Melee";
+    else if (row == actions.crouch)
+        action = row == B ? @"Crouch / back" : @"Crouch";
+    else if (row == actions.jump)
+        action = @"Jump";
+    else if (row == actions.aim)
+        action = @"Aim";
+    else if (row == actions.fire)
+        action = @"Fire";
+    else if (row == Start)
+        action = @"Pause";
+    return action ? [NSString stringWithFormat:@"%@   ·   %@", name, action] : name;
+}
+
 NSArray *padNames() {
     return @[
         @"South", @"East", @"West", @"North", @"Right bumper", @"Menu", @"Left trigger",
@@ -187,6 +214,29 @@ NSString *inputName(int value) {
     return keyOptions()[@(value)] ?: @"Unbound";
 }
 
+NSString *promptName(const Input &input, int action, bool pad, bool sony) {
+    if (action < 0 || action >= Buttons)
+        return @"Unbound";
+    if (!pad)
+        return inputName(input.bindings[action]);
+    const int button = input.mapping[action];
+    if (button == Unbound)
+        return @"Unbound";
+    if (!sony)
+        return padNames()[button];
+    return @[ @"Cross", @"Circle", @"Square", @"Triangle", @"R1", @"Options", @"L2", @"R2",
+              @"D-pad ↑", @"D-pad ↓", @"D-pad ←", @"D-pad →", @"L1", @"L3", @"R3" ][button];
+}
+
+// Respect deliberate mouse bindings for menu controls, including on screens
+// where pointer selection is unavailable. Never pass the stock Fire or Aim.
+bool mappedMenuButton(const Input &input, int button) {
+    for (int action : {A, B, Start, Up, Down, Left, Right})
+        if (input.bindings[action] == mouseCode(button))
+            return true;
+    return false;
+}
+
 NSMenuItem *item(NSMenu *menu, NSString *name, id target, SEL selector, NSString *shortcut = @"",
                  int tag = 0) {
     auto *entry = [menu addItemWithTitle:name action:selector keyEquivalent:shortcut];
@@ -257,7 +307,10 @@ Pad readPad(GCExtendedGamepad *p) {
     bool captured, overlayChecked, enteredMission;
     double started, refreshed, promptUntil, gateHintUntil;
     NSTextField *stats, *hintBar;
-    bool padActive, wasPlaying, hadFocus;
+    bool padActive, wasPlaying, hadFocus, recapture, wasPaused;
+    menu::Screen lastScreen;
+    int menuStep;
+    double menuAt;
     int testStep;
     unsigned savedTick, rewindTick, writtenTick;
     int requestedScale;
@@ -320,6 +373,8 @@ Pad readPad(GCExtendedGamepad *p) {
         @"fps" : @(session->showFPS),
         @"invert" : @(in.invert),
         @"sensitivity" : @(in.sensitivity),
+        @"weaponWheel" : @(in.wheelEnabled),
+        @"holdCrouch" : @(in.holdCrouch),
         @"deadzone" : @(in.deadzone),
         @"bindings" : encode(in.bindings),
         @"pad" : encode(in.mapping)
@@ -464,12 +519,12 @@ Pad readPad(GCExtendedGamepad *p) {
             ];
         if (row == Options::InvertY)
             return @[ @"Invert mouse Y", in.invert ? @"On" : @"Off" ];
+        if (row == Options::CycleWheel)
+            return @[ @"Wheel changes weapon", in.wheelEnabled ? @"On" : @"Off" ];
+        if (row == Options::CrouchMode)
+            return @[ @"Crouch", in.holdCrouch ? @"Hold" : @"Toggle" ];
     }
-    NSArray *actions = @[
-        @"A   ·   Use / confirm", @"B   ·   Crouch / back", @"X", @"Y   ·   Jump", @"Z", @"Start",
-        @"L   ·   Aim", @"R   ·   Fire"
-    ];
-    NSString *action = row < Up ? actions[row] : keyNames()[row];
+    NSString *action = actionName(row, session->playerButtons());
     const int value = options.page == Controller ? in.mapping[row] : in.bindings[row];
     return @[ action, [self bindingName:value] ];
 }
@@ -569,7 +624,7 @@ Pad readPad(GCExtendedGamepad *p) {
         else
             prompt = [NSString stringWithFormat:@"%@ is assigned to %@.",
                                                 [self bindingName:options.pending],
-                                                keyNames()[options.occupied]];
+                                                actionName(options.occupied, session->playerButtons())];
         label(heading, 12, y, w - 24, 18, white, NSTextAlignmentCenter);
         label(prompt, 12, y + 31, w - 24, 15, gold, NSTextAlignmentCenter);
         if (!listen) {
@@ -612,7 +667,11 @@ Pad readPad(GCExtendedGamepad *p) {
     }
     NSString *footer = w > 465 ? @"↑ ↓  Select     ← →  Tabs     Return  Change     Delete  Clear"
                                : @"↑ ↓  Select    ← →  Tabs    Return  Change";
-    if (options.page == Display && nextDirectRenderer != session->directRenderer)
+    if (combined && options.row == Options::CycleWheel)
+        footer = @"Scroll either way for the next weapon while on foot.";
+    else if (combined && options.row == Options::CrouchMode)
+        footer = @"Applies to keyboard and mouse while on foot.";
+    else if (options.page == Display && nextDirectRenderer != session->directRenderer)
         footer = @"Quit and reopen Enhanced to switch renderers.";
     else if (options.page == Display && options.row == Options::Renderer)
         footer = @"Renderer changes apply on the next launch.";
@@ -817,8 +876,11 @@ Pad readPad(GCExtendedGamepad *p) {
     }
     if (back || std::abs(state.x) > 0.2 || std::abs(state.y) > 0.2 || std::abs(state.cx) > 0.2 ||
         std::abs(state.cy) > 0.2 ||
-        std::any_of(state.buttons.begin(), state.buttons.end(), [](double v) { return v > 0.2; }))
+        std::any_of(state.buttons.begin(), state.buttons.end(), [](double v) { return v > 0.2; })) {
+        if (!padActive)
+            promptUntil = seconds() + 4;
         padActive = true;
+    }
     const bool toggle = back && !optionsHeld;
     optionsHeld = back;
     const Pad old = previous;
@@ -860,6 +922,7 @@ Pad readPad(GCExtendedGamepad *p) {
 - (void)usePad:(GCController *)pad {
     controller.extendedGamepad.valueChangedHandler = nil;
     controller = pad;
+    padActive = false;
     // Send changes on arrival. The timer remains a fallback for snapshots,
     // reconnects, and drivers that do not deliver a release callback.
     __weak RisingControls *weak = self;
@@ -930,6 +993,7 @@ Pad readPad(GCExtendedGamepad *p) {
     [self refresh];
 }
 - (void)clear:(NSNotification *)note {
+    recapture = false;
     [self releasePointer];
     if (note)
         releaseGate.arm();
@@ -940,6 +1004,7 @@ Pad readPad(GCExtendedGamepad *p) {
     }
     std::lock_guard lock(session->mutex);
     session->input.reset();
+    session->menus.cancel();
 }
 - (NSEvent *)event:(NSEvent *)event {
     if (event.window != window || (!session->benchmark && (!window.keyWindow || !NSApp.active)))
@@ -947,8 +1012,10 @@ Pad readPad(GCExtendedGamepad *p) {
     if (session->replay && !session->featureTest)
         return event;
     const auto kind = event.type;
+    const bool menuOpen = session->shell || session->startMenu;
     if (kind == NSEventTypeKeyDown || kind == NSEventTypeLeftMouseDown ||
-        (captured && kind == NSEventTypeMouseMoved)) {
+        kind == NSEventTypeRightMouseDown || kind == NSEventTypeOtherMouseDown ||
+        ((captured || menuOpen) && kind == NSEventTypeMouseMoved)) {
         if (padActive || !session->single || (kind == NSEventTypeLeftMouseDown && !captured))
             promptUntil = seconds() + 4;
         padActive = false;
@@ -992,6 +1059,8 @@ Pad readPad(GCExtendedGamepad *p) {
         }
         std::lock_guard lock(session->mutex);
         auto &in = session->input;
+        if (down)
+            session->menus.cancel();
         if (code >= KeyCodes ||
             std::find(in.bindings.begin(), in.bindings.end(), code) == in.bindings.end())
             return event;
@@ -1015,6 +1084,31 @@ Pad readPad(GCExtendedGamepad *p) {
         }
         return event;
     }
+    if (menuOpen) {
+        const bool down = kind == NSEventTypeLeftMouseDown || kind == NSEventTypeRightMouseDown ||
+                          kind == NSEventTypeOtherMouseDown;
+        const bool up = kind == NSEventTypeLeftMouseUp || kind == NSEventTypeRightMouseUp ||
+                        kind == NSEventTypeOtherMouseUp;
+        if (!down && !up && kind != NSEventTypeMouseMoved)
+            return event;
+        NSView *view = window.contentView;
+        const NSPoint p = [view convertPoint:event.locationInWindow fromView:nil];
+        if (!up && !NSPointInRect(p, view.bounds))
+            return event;
+        const auto size = view.bounds.size;
+        const auto ratio = play::ratios[session->activeAspect.load()];
+        auto local = menu::local({p.x, view.isFlipped ? p.y : size.height - p.y},
+                                 size.width, size.height, double(ratio.w) / ratio.h);
+        std::lock_guard lock(session->mutex);
+        if ((up || down) && event.buttonNumber >= 0 && event.buttonNumber < MouseButtons &&
+            mappedMenuButton(session->input, (int)event.buttonNumber)) {
+            session->menus.cancel();
+            session->input.clicks[event.buttonNumber] = down;
+        } else if (!up && kind != NSEventTypeOtherMouseDown) {
+            session->menus.point(local, down, kind == NSEventTypeRightMouseDown);
+        }
+        return nil;
+    }
     if (!captured) {
         if (kind != NSEventTypeLeftMouseDown ||
             !NSPointInRect(event.locationInWindow, window.contentView.bounds))
@@ -1025,6 +1119,15 @@ Pad readPad(GCExtendedGamepad *p) {
     std::lock_guard lock(session->mutex);
     auto &in = session->input;
     switch (kind) {
+    case NSEventTypeScrollWheel:
+        if (!in.wheelEnabled || !session->onFoot || !in.actions.unique(in.actions.cycle) ||
+            (event.modifierFlags & NSEventModifierFlagCommand))
+            return event;
+        if (in.wheel.scroll(event.scrollingDeltaX, event.scrollingDeltaY, event.hasPreciseScrollingDeltas,
+                            event.phase & NSEventPhaseBegan, event.momentumPhase != NSEventPhaseNone,
+                            event.timestamp))
+            padActive = false;
+        break;
     case NSEventTypeLeftMouseDown:
     case NSEventTypeLeftMouseUp:
     case NSEventTypeRightMouseDown:
@@ -1166,10 +1269,20 @@ Pad readPad(GCExtendedGamepad *p) {
         options.row = Options::InvertY;
         [self choose];
         ok &= session->input.invert;
+        options.row = Options::CycleWheel;
+        [self choose];
+        options.row = Options::CrouchMode;
+        [self choose];
+        ok &= session->input.wheelEnabled && session->input.holdCrouch;
+        ok &= [[self row:X][0] containsString:@"Change weapon"] &&
+              [[self row:A][0] containsString:@"Use / reload"] &&
+              [[self row:Z][0] containsString:@"Throw grenade"] &&
+              [[self row:Left][0] containsString:@"Melee"];
         options.row = Options::Restore;
         [self choose];
         options.choice = 0;
         [self choose];
+        ok &= !session->input.wheelEnabled && !session->input.holdCrouch;
         ok &= !session->input.invert && session->input.sensitivity == 1.0;
         // The menu test closed Settings above, arming held-button
         // suppression. Supply the idle poll before pressing Right.
@@ -1193,6 +1306,10 @@ Pad readPad(GCExtendedGamepad *p) {
         [self pad:Pad{} back:false];
         [self choose];
         ok &= session->input.mapping[A] == X && session->input.mapping[X] == A;
+        ok &= [promptName(session->input, A, true, true) isEqual:@"Square"] &&
+              [promptName(session->input, A, true, false) isEqual:@"West"] &&
+              [promptName(session->input, A, false, false) isEqual:@"E"] &&
+              [promptName(session->input, RightTrigger, false, false) isEqual:@"Left click"];
         options.row = Buttons;
         [self choose];
         ok &= session->input.deadzone == 0.20 && deviceName.length > 0;
@@ -1262,8 +1379,8 @@ Pad readPad(GCExtendedGamepad *p) {
     auto *p = controller.extendedGamepad;
     const int second = (int)elapsed;
     enteredMission |= frame != 0;
-    const bool confirm =
-        !enteredMission && elapsed >= 4 && elapsed < 100 && elapsed - second < 0.22;
+    const bool confirm = !enteredMission && (!menuStep || menuStep == 5) && elapsed >= 4 &&
+                         elapsed < 100 && elapsed - second < 0.22;
     const bool keyboard = confirm && second % 2 == 0;
     if (session->input.held[14] != keyboard)
         [self key:14 down:keyboard];
@@ -1308,20 +1425,45 @@ Pad readPad(GCExtendedGamepad *p) {
     return label;
 }
 - (NSString *)prompt {
-    auto key = [&](int action) { return inputName(session->input.bindings[action]); };
-    if (session->single)
+    auto *gamepad = controller.extendedGamepad;
+    const bool sony = [gamepad isKindOfClass:GCDualSenseGamepad.class] ||
+                      [gamepad isKindOfClass:GCDualShockGamepad.class];
+    auto key = [&](int action) { return promptName(session->input, action, padActive, sony); };
+    const PlayerButtons buttons = session->playerButtons();
+    const int action = session->promptAction;
+    if (action != Unbound) {
+        NSString *name = action == A ? @"ACTION" : action == B ? @"CROUCH" : action == Y ? @"JUMP"
+            : action == LeftTrigger ? @"AIM" : @"FIRE";
+        const int mapped = action == A ? buttons.use : action == B ? buttons.crouch
+            : action == Y ? buttons.jump : action == LeftTrigger ? buttons.aim : buttons.fire;
+        return [NSString stringWithFormat:@"  %@  %@  ", key(mapped), name];
+    }
+    if (session->startMenu)
+        return [NSString stringWithFormat:@"  %@  Resume     %@  %@  Change tab     %@  Confirm     %@  Back  ",
+                                          key(Start), key(Left), key(Right), key(A), key(B)];
+    if (session->single) {
+        NSString *use = buttons.use == buttons.reload ? @"Use / reload" :
+                        [NSString stringWithFormat:@"Use    %@  Reload", key(buttons.reload)];
         return [NSString
-            stringWithFormat:@"  %@  Use     %@  Crouch     %@  Jump     %@  Aim     %@  Fire  ",
-                             key(A), key(B), key(Y), key(LeftTrigger), key(RightTrigger)];
-    return
-        [NSString stringWithFormat:@"  %@  Start     %@  Confirm     %@  Back     F1  Settings  ",
-                                   key(Start), key(A), key(B)];
+            stringWithFormat:@"  %@  %@    %@  Change weapon    %@  Crouch    %@  Jump    %@  Aim    %@  Fire  ",
+                             key(buttons.use), use, key(buttons.cycle), key(buttons.crouch),
+                             key(buttons.jump), key(buttons.aim), key(buttons.fire)];
+    }
+    return [NSString stringWithFormat:@"  %@  Start     %@  Confirm     %@  Back     F1  Settings  ",
+                                      key(Start), key(A), key(B)];
 }
 - (void)refreshLabels:(double)now {
     if (now - refreshed < 0.2)
         return;
     refreshed = now;
     const auto size = window.contentView.bounds.size;
+    if (session->shell || session->startMenu) {
+        std::lock_guard lock(session->mutex);
+        if (lastScreen != session->menus.page.screen) {
+            lastScreen = session->menus.page.screen;
+            promptUntil = now + 5;
+        }
+    }
     if (session->single && !session->onFoot)
         promptUntil = now;
     if (wasPlaying != session->onFoot) {
@@ -1345,8 +1487,8 @@ Pad readPad(GCExtendedGamepad *p) {
     if (!session->single || !session->onFoot || !session->prompts)
         gateHintUntil = 0;
     const bool gateHint = now < gateHintUntil;
-    hintBar.hidden = overlay || !session->prompts || (!gateHint && (padActive || now > promptUntil)) ||
-                     (session->single && !session->onFoot);
+    hintBar.hidden = overlay || !session->prompts || (!gateHint && session->promptAction == Unbound &&
+                     (now > promptUntil || (session->single && !session->onFoot)));
     if (!hintBar.hidden) {
         hintBar.stringValue = gateHint ? @"  Clear the town square from the rooftop.  " : [self prompt];
         const auto width = std::min(size.width - 32, hintBar.intrinsicContentSize.width + 12);
@@ -1398,7 +1540,8 @@ Pad readPad(GCExtendedGamepad *p) {
             return;
         std::fprintf(stderr, "[options] panel=%d prompts=%d\n",
                      !stats.hidden && stats.stringValue.length > 0,
-                     !hintBar.hidden && [hintBar.stringValue containsString:@"E  Use"]);
+                     !hintBar.hidden && ([hintBar.stringValue containsString:@"E  Use"] ||
+                                         [hintBar.stringValue containsString:@"E  ACTION"]));
         [self mouse:NSEventTypeRightMouseDown];
         ++testStep;
         break;
@@ -1559,13 +1702,72 @@ Pad readPad(GCExtendedGamepad *p) {
         break;
     }
 }
+// The disposable fresh boot test yields its normal confirm loop while the
+// pointer selects single player. The Start replay visits Notes and returns
+// to Objectives before continuing its existing pause/save sequence.
+- (void)exerciseMenu:(double)now {
+    const bool pause = session->featureTest;
+    if (menuStep == 5 || (pause && (testStep != 14 || overlay)))
+        return;
+    menu::Page page;
+    {
+        std::lock_guard lock(session->mutex);
+        page = session->menus.page;
+    }
+    auto send = [&](NSEventType kind, double x, double y) {
+        const auto size = window.contentView.bounds.size;
+        const auto ratio = play::ratios[session->activeAspect.load()];
+        const double scale = std::min(size.width * ratio.h / ratio.w, size.height) / 480;
+        NSPoint point = NSMakePoint(size.width / 2 + x * scale, size.height / 2 - y * scale);
+        [self event:[NSEvent mouseEventWithType:kind location:point modifierFlags:0 timestamp:now
+                      windowNumber:window.windowNumber context:nil eventNumber:1 clickCount:1 pressure:1]];
+    };
+    if (!menuStep && page.screen == (pause ? menu::Objectives : menu::Mode)) {
+        menuStep = 1;
+        menuAt = now;
+    } else if (menuStep == 1 && now - menuAt > 0.35) {
+        send(NSEventTypeMouseMoved, pause ? -80 : 0, pause ? -149 : -26);
+        menuStep = 2;
+    } else if (menuStep == 2 && (pause ? page.screen == menu::Notes
+                                        : page.screen == menu::Mode && page.selected == 1)) {
+        send(NSEventTypeLeftMouseDown, pause ? -220 : 0, pause ? -149 : -76);
+        send(NSEventTypeLeftMouseUp, pause ? -220 : 0, pause ? -149 : -76);
+        menuStep = 3;
+    } else if (!pause && menuStep == 3 && page.screen == menu::Mode && page.selected == 0) {
+        menuStep = 4;
+    } else if (pause ? menuStep == 3 && page.screen == menu::Objectives
+                     : menuStep == 4 && page.screen != menu::Mode) {
+        std::fprintf(stderr, "[pointer] verified=%s\n", pause ? "pause" : "front");
+        menuStep = 5;
+    }
+}
+
+- (void)updateMenuCapture:(bool)focus {
+    const bool paused = session->startMenu;
+    if (paused != wasPaused) {
+        wasPaused = paused;
+        promptUntil = seconds() + 4;
+    }
+    if ((paused || session->shell) && captured) {
+        recapture = paused;
+        [self releasePointer];
+    } else if (recapture && !paused && (session->single || session->shell)) {
+        recapture = false;
+        if (!captured && !overlay && session->single && !session->shell && focus)
+            [self togglePointer:nil];
+    }
+}
+
 - (void)tick:(NSTimer *)sender {
     const double now = seconds();
+    if (session->menuTest)
+        [self exerciseMenu:now];
     if (session->featureTest)
         [self exerciseFeatures:now - started];
     if (session->benchmark && !session->replay)
         [self exercise:now - started];
     const bool focus = window.keyWindow && NSApp.active;
+    [self updateMenuCapture:focus];
     if (focus)
         hadFocus = true;
     const bool shouldPause =
@@ -1661,7 +1863,7 @@ Pad readPad(GCExtendedGamepad *p) {
                                              NSEventMaskRightMouseDown | NSEventMaskRightMouseUp |
                                              NSEventMaskRightMouseDragged |
                                              NSEventMaskOtherMouseDown | NSEventMaskOtherMouseUp |
-                                             NSEventMaskOtherMouseDragged
+                                             NSEventMaskOtherMouseDragged | NSEventMaskScrollWheel
                                      handler:^NSEvent *(NSEvent *event) {
                                          return [weak event:event];
                                      }];
@@ -1773,6 +1975,8 @@ void configure(Session &session) {
     if (prefs[@"fps"])
         session.showFPS = [prefs[@"fps"] boolValue];
     in.invert = [prefs[@"invert"] boolValue];
+    in.wheelEnabled = [prefs[@"weaponWheel"] isEqual:@YES];
+    in.holdCrouch = [prefs[@"holdCrouch"] isEqual:@YES];
     if (prefs[@"sensitivity"])
         in.sensitivity = std::clamp([prefs[@"sensitivity"] doubleValue], 0.5, 2.0);
     if (prefs[@"deadzone"])

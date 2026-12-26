@@ -183,6 +183,46 @@ Disc 1 mounted was rejected before a state load. The original untagged
 checkpoints remained usable. The card recovery test truncates the same
 synthetic card twice and checks that both damaged copies survive.
 
+The Enhanced desktop controls use the single-player key map at
+`0x802c2f2c`. The original controller configuration labels and the preset
+conversion identify event 18 as Change Weapon and 11 as Crouch.
+In a muted disposable slot 3 probe, pressing X on updates 25231–25233
+changed the current weapon at 25242. B at 25291 set the crouched and
+transition flags. A second B at 25321 cleared the crouch flag and the
+transition finished by 25330. This probe checked the original pad actions.
+A second local build injected a wheel gesture and held the default C
+binding through the desktop mixer. The active preset selected X and B.
+The wheel switched weapons at update 25242. Crouch stayed active through
+25319 and the player stood fully by 25330 after release. Neither diagnostic
+wrote to the source save. The AppKit fixture exercises scroll delivery
+separately from this game check.
+
+Run `python3 -m unittest discover -s tests -p test_enhanced.py -v` to
+check remapped prompts, preference persistence, a synthetic AppKit wheel
+event, repeated pad polling, trackpad inertia, pause and capture guards,
+and stand-on-release following an observed crouch. For a play test, use a
+disposable on-foot state with two weapons. Enable both options, capture
+the mouse, scroll one notch, then hold and release the crouch binding.
+Confirm the next weapon appears and the player stands. Repeat from a
+crouched start and confirm the existing crouch remains.
+
+Add `--check-pointer` for a disposable test of the original game's menus.
+
+```sh
+RISING_SUN_OFFSCREEN=1 python3 scripts/smoke.py --benchmark --check-pointer --seconds 140
+RISING_SUN_OFFSCREEN=1 python3 scripts/smoke.py --features --check-pointer --deck-state /path/to/combat.sav --seconds 42
+```
+
+The fresh boot test suspends its usual confirm loop, hovers over the
+two-player row and clicks single player. The pause test visits Notes and
+clicks Objectives. Both use local AppKit events and check the game's selected
+button or active package on the CPU thread. Inspect `[pointer]` in the
+disposable log. Unknown packages, disabled rows and confirmation dialogs
+block synthetic clicks. The host reads the US FEng package and button lists
+and sends normal port 1 D-pad and button presses. It never writes the
+selection or invokes a menu handler. The standalone tests cover these
+guards, pointer coordinates, input cancellation and remapped prompt labels.
+
 The feature run also presses Menu on the virtual controller to enter the
 game's pause menu and saves slot 2 there. It resumes with Return, reloads
 the paused state and resumes again. During the earlier walk across the

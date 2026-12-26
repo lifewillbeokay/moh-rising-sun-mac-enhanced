@@ -7,6 +7,32 @@ struct Panel {
     float original = 0, bottom = 0, top = 0;
 };
 
+// PopUpMessage::GetString returns the inline 48-byte text at +30. Only
+// annotate live US tutorial instructions. Mission/subtitle text stays untouched.
+inline int promptAction(play::Memory mem) {
+    auto base = mem.word(0x80326390);
+    if (!mem.contains(base, 0x640))
+        return Unbound;
+    for (unsigned i = 0; i < 4; ++i) {
+        const auto slot = base + 0x500 + 80 * i;
+        if (mem.word(slot + 24) >> 24 || ((mem.word(slot + 4) >> 8) & 255) != 1)
+            continue;
+        const auto *text = reinterpret_cast<const char *>(mem.ram + (slot - 0x80000000u) + 30);
+        const auto *end = static_cast<const char *>(std::memchr(text, 0, 48));
+        if (!end)
+            continue;
+        const std::string_view line(text, end - text);
+        constexpr std::pair<std::string_view, int> cues[] = {
+            {"Press ACTION", A}, {"Hold ACTION", A}, {"Press JUMP", Y}, {"Press CROUCH", B},
+            {"Use AIM", LeftTrigger}, {"Press FIRE", RightTrigger}
+        };
+        for (auto [prefix, button] : cues)
+            if (line.find(prefix) == 0 && (line == prefix || line[prefix.size()] == ' '))
+                return button;
+    }
+    return Unbound;
+}
+
 // Snapshot the four upper message slots on the guest thread. The stock
 // background uses a different line advance from the laid-out messages.
 inline Panel popup(play::Memory mem) {
