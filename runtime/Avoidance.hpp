@@ -1,0 +1,155 @@
+// SPDX-License-Identifier: GPL-3.0-or-later
+#pragma once
+
+#include "Scenery.hpp"
+#include <array>
+
+namespace enhanced::navigation {
+using play::Memory;
+using Address = std::uint32_t;
+constexpr Address FirstActor = 0x802c344c, AIClock = 0x80309c00;
+constexpr Address AreaPath = 0x230; // CAIObject::areaPathFinding
+
+struct Point {
+    float x, y, z;
+    bool valid() const {
+        return std::isfinite(x) && std::isfinite(y) && std::isfinite(z);
+    }
+};
+inline Point read(Memory m, Address a) {
+    return {m.number(a), m.number(a + 4), m.number(a + 8)};
+}
+inline void write(Memory m, Address a, Point p) {
+    m.put(a, p.x);
+    m.put(a + 4, p.y);
+    m.put(a + 8, p.z);
+}
+inline float xy(Point a, Point b) {
+    const float x = a.x - b.x, y = a.y - b.y;
+    return std::sqrt(x * x + y * y);
+}
+inline float distance(Point a, Point b) {
+    const float d = xy(a, b), z = a.z - b.z;
+    return std::sqrt(d * d + z * z);
+}
+inline Point toward(Point from, Point to, float fraction) {
+    return {from.x + fraction * (to.x - from.x), from.y + fraction * (to.y - from.y),
+            from.z + fraction * (to.z - from.z)};
+}
+} // namespace enhanced::navigation
+
+// Share the same short-lived reservations between a stalled walker
+// and a companion making room for the player.
+namespace enhanced::companions {
+using navigation::Address;
+using navigation::Point;
+using navigation::xy;
+using play::Memory;
+
+struct FollowSample {
+    Point player{};
+    float time = -1, gap = 0;
+    bool stationary = false;
+
+    bool nearby(Point current, float now) const {
+        // Follow normally scores six updates apart. Allow idle drift but
+        // discard old observations and deliberate player movement.
+        return time >= 0 && now >= time && now - time <= 0.35f &&
+               navigation::distance(player, current) <= 0.15f;
+    }
+};
+
+// CPU-thread observations only. Never carry dwell, contact or reservations
+// across a load, a recycled NPC, a clock reset or a different companion.
+struct Observation {
+    Address ai{}, serial{};
+    float seen{}, contact = -2, stuckSince{}, dwell = -1, lastAim = -1, until{}, cooldown{};
+    Point anchor{}, destination{};
+    unsigned attempts{};
+    FollowSample follow{};
+};
+struct Squad {
+    unsigned epoch{};
+    std::array<Observation, 8> members{};
+    Observation &observe(Address ai, Address serial, float now, unsigned generation) {
+        if (epoch != generation) {
+            members = {};
+            epoch = generation;
+        }
+        auto *slot = &members.front();
+        for (auto &entry : members) {
+            if (entry.ai == ai) {
+                slot = &entry;
+                break;
+            }
+            if (!entry.ai || entry.seen < slot->seen)
+                slot = &entry;
+        }
+        if (slot->ai != ai || slot->serial != serial || now < slot->seen || now - slot->seen > 3) {
+            *slot = {};
+            slot->ai = ai;
+            slot->serial = serial;
+        }
+        slot->seen = now;
+        return *slot;
+    }
+};
+inline Squad squad;
+} // namespace enhanced::companions
+
+namespace enhanced::navigation {
+// Score spare room along the segment, not only at the destination. If
+// already crowded allow a step that monotonically increases separation.
+inline float clearance(Point from, Point to, Point other, float radius) {
+    const Point step{to.x - from.x, to.y - from.y, to.z - from.z};
+    const float squared = step.x * step.x + step.y * step.y + step.z * step.z;
+    const float along = (other.x - from.x) * step.x + (other.y - from.y) * step.y +
+                        (other.z - from.z) * step.z;
+    if (!std::isfinite(squared) || !std::isfinite(along))
+        return -1;
+    if (along <= 0 && squared > 0)
+        return std::max(0.f, distance(to, other) - radius);
+    const float t = squared > 0 ? std::min(1.f, along / squared) : 0;
+    return distance(toward(from, to, t), other) - radius;
+}
+
+inline float soldierRadius(Memory m, Address ai) {
+    if (Memory::contains(ai, 0x59c) && ((m.word(ai + 0x598) >> 16) & 255) == 4) {
+        const auto soldier = m.word(ai + 8);
+        if (Memory::contains(soldier, 0x1000)) {
+            const float r = m.number(soldier + 0xffc); // scaled lower sphere
+            if (r > 0.2f && r < 0.4f)
+                return r;
+        }
+    }
+    return 0.3f;
+}
+
+// A negative score rejects the step. Cap the bonus to avoid steering
+// around distant actors. Read live occupancy only when a detour is needed.
+inline float freeSpace(Memory m, Address ai, Point from, Point to, float now) {
+    if (!from.valid() || !to.valid() || !std::isfinite(now))
+        return -1;
+    float room = 0.35f;
+    const auto &squad = companions::squad;
+    if (play::session && squad.epoch == play::session->motionEpoch) {
+        for (const auto &other : squad.members) {
+            if (other.ai == ai || !(other.until > now && other.seen <= now) ||
+                !Memory::contains(other.ai, 16))
+                continue;
+            const auto script = m.word(other.ai + 12);
+            if (Memory::contains(script, 40) && m.word(script + 36) != other.serial)
+                continue; // recycled actor
+            room = std::min(room, clearance(from, to, other.destination, 0.95f));
+        }
+    }
+    auto obj = m.word(FirstActor);
+    for (unsigned i = 0; obj && i < 128 && room >= 0; ++i, obj = m.word(obj)) {
+        if (!Memory::contains(obj, 0x59c))
+            return -1;
+        if (obj != ai)
+            room = std::min(room, clearance(from, to, read(m, obj + 0x30), 0.9f));
+    }
+    return obj ? -1.f : room;
+}
+} // namespace enhanced::navigation

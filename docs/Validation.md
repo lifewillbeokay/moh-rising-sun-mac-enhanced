@@ -4,6 +4,9 @@ Use the [campaign performance suite](Performance.md) to check the nine
 solo missions, compare builds and interpret local slowdown reports. Run the
 fresh-card test as well. A checkpoint skips boot, menus and initial loading.
 
+For AI collision fixtures and muted save replays, see
+[Obstacle avoidance in Enhanced](ObstacleAvoidance.md).
+
 ## Reproduce a boot
 
 Run the source tests from the repository root with `python3 -m unittest discover -s tests -v`.

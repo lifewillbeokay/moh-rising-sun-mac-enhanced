@@ -1,15 +1,13 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 #pragma once
 
-#include "Play.hpp"
+#include "Avoidance.hpp"
 #include <array>
 #include <functional>
 #include <queue>
 #include <vector>
 
 namespace enhanced::navigation {
-using play::Memory;
-using Address = std::uint32_t;
 
 // GR8E69 rev 0. No retained guest pointers or host timers across checkpoint loads.
 inline bool retreatEnabled = true, recoveryEnabled = true, routesEnabled = true;
@@ -24,33 +22,6 @@ constexpr Address Retreat = 0x800ebab8, Progress = 0x800eaab0, Walk = 0x800eaf30
 constexpr bool boundary(Address pc) {
     return pc == Retreat || pc == Progress || pc == Walk || pc == Walk3D ||
            pc == CrossNetwork || pc == SameNetwork;
-}
-
-struct Point {
-    float x, y, z;
-    bool valid() const {
-        return std::isfinite(x) && std::isfinite(y) && std::isfinite(z);
-    }
-};
-inline Point read(Memory m, Address a) {
-    return {m.number(a), m.number(a + 4), m.number(a + 8)};
-}
-inline void write(Memory m, Address a, Point p) {
-    m.put(a, p.x);
-    m.put(a + 4, p.y);
-    m.put(a + 8, p.z);
-}
-inline float xy(Point a, Point b) {
-    const float x = a.x - b.x, y = a.y - b.y;
-    return std::sqrt(x * x + y * y);
-}
-inline float distance(Point a, Point b) {
-    const float d = xy(a, b), z = a.z - b.z;
-    return std::sqrt(d * d + z * z);
-}
-inline Point toward(Point from, Point to, float fraction) {
-    return {from.x + fraction * (to.x - from.x), from.y + fraction * (to.y - from.y),
-            from.z + fraction * (to.z - from.z)};
 }
 
 // Live 16-byte area records. Ordinary links store a 14-bit index and two edge
@@ -196,16 +167,45 @@ struct Mesh {
     }
 };
 
+// Interpolate the landing height on a fan of the convex cell's triangles.
+// Do not submit a point in the air when the companion is standing on a slope.
+inline bool floorHeight(const Mesh &mesh, Address cell, Point &point) {
+    Point a, b;
+    if (!mesh.vertex(cell, 0, a) || !mesh.vertex(cell, 1, b))
+        return false;
+    const unsigned n = mesh.corners(cell);
+    for (unsigned i = 2; i < n; ++i) {
+        Point c;
+        if (!mesh.vertex(cell, i, c))
+            return false;
+        const auto cross = [a](Point q, Point r) {
+            return (q.x - a.x) * (r.y - a.y) - (q.y - a.y) * (r.x - a.x);
+        };
+        const float area = cross(b, c);
+        if (std::abs(area) > 0.0001f) {
+            const float u = cross(point, c) / area, v = cross(b, point) / area;
+            if (u >= -0.001f && v >= -0.001f && u + v <= 1.001f) {
+                point.z = a.z + u * (b.z - a.z) + v * (c.z - a.z);
+                return point.valid();
+            }
+        }
+        b = c;
+    }
+    return false;
+}
+
 // Prefer a short sidestep clear of the player-to-buddy line. Search only
 // nearby connected polygons. Interpolate XYZ on the polygon, never toward Z=0.
 enum class RetreatResult { Unsupported, Blocked, Found };
-inline RetreatResult stepAside(const Mesh &mesh, Address start, Point actor, Point player, Point &out) {
+inline RetreatResult stepAside(const Mesh &mesh, Address start, Point actor, Point player, Point &out,
+                               Address ai = 0) {
     if (!mesh.enabled(start) || !actor.valid() || !player.valid() ||
         mesh.locate(actor, mesh.network(start)) != start)
         return RetreatResult::Unsupported;
     const float gap = xy(actor, player);
     if (gap >= 6)
         return RetreatResult::Unsupported;
+    const float now = mesh.m.number(AIClock), foot = soldierRadius(mesh.m, ai);
     std::array<Address, 64> queue{start};
     unsigned end = 1;
     float best = -1;
@@ -230,6 +230,12 @@ inline RetreatResult stepAside(const Mesh &mesh, Address start, Point actor, Poi
             const float score = std::min(6.f, away) + std::min(1.f, side) - 0.05f * travel;
             // Use a shorter clear point only in confined spaces.
             if ((away >= 6 && !metDistance) || ((away >= 6) == metDistance && score > best)) {
+                // In a single cell the walk is direct. Across several cells
+                // the guest routes around corners, so check only the landing.
+                const auto from = a == start ? actor : p;
+                if (freeSpace(mesh.m, ai, from, p, now) < 0 ||
+                    !scenery::clearPath(mesh.m, from, p, foot))
+                    continue;
                 metDistance = away >= 6;
                 best = score;
                 out = p;
@@ -400,8 +406,12 @@ template <class Guest> bool destination(Guest &cpu, Memory m) {
 // are serialized by the game. Small oscillations must not count as progress.
 inline bool stalled(Memory m, Address path, float squared) {
     const auto old = m.number(path + 0x9c);
-    const bool advanced = !(old > 0) || std::sqrt(squared) + 0.05f < std::sqrt(old);
-    const auto streak = advanced ? 0u : m.word(path + 0xa0) + 1;
+    // Two opposing detours can gain a fraction of a stride by returning to
+    // the same wall. Require more than that while recovering.
+    const auto misses = m.word(path + 0xa0);
+    const float minimum = misses >= 2 ? 0.10f : 0.05f;
+    const bool advanced = !(old > 0) || std::sqrt(squared) + minimum < std::sqrt(old);
+    const auto streak = advanced ? 0u : misses + 1;
     if (streak >= 4)
         ++counters.retries;
     if (advanced)
@@ -412,20 +422,44 @@ inline bool stalled(Memory m, Address path, float squared) {
 
 // Offset only this frame's locomotion objective. Keep the requested destination,
 // solution, portal and arrival checks intact. Stay inside the current convex cell.
-inline void steer(const Mesh &mesh, Address cell, Point actor, Address objective, unsigned streak) {
-    if (!mesh.enabled(cell))
+inline void steer(const Mesh &mesh, Address cell, Point actor, Address objective, unsigned streak,
+                  Address ai = 0) {
+    if (!mesh.enabled(cell) || !mesh.inside(cell, actor))
         return;
     const auto goal = read(mesh.m, objective);
     const float d = xy(actor, goal);
-    if (!(d > 0.5f))
+    if (!(d > 0.5f) || !std::isfinite(d))
         return;
     const float dx = (goal.x - actor.x) / d, dy = (goal.y - actor.y) / d;
-    for (float side : {0.65f, -0.65f}) {
-        const auto offset = streak == 2 ? side : -side;
-        const Point step{actor.x - 0.12f * dx - offset * dy, actor.y - 0.12f * dy + offset * dx, actor.z};
-        if (mesh.locate(step, mesh.network(cell)) == cell && mesh.inside(cell, actor) &&
-            mesh.inside(cell, step)) {
-            write(mesh.m, objective, step);
+    const auto now = mesh.m.number(AIClock), radius = soldierRadius(mesh.m, ai);
+    const auto valid = [&](Point &p) {
+        return mesh.inside(cell, p) && floorHeight(mesh, cell, p) &&
+               std::abs(p.z - actor.z) <= 0.65f && mesh.locate(p, mesh.network(cell)) == cell;
+    };
+    // A free point directly beside the actor may still face a wall. Require
+    // space for the first stride back toward the goal. Try a slightly wider
+    // step around a corner before leaving it to the normal retry.
+    for (float width : {0.65f, 1.05f}) {
+        Point choice{};
+        float best = -1;
+        for (float side : {width, -width}) {
+            const auto offset = streak == 2 ? side : -side;
+            Point step{actor.x - 0.12f * dx - offset * dy, actor.y - 0.12f * dy + offset * dx, actor.z};
+            if (!valid(step))
+                continue;
+            auto next = toward(step, goal, std::min(1.f, 0.75f / xy(step, goal)));
+            if (!valid(next))
+                continue;
+            const float room = std::min(freeSpace(mesh.m, ai, actor, step, now),
+                                        freeSpace(mesh.m, ai, step, next, now));
+            if (room < 0 || room <= best || !scenery::clearPath(mesh.m, actor, step, radius) ||
+                !scenery::clearPath(mesh.m, step, next, radius))
+                continue;
+            choice = step;
+            best = room;
+        }
+        if (best >= 0) {
+            write(mesh.m, objective, choice);
             return;
         }
     }
@@ -450,19 +484,24 @@ template <class Guest> bool recover(Guest &cpu, Memory m) {
     if (!Memory::contains(body, 28) || !Memory::contains(move, 0x44))
         return false;
     const auto actor = read(m, body + 16);
-    const float now = m.number(0x80309c00);
+    const float now = m.number(AIClock);
     if (!actor.valid() || !std::isfinite(now))
         return false;
     // UpdateAStarPathWalk can return into the same translated chunk.
     // Both subsequent distance calls always cross a chunk boundary.
     ++counters.walks;
     // Same-cell walks return before the original progress sample.
-    if (m.word(path + 8) == m.word(path + 0x80) && now >= m.number(path + 0x94)) {
-        const float d = distance(actor, read(m, path + 0x70));
-        if (!std::isfinite(d) || d <= m.number(move + 0x34) + 0.5f)
+    if (m.word(path + 8) == m.word(path + 0x80)) {
+        // Match the specific guest distance call, including its arrival
+        // comparison. A height difference must not restart an XY-only walk.
+        const auto destination = read(m, path + 0x70);
+        const float d = cpu.pc == Walk ? xy(actor, destination) : distance(actor, destination);
+        if (!std::isfinite(d) || !(d - m.number(move + 0x34) >= 0.5f))
             return false;
-        m.put(path + 0x94, now + 1);
-        if (stalled(m, path, d * d)) {
+        const bool sample = now >= m.number(path + 0x94);
+        if (sample)
+            m.put(path + 0x94, now + 1);
+        if (sample && stalled(m, path, d * d)) {
             cpu.gpr[3] = path;
             cpu.gpr[4] = body + 16;
             cpu.gpr[5] = path + 0x70; // unused second vector in this revision
@@ -478,7 +517,7 @@ template <class Guest> bool recover(Guest &cpu, Memory m) {
     if ((streak == 2 || streak == 3) && m.word(path + 0x28) && remaining > 0.65f && remaining <= 1.001f) {
         Mesh mesh{m};
         if (mesh.valid())
-            steer(mesh, m.word(path + 0x14), actor, move + 16, streak);
+            steer(mesh, m.word(path + 0x14), actor, move + 16, streak, path - AreaPath);
     }
     return false;
 }
@@ -503,7 +542,8 @@ template <class Guest> bool intercept(Guest &cpu) {
         Point p;
         if (!mesh.valid() || !Memory::contains(body, 28))
             return false;
-        auto result = stepAside(mesh, m.word(path + 0x14), read(m, body + 16), read(m, source), p);
+        auto result = stepAside(mesh, m.word(path + 0x14), read(m, body + 16), read(m, source),
+                                p, path - AreaPath);
         if (result == RetreatResult::Unsupported)
             return false;
         if (result == RetreatResult::Blocked) {

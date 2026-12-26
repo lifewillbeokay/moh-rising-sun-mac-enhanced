@@ -12,6 +12,8 @@
 #include "Behavior.hpp"
 #include "Progression.hpp"
 #include "Companions.hpp"
+#include "CollisionProbes.hpp"
+#include "CoverClearance.hpp"
 #include "Scoring.hpp"
 #include "Performance.hpp"
 #include "Saves.hpp"
@@ -945,6 +947,10 @@ int run(const std::vector<fs::path> &discs, const Options &options) {
         enhanced::progression::escortEnabled = !std::getenv("RISING_SUN_ORIGINAL_ESCORT");
         enhanced::progression::doorsEnabled = !std::getenv("RISING_SUN_ORIGINAL_KITCHEN");
         enhanced::progression::fireEnabled = !std::getenv("RISING_SUN_ORIGINAL_COOK");
+        enhanced::probes::counters = {};
+        enhanced::probes::enabled = !std::getenv("RISING_SUN_ORIGINAL_PROBES");
+        enhanced::cover::counters = {};
+        enhanced::cover::enabled = !std::getenv("RISING_SUN_ORIGINAL_COVER_CLEARANCE");
         enhanced::companions::squad = {};
         enhanced::companions::counters = {};
         enhanced::companions::retryEnabled = !std::getenv("RISING_SUN_ORIGINAL_BUMP");
@@ -1202,6 +1208,9 @@ int run(const std::vector<fs::path> &discs, const Options &options) {
                                  "braked=%u coverZones=%u investigations=%u pursuits=%u advances=%u\n",
                          squad.expired, squad.retries, squad.checks, squad.yields, squad.steps, mission.hazards,
                          squad.braked, squad.coverZones, squad.investigations, squad.pursuits, squad.advances);
+            std::fprintf(stderr, "[collision] lower=%u mixed=%u coverChecks=%u coverRejected=%u\n",
+                         enhanced::probes::counters.lower, enhanced::probes::counters.mixed,
+                         enhanced::cover::counters.checked, enhanced::cover::counters.rejected);
             const auto &ai = enhanced::navigation::counters;
             std::fprintf(stderr, "[navigation] walks=%u retreats=%u retries=%u crossings=%u\n",
                          ai.walks, ai.retreats, ai.retries, ai.crossings);

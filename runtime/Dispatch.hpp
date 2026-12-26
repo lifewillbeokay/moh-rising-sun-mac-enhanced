@@ -30,7 +30,7 @@ inline constexpr Range Hot[] = {
     {0x800ba6a0, 0x800bb6a0}, // attachment transforms
     {0x800bd6a0, 0x800bf6a0}, // soldier update and AI
     {0x800c66a0, 0x800c76a0}, // world object queries
-    {0x800d86a0, 0x800d96a0}, // AI collision and combat filters
+    // Keep 0x800d86a0 static for the Enhanced collision probe hooks.
     {0x800de6a0, 0x800df6a0}, // AI physics position and orientation
     {0x800e86a0, 0x800ea6a0}, // path bounds and traversal
     // Keep the two chunks containing the Enhanced navigation hooks static.

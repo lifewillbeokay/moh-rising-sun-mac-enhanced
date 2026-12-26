@@ -25,6 +25,11 @@
 !/tests/worker.cpp
 !/tests/enhanced.cpp
 !/tests/navigation.cpp
+!/tests/SceneryFixture.hpp
+!/tests/scenery.cpp
+!/tests/props.cpp
+!/tests/probes.cpp
+!/tests/cover_clearance.cpp
 !/tests/behavior.cpp
 !/tests/progression.cpp
 !/tests/scoring.cpp

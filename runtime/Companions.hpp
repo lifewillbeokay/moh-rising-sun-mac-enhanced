@@ -5,16 +5,13 @@
 #include "Progression.hpp"
 
 namespace enhanced::companions {
-using navigation::Address;
-using navigation::Point;
-using navigation::xy;
-using play::Memory;
+using navigation::floorHeight;
 
 // GR8E69 rev 0, CBuddyFollowBehavior. Only the six missions with BuddyFollow.
 constexpr Address Enable = 0x800e5230, Disable = 0x800e5278, Bump = 0x800e5698,
                   CoverScore = 0x800f11fc, MovePoint = 0x800fb630, WalkResult = 0x800fb63c,
                   ScoredDistance = 0x800e55f4, Vision = 0x800d88a4, Follow = 0x802c3458,
-                  Clock = 0x80309c00, FirstAI = 0x802c344c, Offset = 0xc68,
+                  Clock = navigation::AIClock, FirstAI = navigation::FirstActor, Offset = 0xc68,
                   Rifle = 0xc10, Cover = 0xd10;
 constexpr bool boundary(Address pc) {
     return pc == Enable || pc == Disable || pc == Bump || pc == ScoredDistance ||
@@ -27,56 +24,6 @@ struct Counters {
 };
 inline Counters counters;
 
-struct FollowSample {
-    Point player{};
-    float time = -1, gap = 0;
-    bool stationary = false;
-
-    bool nearby(Point current, float now) const {
-        // Follow normally scores six updates apart. Allow idle drift but
-        // discard old observations and deliberate player movement.
-        return time >= 0 && now >= time && now - time <= 0.35f &&
-               navigation::distance(player, current) <= 0.15f;
-    }
-};
-
-// CPU-thread observations only. Never carry dwell, contact or reservations
-// across a load, a recycled NPC, a clock reset or a different companion.
-struct Observation {
-    Address ai{}, serial{};
-    float seen{}, contact = -2, stuckSince{}, dwell = -1, lastAim = -1, until{}, cooldown{};
-    Point anchor{}, destination{};
-    unsigned attempts{};
-    FollowSample follow{};
-};
-struct Squad {
-    unsigned epoch{};
-    std::array<Observation, 8> members{};
-    Observation &observe(Address ai, Address serial, float now, unsigned generation) {
-        if (epoch != generation) {
-            members = {};
-            epoch = generation;
-        }
-        auto *slot = &members.front();
-        for (auto &entry : members) {
-            if (entry.ai == ai) {
-                slot = &entry;
-                break;
-            }
-            if (!entry.ai || entry.seen < slot->seen)
-                slot = &entry;
-        }
-        if (slot->ai != ai || slot->serial != serial || now < slot->seen || now - slot->seen > 3) {
-            *slot = {};
-            slot->ai = ai;
-            slot->serial = serial;
-        }
-        slot->seen = now;
-        return *slot;
-    }
-};
-inline Squad squad;
-
 inline bool buddy(Memory m, Address ai) {
     if (!Memory::contains(ai, Offset + 72) || m.word(ai + Offset) != ai ||
         m.word(ai + Offset + 12) != 0x802e7d28 || m.word(ai + 0x598) >> 16 != 0x0104)
@@ -87,51 +34,39 @@ inline bool buddy(Memory m, Address ai) {
            progression::named(m, m.word(follow) + 8, "BuddyFollow");
 }
 
-inline bool clearSpot(Memory m, Address ai, Point p, float now) {
-    for (const auto &other : squad.members)
-        if (other.ai != ai && other.until > now && other.seen <= now &&
-            navigation::distance(other.destination, p) < 0.95f)
-            return false;
-    auto obj = m.word(FirstAI);
-    for (unsigned i = 0; obj && i < 128; ++i, obj = m.word(obj)) {
-        if (!Memory::contains(obj, 0x59c))
-            return false;
-        if (obj != ai && navigation::distance(navigation::read(m, obj + 0x30), p) < 0.9f)
-            return false;
-    }
-    return !obj;
-}
-
-// Interpolate the landing height on a fan of the convex cell's triangles.
-// Do not submit a point in the air when the companion is standing on a slope.
-inline bool floorHeight(const navigation::Mesh &mesh, Address cell, Point &point) {
-    Point a, b;
-    if (!mesh.vertex(cell, 0, a) || !mesh.vertex(cell, 1, b))
+// Two convex cells cover the segment iff the point leaving the first
+// is already inside the second. Sampling a few midpoints can miss a gap.
+inline bool joined(const navigation::Mesh &mesh, Address start, Address goal, Point actor, Point p) {
+    bool linked = false;
+    if (!mesh.neighbors(start, [&](Address next) { linked |= next == goal; }) || !linked)
         return false;
-    const unsigned n = mesh.corners(cell);
-    for (unsigned i = 2; i < n; ++i) {
-        Point c;
-        if (!mesh.vertex(cell, i, c))
+    if (mesh.inside(start, p) || mesh.inside(goal, actor))
+        return true;
+    const auto count = mesh.corners(start);
+    Point a;
+    if (!count || !mesh.vertex(start, count - 1, a))
+        return false;
+    for (unsigned i = 0; i < count; ++i) {
+        Point b;
+        if (!mesh.vertex(start, i, b))
             return false;
-        const auto cross = [a](Point q, Point r) {
-            return (q.x - a.x) * (r.y - a.y) - (q.y - a.y) * (r.x - a.x);
+        const auto side = [&](Point q) {
+            return (q.x - a.x) * (b.y - a.y) - (q.y - a.y) * (b.x - a.x);
         };
-        const float area = cross(b, c);
-        if (std::abs(area) > 0.0001f) {
-            const float u = cross(point, c) / area, v = cross(b, point) / area;
-            if (u >= -0.001f && v >= -0.001f && u + v <= 1.001f) {
-                point.z = a.z + u * (b.z - a.z) + v * (c.z - a.z);
-                return point.valid();
-            }
+        const auto from = side(actor), to = side(p);
+        if (from != to && from * to <= 0) {
+            const auto edge = navigation::toward(actor, p, from / (from - to));
+            if (mesh.inside(start, edge) && mesh.inside(goal, edge))
+                return true;
         }
-        b = c;
+        a = b;
     }
     return false;
 }
 
 // A short lateral walk on this convex polygon or one directly linked to it.
 // Reject gaps in the walkable surface, even if the far endpoint is valid.
-inline bool sidestep(Memory m, Observation &o, Point player, float now) {
+inline bool sidestep(Memory m, Observation &o, Point player, float now, bool retry = false) {
     navigation::Mesh mesh{m};
     auto start = m.word(o.ai + 0x244);
     const auto actor = navigation::read(m, o.ai + 0x30);
@@ -142,30 +77,33 @@ inline bool sidestep(Memory m, Observation &o, Point player, float now) {
         return false;
     const auto net = mesh.network(start);
     const float dx = (actor.x - player.x) / gap, dy = (actor.y - player.y) / gap;
+    const float radius = navigation::soldierRadius(m, o.ai);
     for (float length : {1.35f, 1.05f, 1.75f}) {
+        Point choice{};
+        float best = -1;
         for (int side : {1, -1}) {
-            const float offset = (o.attempts % 2 ? -side : side) * length;
+            const float offset = side * length;
             Point p{actor.x - dy * offset + dx * 0.3f, actor.y + dx * offset + dy * 0.3f, actor.z};
+            // Do not send a pinned buddy back to the same failed side.
+            if (retry && (p.x - actor.x) * (o.destination.x - actor.x) +
+                             (p.y - actor.y) * (o.destination.y - actor.y) > 0)
+                continue;
             const auto goal = mesh.locate(p, net);
             if (!mesh.enabled(goal) || !mesh.inside(goal, p))
                 continue;
-            if (goal != start) {
-                bool linked = false;
-                if (!mesh.neighbors(start, [&](Address next) { linked |= next == goal; }) || !linked)
-                    continue;
-                bool gapInPath = false;
-                for (float fraction : {0.25f, 0.5f, 0.75f}) {
-                    auto mid = navigation::toward(actor, p, fraction);
-                    if (!mesh.inside(start, mid) && !mesh.inside(goal, mid))
-                        gapInPath = true;
-                }
-                if (gapInPath)
-                    continue;
-            }
-            if (!floorHeight(mesh, goal, p) || std::abs(p.z - actor.z) > 0.65f ||
-                mesh.locate(p, net) != goal || !clearSpot(m, o.ai, p, now))
+            if (goal != start && !joined(mesh, start, goal, actor, p))
                 continue;
-            o.destination = p;
+            if (!floorHeight(mesh, goal, p) || std::abs(p.z - actor.z) > 0.65f ||
+                mesh.locate(p, net) != goal)
+                continue;
+            const float room = navigation::freeSpace(m, o.ai, actor, p, now);
+            if (room < 0 || room <= best || !scenery::clearPath(m, actor, p, radius))
+                continue;
+            choice = p;
+            best = room;
+        }
+        if (best >= 0) {
+            o.destination = choice;
             o.until = now + 1.5f;
             return true;
         }
@@ -233,7 +171,7 @@ bool contact(Guest &cpu, Memory m, Address a, Observation &o, Point player, floa
         xy(actor, player) > 1.6f)
         return false;
     o.stuckSince = now;
-    if (!sidestep(m, o, player, now))
+    if (!sidestep(m, o, player, now, o.attempts != 0))
         return false;
     ++o.attempts;
     ++counters.retries;
@@ -428,7 +366,7 @@ template <class Guest> bool intercept(Guest &cpu) {
     const auto a = cpu.pc == CoverScore ? cpu.gpr[3] - Cover + Offset :
                    cpu.pc == MovePoint ? cpu.gpr[3] + Offset :
                    cpu.pc == ScoredDistance ? cpu.gpr[31] :
-                   cpu.pc == navigation::Retreat ? cpu.gpr[3] - 0x230 + Offset : cpu.gpr[3];
+                   cpu.pc == navigation::Retreat ? cpu.gpr[3] - navigation::AreaPath + Offset : cpu.gpr[3];
     const auto ai = a - Offset;
     const float now = m.number(Clock);
     if (!buddy(m, ai) || !std::isfinite(now) || now < 0)
@@ -471,6 +409,14 @@ template <class Guest> bool intercept(Guest &cpu) {
                Memory::contains(cpu.gpr[26], 12) && m.word(a + 0x40)) {
         // Consume only the original six-unit move-point request. The game
         // still walks the route, handles collisions and reports completion.
+        // The event can be delayed. Re-check from the current position so
+        // a new occupant cannot be walked through on a stale reservation.
+        const auto actor = navigation::read(m, ai + 0x30);
+        if (navigation::freeSpace(m, ai, actor, o.destination, now) < 0 ||
+            !scenery::clearPath(m, actor, o.destination, navigation::soldierRadius(m, ai))) {
+            o.until = 0;
+            return false;
+        }
         navigation::write(m, cpu.gpr[26], o.destination);
         cpu.pc = 0x800dcbfc;
         ++counters.steps;
