@@ -140,7 +140,6 @@ void freshLook() {
     f.word(map + 16, 0x00090010);
     f.memory.put(player + 0x274, 0);
     f.memory.put(player + 0x278, 0);
-    f.memory.put(player + 0x280, -.036f);
     enhanced::play::facing(s, f.memory, player);
     assert(s.input.facing.curve.valid() && s.input.facing.yaw == 0);
     v[0][0] = 1;
@@ -148,23 +147,48 @@ void freshLook() {
     v[1][2] = 1;
     v[2][2] = 0;
     auto &in = s.input;
-    // An event after the facing read is visible before any further poll.
+    // In the second facing step the player is already half a turn
+    // ahead of the submitted world. A held turn must keep its preview.
+    f.memory.put(player + 0x274, -.025f);
+    enhanced::play::facing(s, f.memory, player);
+    assert(in.facing.yaw == -.025f && in.facing.firstYaw == 0);
+    // An event after both reads is visible before any further poll.
     in.physical.cx = .65;
     in.physical.cy = .48;
-    in.padTime = enhanced::Input::now();
     const auto original = f.ram;
     in.padTime = enhanced::Input::now();
     assert(sample() && look.current.x < 0 && look.current.y < 0);
     const auto firstTurn = look.current.x;
     assert(sample() && look.current.x == firstTurn && original == f.ram);
+    struct { Uniforms value{}; } layers[2];
+    for (auto &layer : layers)
+        layer.value.model[11] = -1;
+    look.rotate(layers, 1);
+    assert(layers[0].value.model[3] < 0 && layers[0].value.model[7] < 0);
+    assert(!layers[1].value.model[3] && !layers[1].value.model[7]); // separate weapon
     in.lookGain = .5;
     in.padTime = enhanced::Input::now();
     assert(sample() && look.current.x > firstTurn);
+    ++s.logical;
+    enhanced::play::facing(s, f.memory, player);
+    assert(!sample()); // No matching pose in the new update.
+    f.memory.put(player + 0x274, 0);
+    ++s.logical;
     in.lookGain = 1;
     in.physical.cx = -.65;
     f.word(manager + 0x23f4, 1);
     enhanced::play::facing(s, f.memory, player);
+    in.padTime = enhanced::Input::now();
     assert(sample() && look.current.x > 0 && look.current.y > 0);
+    s.presentation = enhanced::motion::Direct;
+    assert(!sample());
+    s.presentation = enhanced::motion::Native;
+    in.facing.scoped = true;
+    assert(!sample());
+    in.facing.scoped = false;
+    ++s.motionEpoch;
+    assert(!sample());
+    enhanced::play::facing(s, f.memory, player);
     in.physical.cx = .1;
     in.physical.cy = 0;
     assert(!sample());

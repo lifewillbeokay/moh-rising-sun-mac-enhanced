@@ -132,16 +132,23 @@ struct FreshLook {
             }
             // Reject scripted cameras, scene changes, rolls, extreme
             // pitch and scopes. The original handles all these inputs.
-            if ((!in.native && !read.curve.valid()) || !read.serial || read.scoped || read.epoch != s->motionEpoch ||
-                !(std::abs(view[0][2]) < .01f && std::abs(pitch) < 1.f &&
-                  std::abs(angle(yaw - read.yaw)) < .02f && std::abs(pitch - read.pitch) < .02f))
+            if (!read.serial || read.scoped || read.epoch != s->motionEpoch ||
+                !(std::abs(view[0][2]) < .01f && std::abs(pitch) < 1.f))
                 return false;
-            if (in.native && in.arrived) {
-                std::tie(dx, dy) = in.pendingAim(false);
-                arrived = in.arrived;
-            } else {
+            const auto matches = [&](float x, float y) {
+                return std::abs(angle(yaw - x)) < .02f && std::abs(pitch - y) < .02f;
+            };
+            const bool mouse = in.native && in.arrived;
+            const bool stick = !mouse && in.padTime && read.curve.valid();
+            if ((!in.native && !stick) || (!matches(read.yaw, read.pitch) &&
+                !(stick && matches(read.firstYaw, read.firstPitch))))
+                return false;
+            if (stick) {
                 std::tie(dx, dy) = in.pendingStick(read.curve);
                 arrived = in.padTime;
+            } else {
+                std::tie(dx, dy) = in.pendingAim(false);
+                arrived = in.arrived;
             }
             now = Input::now();
         }

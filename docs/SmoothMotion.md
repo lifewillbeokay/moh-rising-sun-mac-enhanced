@@ -262,3 +262,37 @@ to 13.41 ms, and Midnight Raid from 17.27 to 16.97 ms. Both held
 29.97 game FPS and had zero audio underruns. Together these checks
 cover one scene in each solo mission. Only the deck and boat were tested
 across all six stages.
+
+## Controller preview
+
+Direct + Adaptive samples the latest macOS gamepad state at the same
+point as the mouse preview. It previews one nominal 60 Hz step of stick
+turn, bounded to 0.04 radians. A stick reports a rate, so a held direction
+keeps turning as long as controller snapshots stay fresh. The world turns
+visually before the next poll. Only the normal game update changes facing,
+aim assist, recoil and shot direction. A fast reversal can briefly lead
+the actual aim point. The usual camera and continuity checks still apply.
+
+The game can update facing twice for one Direct frame. Compare the
+submitted camera to the first and last facing samples from that update.
+Never relax the tolerance to accept a scripted camera. Apply the same
+host dead zone and look sensitivity as normal polling, then estimate the
+game's stick clamp, event dead zones, sensitivity curve, turn rate and
+vertical inversion. Unknown profiles and nonstandard look axes skip the
+estimate. A keyboard look command or mouse movement takes priority.
+
+The layouts and response are based on the pinned GR8E69 reconstruction
+of the [device manager](https://github.com/kyleckroeger/moh-rising-sun-decomp/blob/0d49bf5cbf8bfd32357a7289de50552b5c204963/src/game/devicemgr.cpp#L58-L94),
+[input events](https://github.com/kyleckroeger/moh-rising-sun-decomp/blob/0d49bf5cbf8bfd32357a7289de50552b5c204963/src/game/input.cpp#L87-L151)
+and [player turn rates](https://github.com/kyleckroeger/moh-rising-sun-decomp/blob/0d49bf5cbf8bfd32357a7289de50552b5c204963/src/player/player.cpp#L1307-L1325).
+The estimate omits game-side acceleration, aim assist and recoil.
+
+For a muted test use the mouse comparison above with
+`RISING_SUN_LOOK_TEST=pad` instead of `1`. Use a neutral on-foot checkpoint
+and add `RISING_SUN_CAMPAIGN_RATIO=2` to both runs. Compare
+`scripts.campaign.trace` at every update, including both sticks, shots,
+player facing and actors. The synthetic stick changes after scene
+submission and before Metal upload, in both runs. Check for previews
+during onset and sustained turns and none during rests or in the disabled
+control. The stick trace reports the camera, player and proposed turn.
+Mouse consumption and residual fields do not measure controller latency.

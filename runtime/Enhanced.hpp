@@ -298,7 +298,8 @@ struct Input {
     };
     struct Facing {
         StickCurve curve;
-        unsigned serial = 0, epoch = 0;
+        unsigned serial = 0, epoch = 0, frame = 0;
+        float firstYaw = 0, firstPitch = 0;
         float yaw = 0, pitch = 0;
         bool scoped = false;
         double sample = 0, consumed = 0;

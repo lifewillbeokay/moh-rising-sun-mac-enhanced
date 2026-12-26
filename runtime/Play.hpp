@@ -211,10 +211,16 @@ inline void facing(Session &s, Memory mem, uint32_t p) {
     // Two facing updates can precede a single Direct frame. Keep the
     // last actual mouse read when the next update has no new input.
     auto &read = s.input.facing;
+    const auto epoch = s.motionEpoch.load(), frame = s.logical.load();
+    // Direct can submit the camera from the first of two facing steps.
+    // The second already includes half a turn, outside the camera guard.
+    if (!read.serial || read.epoch != epoch || read.frame != frame || read.scoped || !read.curve.valid()) {
+        read.firstYaw = yaw;
+        read.firstPitch = pitch;
+    }
     ++read.serial;
-    read.epoch = s.motionEpoch.load();
-    // The world camera for this frame uses the pose before the game
-    // integrates the stick. Comparing to the next pose drops held turns.
+    read.frame = frame;
+    read.epoch = epoch;
     read.yaw = float(yaw + x);
     read.pitch = float(pitch + y);
     read.scoped = scoped;
