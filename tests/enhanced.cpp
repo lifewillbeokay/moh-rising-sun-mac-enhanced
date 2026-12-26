@@ -1017,7 +1017,7 @@ void testCompass() {
     auto check = [&](auto vertices, unsigned count, bool move) {
         auto before = vertices;
         auto *data = reinterpret_cast<unsigned char *>(vertices.data());
-        assert(anchorCompass(s, data, count) == move);
+        assert(anchorHud(s, data, count) == move);
         for (unsigned i = 0; i < vertices.size(); ++i) {
             // The left edge of the wider camera is negative in 640-unit HUD space.
             if (move && i < count) {
@@ -1049,7 +1049,7 @@ void testCompass() {
         check(hits, 12, true);
     }
     auto shifted = fan;
-    assert(anchorCompass(s, reinterpret_cast<unsigned char *>(shifted.data()), 24));
+    assert(anchorHud(s, reinterpret_cast<unsigned char *>(shifted.data()), 24));
     check(shifted, 24, false);
     s.logical = 0;
     check(fan, 24, false);
@@ -1101,7 +1101,7 @@ void testAmmoHud() {
     auto check = [&](Draw draw, bool move) {
         const Draw before = draw;
         auto *data = reinterpret_cast<unsigned char *>(draw.data());
-        assert(anchorAmmo(s, data, draw.size()) == move);
+        assert(anchorHud(s, data, draw.size()) == move);
         const float right = 320 + 320 * play::widthFactor(s.activeAspect);
         for (unsigned i = 0; i < draw.size(); ++i) {
             if (move && before[i].x != 0) {

@@ -219,6 +219,22 @@ M1911 label, 19 grenades, seven rounds and 92 in reserve moved together.
 The recorded shot, timer and clip values matched the baseline. A 16:9
 Pistol Pete replay also checked single-digit counts while firing.
 
+Both renderers use the [same HUD placement rules](../runtime/Presentation.hpp).
+Run `python3 -m unittest discover -s tests -p test_eagl.py -k ammo -v`
+to compare Direct's sprite and font readers with the decoded Reference
+vertices. These tests also check the original edge margins independently,
+so disabling placement in both renderers fails. They need no save or disc.
+
+A local schoolhouse replay in Fall of the Philippines used neutral input,
+16:9, 3× and 2× MSAA. At updates 580, 582, 640, 642, 700 and 702, the
+rightmost white reserve digit ended 93 pixels from the edge in both
+2389 × 1344 captures. Direct previously left 392 pixels. Only the old and
+new ammo region changed in Direct. Reference stayed pixel-identical to its
+earlier captures. Strict full-frame RGB comparison between renderers still
+found differences. In the ammo region the largest channel difference was
+one level out of 255. A separate 145-second fresh-card boot exercised the
+first mission, keyboard, mouse, virtual controller and display toggles.
+
 The 42-second Enhanced replay restored all three test states, including
 the Start menu, and exited through AppKit. The three-line topside capture
 kept the descenders on the last row inside the background. The fresh

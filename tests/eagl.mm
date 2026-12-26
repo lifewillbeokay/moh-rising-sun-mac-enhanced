@@ -1418,6 +1418,102 @@ void colors() {
     assert(finish(*scene, stats, pixels) && pixels[528] == texture::rgba(64, 80, 100));
 }
 
+// Drive Direct through the real sprite and font readers. Match the decoded
+// Reference vertices as well as the original margin, so a shared no-op fails.
+void ammoHud(bool text) {
+    using enhanced::presentation::HudVertex;
+    ImmediateFixture f;
+    f.sprites();
+    f.ortho();
+    f.word(f.count, 4);
+    constexpr unsigned font = Base + 2400, state = Base + 2600, shape = Base + 2800;
+    constexpr unsigned palette = Base + 2900, glyph = Base + 3000, entry = Base + 3100;
+    f.word(font + 28, shape - font);
+    f.word(font + 32, 0xffffff7f);
+    f.memory.put(font + 56, 1);
+    f.memory.put(font + 60, 1);
+    f.memory.put(font + 64, 1.f / 64);
+    f.memory.put(font + 68, 1.f / 64);
+    f.word(font + 124, state);
+    f.word(state + 76, shape);
+    f.word(state + 72, palette);
+    f.word(shape, 0x19000000);
+    f.word(shape + 4, 0x400040);
+    f.word(palette, 0x31000000);
+    f.word(palette + 4, 0x10001);
+    f.word(glyph + 4, 0x00010001);
+
+    auto check = [&](float x, unsigned n, bool move, bool name = false) {
+        std::vector<HudVertex> reference;
+        if (text) {
+            const unsigned w = name ? 11 : 18, h = name ? 16 : 24;
+            const float y = name ? 353.5f : 396.5f;
+            f.word(glyph, ((w - 1) << 8) | (h - 1));
+            const float u = .5f / 64, u1 = u + w / 64.f, v1 = u + h / 64.f;
+            for (unsigned i = 0; i < n; ++i, x += w) {
+                f.word(entry + i * 12, glyph);
+                f.memory.put(entry + i * 12 + 4, x + .5f);
+                f.memory.put(entry + i * 12 + 8, y + .5f);
+                reference.insert(reference.end(), {{x, y, 0, 0x7fffffff, u, u},
+                    {x + w, y, 0, 0x7fffffff, u1, u}, {x + w, y + h, 0, 0x7fffffff, u1, v1},
+                    {x, y + h, 0, 0x7fffffff, u, v1}});
+            }
+        } else {
+            for (unsigned i = 0; i < 4; ++i) {
+                const float u = i / 2, v = i % 2;
+                reference.push_back({x + 48 * u, 380 + 48 * v, 0, 0x80808080, u, v});
+                f.memory.put(f.pos + 12 * i, reference.back().x);
+                f.memory.put(f.pos + 12 * i + 4, reference.back().y);
+                f.memory.put(f.uv + 8 * i, u);
+                f.memory.put(f.uv + 8 * i + 4, v);
+                f.word(f.tint + 4 * i, 0x80808080);
+            }
+        }
+        const auto original = reference;
+        const auto saved = f.ram;
+        auto *bytes = reinterpret_cast<unsigned char *>(reference.data());
+        assert(enhanced::presentation::anchorHud(f.session, bytes, reference.size()) == move);
+        Draw draw{};
+        Mesh mesh;
+        assert(text ? immediate::text(f.memory, f.session, font, entry, n, draw, mesh) :
+                      immediate::arrays(f.memory, f.session, f.sp, immediate::Textured, draw, mesh));
+        assert(f.ram == saved && mesh.vertices == reference.size());
+        const float delta = move ? 320 * (enhanced::play::widthFactor(f.session.activeAspect) - 1) : 0;
+        for (unsigned i = 0; i < mesh.vertices; ++i) {
+            constexpr unsigned stripOrder[]{1, 2, 0, 3};
+            const auto j = text ? (i / 4) * 4 + stripOrder[i % 4] : i;
+            const auto &v = reference[j];
+            assert(component(mesh, i, 0) == v.x && v.x == original[j].x + delta);
+            assert(component(mesh, i, 4) == v.y && component(mesh, i, 8) == v.z);
+            assert(!std::memcmp(mesh.data() + i * mesh.src.format.stride() + 24, &v.color, 4));
+            assert(component(mesh, i, 28) == v.u && component(mesh, i, 32) == v.v);
+        }
+    };
+    for (int ratio : {0, 1, 2, 3}) {
+        f.session.activeAspect = ratio;
+        const bool wide = ratio != 0;
+        f.session.wide = wide;
+        if (text) {
+            check(407.5f, 2, wide); // grenades
+            check(469.5f, 2, wide); // clip
+            check(553.5f, 3, wide); // reserve
+            check(473.5f, 10, wide, true); // weapon name
+            check(553.5f, 6, false); // reject whole run, even with a valid prefix
+            check(300.5f, 2, false);
+            check(553.5f, 41, false); // long strings bypass the HUD buffer
+        } else {
+            check(360, 1, wide);
+            check(506, 1, wide);
+            check(505, 1, false);
+        }
+    }
+    f.session.pausedView = true;
+    check(text ? 553.5f : 506, 1, false);
+    f.session.pausedView = false;
+    f.session.single = false;
+    check(text ? 553.5f : 506, 1, false);
+}
+
 void sprites() {
     ImmediateFixture f;
     f.sprites();
@@ -2942,6 +3038,8 @@ int main(int argc, char **argv) {
         if (!MTLCreateSystemDefaultDevice())
             return 77;
         stream();
+    } else if (action == "ammo-icons" || action == "ammo-text") {
+        ammoHud(action == "ammo-text");
     } else if (action == "colors" || action == "sprites" || action == "glyphs") {
         if (!MTLCreateSystemDefaultDevice())
             return 77;

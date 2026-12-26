@@ -136,8 +136,10 @@ inline bool ammoIcon(const HudVertex *v) {
     return true;
 }
 
+inline constexpr unsigned MaxHudGlyphs = 40;
+
 inline bool anchorAmmo(const Session &s, unsigned char *data, unsigned count) {
-    if (!count || count % 4 || count > 4 * 40)
+    if (!count || count % 4 || count > 4 * MaxHudGlyphs)
         return false;
     const float offset = hudMarginShift(s);
     if (!offset)
@@ -186,6 +188,12 @@ inline bool anchorAmmo(const Session &s, unsigned char *data, unsigned count) {
     }
     shiftHud(data + first * sizeof(HudVertex), count - first, offset);
     return true;
+}
+
+// Both the decoded Reference buffer and Direct's private orthographic
+// vertices enter here, before conversion to renderer-specific strips.
+inline bool anchorHud(const Session &s, unsigned char *data, unsigned count) {
+    return anchorCompass(s, data, count) || anchorAmmo(s, data, count);
 }
 
 // CFader draws one untextured solid strip at z=1. Preserve the exact
