@@ -5,7 +5,7 @@
 #include "EaglMotion.hpp"
 #include "EaglLive.hpp"
 #include "EaglTexture.hpp"
-#include "EaglShader.hpp"
+#include "FreshLook.hpp"
 #include <cassert>
 #include <vector>
 
@@ -2646,6 +2646,8 @@ void pairedViews() {
         assert(render(false, false, 2, false, hz) == render(true, false, 2, false, hz));
 }
 
+#include "fresh_look.hpp"
+
 void nativeViews(unsigned hz, unsigned samples) {
     auto device = MTLCreateSystemDefaultDevice();
     auto queue = [device newCommandQueue];
@@ -3016,6 +3018,10 @@ int main(int argc, char **argv) {
             !device.programmableSamplePositionsSupported || ![device supportsTextureSampleCount:4])
             return 77;
         pairedViews();
+    } else if (action == "fresh-look") {
+        if (!MTLCreateSystemDefaultDevice())
+            return 77;
+        freshLook();
     } else if (action == "native-views") {
         if (!MTLCreateSystemDefaultDevice())
             return 77;

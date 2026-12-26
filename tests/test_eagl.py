@@ -108,6 +108,9 @@ class EaglTests(unittest.TestCase):
     def test_actor_slots_lens_orthographic_discontinuities_and_gpu_budget(self):
         self.exercise("view-history")
 
+    def test_fresh_look_world_pixels_consumption_midpoint_and_guards(self):
+        self.exercise("fresh-look", RISING_SUN_EAGL="direct")
+
     def test_60_90_120_hz_native_views_and_unchanged_final_resolve(self):
         self.exercise("native-views")
 
