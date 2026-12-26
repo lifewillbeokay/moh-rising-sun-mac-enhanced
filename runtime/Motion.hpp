@@ -8,7 +8,6 @@
 #include <vector>
 
 namespace enhanced::motion {
-enum Mode { Direct, Independent, Smooth, Native };
 constexpr unsigned MaxExtra = 3;
 inline bool directScreen(int mode) {
     return mode == Independent || mode == Smooth || mode == Native;

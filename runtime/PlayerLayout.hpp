@@ -48,6 +48,36 @@ struct ProfilePrefix {
     std::byte beforeSave[0x31664];
     SavePrefix save;
 };
+// GR8E69 CInputManager, the first CGcDevice and active profile.
+constexpr std::uint32_t InputManager = 0x803077c4;
+struct ControllerProfile {
+    std::byte nameAndOptions[0x20];
+    float sensitivity, turnSpeed;
+    std::byte tail[0xc598 - 0x28];
+};
+struct ControllerSettings {
+    std::uint32_t language;
+    ControllerProfile players[4];
+    std::byte beforeIndex[0x321e0 - 0x31664];
+    std::int8_t index[4];
+};
+struct InputEvent {
+    std::uint8_t flags, deadZone;
+    std::uint16_t reserved;
+    std::int32_t previous, value;
+};
+struct InputManagerPrefix {
+    std::byte beforeEvents[0x60];
+    InputEvent events[181];
+    std::byte beforeMap[0x23c0 - 0x60 - 181 * sizeof(InputEvent)];
+    std::uint32_t keymap;
+    std::byte beforeInvert[0x23f4 - 0x23c4];
+    std::int32_t invert;
+};
+static_assert(sizeof(InputEvent) == 12 && offsetof(InputManagerPrefix, events[8]) == 0xc0);
+static_assert(offsetof(InputManagerPrefix, keymap) == 0x23c0 && offsetof(InputManagerPrefix, invert) == 0x23f4);
+static_assert(sizeof(ControllerProfile) == 0xc598 && offsetof(ControllerSettings, players[0].sensitivity) == 0x24);
+static_assert(offsetof(ControllerSettings, index) == 0x321e0);
 struct KeyBinding {
     std::uint16_t key, event;
 };

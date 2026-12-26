@@ -71,7 +71,7 @@ struct FreshLook {
         if (s && adaptive && directPlay() && s->presentation == motion::Native &&
             s->single && s->onFoot && s->logical && (s->freshLook || s->lookProfile)) {
             std::lock_guard lock(s->mutex);
-            collecting = s->input.native;
+            collecting = s->input.native || s->input.padTime || s->stickTest;
         }
     }
 
@@ -113,20 +113,43 @@ struct FreshLook {
             auto &in = s->input;
             // Profile replays inject once per scene, after gameplay input,
             // independent of whether the preview itself is enabled.
-            if (s->lookTest) {
+            if (s->lookTest || s->stickTest) {
                 const int phase = tick % 32;
                 const int direction = phase < 8 ? 1 : phase >= 16 && phase < 24 ? -1 : 0;
-                in.motion(6 * direction, 2 * direction);
+                if (s->stickTest) {
+                    in.physical.cx = .67 * direction;
+                    in.physical.cy = .54 * direction;
+                    in.padTime = Input::now();
+                } else {
+                    in.motion(6 * direction, 2 * direction);
+                }
             }
             read = in.facing;
+            if (s->stickTest) {
+                const auto trial = in.pendingStick(read.curve);
+                std::fprintf(stderr, "[stick-look] tick=%u yaw=%.5f pitch=%.5f player=%.5f,%.5f prediction=%.5f,%.5f\n",
+                             tick, yaw, pitch, read.yaw, read.pitch, trial.first, trial.second);
+            }
             // Reject scripted cameras, scene changes, rolls, extreme
             // pitch and scopes. The original handles all these inputs.
-            if (!in.native || !read.serial || read.scoped || read.epoch != s->motionEpoch ||
-                !(std::abs(view[0][2]) < .01f && std::abs(pitch) < 1.f &&
-                  std::abs(angle(yaw - read.yaw)) < .02f && std::abs(pitch - read.pitch) < .02f))
+            if (!read.serial || read.scoped || read.epoch != s->motionEpoch ||
+                !(std::abs(view[0][2]) < .01f && std::abs(pitch) < 1.f))
                 return false;
-            std::tie(dx, dy) = in.pendingAim(false);
-            arrived = in.arrived;
+            const auto matches = [&](float x, float y) {
+                return std::abs(angle(yaw - x)) < .02f && std::abs(pitch - y) < .02f;
+            };
+            const bool mouse = in.native && in.arrived;
+            const bool stick = !mouse && in.padTime && read.curve.valid();
+            if ((!in.native && !stick) || (!matches(read.yaw, read.pitch) &&
+                !(stick && matches(read.firstYaw, read.firstPitch))))
+                return false;
+            if (stick) {
+                std::tie(dx, dy) = in.pendingStick(read.curve);
+                arrived = in.padTime;
+            } else {
+                std::tie(dx, dy) = in.pendingAim(false);
+                arrived = in.arrived;
+            }
             now = Input::now();
         }
         current = {tick, read.serial, read.epoch, yaw, pitch, 0, 0, arrived, now};

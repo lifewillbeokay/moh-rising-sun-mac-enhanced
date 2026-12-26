@@ -82,6 +82,12 @@ or 120 FPS on a 60, 90 or 120 Hz screen. This feature is experimental.
 If you previously selected Independent, Enhanced uses Off. If you selected
 60 FPS or Native, Enhanced uses Adaptive.
 
+With **Direct** rendering and **Adaptive**, a recent right-stick movement
+can turn the world view before the next gameplay update. This is automatic
+in solo play on foot with the standard look axes. The mouse aiming setting
+is independent. Scopes, mounted guns and scripted views retain their usual
+timing. [How the controller preview works](SmoothMotion.md#controller-preview)
+
 The game continues to process input and simulate the world at about
 30 updates per second. Some characters, effects and UI elements
 still move at that rate. The app skips intermediate views during heavy

@@ -372,6 +372,11 @@ static void connect_input(enhanced::Session &session) {
                 // fixture so the timed messages overlap on screen.
                 if (session.featureTest && session.logical >= 2073 && session.logical < 2113)
                     pad.y = 0.75;
+                if (session.stickTest) {
+                    const auto [x, y] = in.stick(in.physical.cx, in.physical.cy, .53, in.lookGain);
+                    pad.cx = x;
+                    pad.cy = y;
+                }
                 if (session.dynamicHUD &&
                     std::any_of(pad.buttons.begin(), pad.buttons.end(),
                                 [](double pressure) { return pressure > 0.15; }))

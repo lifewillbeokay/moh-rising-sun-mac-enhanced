@@ -992,7 +992,10 @@ Pad readPad(GCExtendedGamepad *p) {
         return;
     }
     std::lock_guard lock(session->mutex);
-    session->input.physical = state;
+    if (!session->stickTest) {
+        session->input.physical = state;
+        session->input.padTime = controller ? Input::now() : 0;
+    }
 }
 - (void)usePad:(GCController *)pad {
     controller.extendedGamepad.valueChangedHandler = nil;
@@ -1993,8 +1996,12 @@ namespace enhanced {
 static RisingControls *controls;
 void configure(Session &session) {
     session.freshLook = !std::getenv("RISING_SUN_NO_FRESH_LOOK");
-    session.lookTest = session.testing && session.profiling && std::getenv("RISING_SUN_LOOK_TEST");
-    session.lookProfile = session.lookTest || std::getenv("RISING_SUN_LOOK_PROFILE");
+    const char *probe = session.testing && session.profiling ? std::getenv("RISING_SUN_LOOK_TEST") : nullptr;
+    session.stickTest = probe && std::string_view(probe) == "pad";
+    session.lookTest = probe && !session.stickTest;
+    session.lookProfile = probe || std::getenv("RISING_SUN_LOOK_PROFILE");
+    if (session.stickTest)
+        session.input.padTime = Input::now();
     if (session.lookTest)
         session.input.native = true;
     if (session.testing) {
