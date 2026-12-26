@@ -2,6 +2,7 @@
 #pragma once
 
 #include "Play.hpp"
+#include "RenderLayout.hpp"
 #include <array>
 #include <cmath>
 #include <cstdio>
@@ -9,6 +10,8 @@
 #include <cstring>
 
 namespace enhanced::skin {
+namespace guest = layout::render;
+
 inline bool enabled() {
     static const bool on = !std::getenv("RISING_SUN_NO_NATIVE_RENDERER") &&
                            !std::getenv("RISING_SUN_NO_NATIVE_SKINNING");
@@ -36,14 +39,14 @@ struct alignas(16) Packet {
 static_assert(sizeof(Packet) == 2640 && sizeof(Packet) <= 4096);
 
 inline bool matrix(play::Memory mem, uint32_t p, Matrix &result) {
-    if (!mem.contains(p, sizeof(result)))
+    if (!mem.contains(p, sizeof(guest::Matrix4)))
         return false;
     for (auto &row : result) {
         for (auto &v : row) {
             v = mem.number(p);
             if (!(std::abs(v) < 1e6f))
                 return false;
-            p += 4;
+            p += sizeof(float);
         }
     }
     return true;
@@ -51,23 +54,24 @@ inline bool matrix(play::Memory mem, uint32_t p, Matrix &result) {
 
 inline bool unpack(play::Memory mem, uint32_t records, unsigned count, uint32_t palette,
                    uint32_t model, Packet &p) {
-    if (!mem.ram || !count || count > Slots || !mem.contains(records, count * 16) ||
-        !mem.contains(palette, 64) || !matrix(mem, model, p.transform))
+    if (!mem.ram || !count || count > Slots ||
+        !mem.contains(records, count * sizeof(guest::SkinWeights)) ||
+        !mem.contains(palette, sizeof(guest::Matrix4)) || !matrix(mem, model, p.transform))
         return false;
     p.count = count;
     p.blended = p.tween = 0;
     p.fraction = 1;
-    for (unsigned i = 0; i < count; ++i, records += 16) {
+    for (unsigned i = 0; i < count; ++i, records += sizeof(guest::SkinWeights)) {
         auto &slot = p.slots[i];
         // A packed index alone can be a subnormal. Reading its bits avoids
         // depending on the host thread's floating-point flush-to-zero mode.
-        const bool multiple = (mem.word(records + 4) & 0x7fffffff) != 0;
+        const bool multiple = (mem.word(records + offsetof(guest::SkinWeights, packed[1])) & 0x7fffffff) != 0;
         slot.weights = {1, 0, 0, multiple ? 1.f : 0.f};
         float sum = 0;
         for (unsigned j = 0; j < (multiple ? 3u : 1u); ++j) {
-            const auto address = records + j * 4;
+            const auto address = records + offsetof(guest::SkinWeights, packed) + j * sizeof(guest::Word);
             const auto index = mem.word(address) & 255;
-            if (!matrix(mem, palette + index * 64, slot.bones[j]))
+            if (!matrix(mem, palette + index * sizeof(guest::Matrix4), slot.bones[j]))
                 return false;
             if (multiple) {
                 float w = mem.number(address);
@@ -239,17 +243,20 @@ template<class System> void capture(System *system) {
     auto &memory = system->GetMemory();
     play::Memory m{memory.GetRAM()};
     if (!m.ram || memory.GetRamSizeReal() < 0x1800000 || cpu.m_enable_dcache ||
-        cpu.Exceptions || !m.contains(cpu.gpr[27], 4))
+        cpu.Exceptions || !m.contains(cpu.gpr[27], sizeof(guest::PCode::parameters)))
         return;
-    const auto params = m.word(cpu.gpr[27]);
-    if (!m.contains(params, 32))
+    const auto params = m.word(cpu.gpr[27] + offsetof(guest::PCode, parameters));
+    if (!m.contains(params, 4 * sizeof(guest::Parameter)))
         return;
-    const auto n = m.word(params + 16), records = m.word(params + 20);
-    const auto palette = m.word(params + 12), model = m.word(params + 28);
+    const auto n = m.word(params + guest::parameterCountOffset(2));
+    const auto records = m.word(params + guest::parameterValueOffset(2));
+    const auto palette = m.word(params + guest::parameterValueOffset(1));
+    const auto model = m.word(params + guest::parameterValueOffset(3));
     // r3 has advanced by the number of records, r4 is the write port and
     // the palette and transform pointers in r5/r6 survive both EAGL calls.
-    if (!n || n > Slots || cpu.gpr[3] != records + n * 16 || cpu.gpr[4] != 0xcc008000 ||
-        cpu.gpr[5] != palette || cpu.gpr[6] != model)
+    constexpr unsigned stride = sizeof(guest::SkinWeights);
+    if (!n || n > Slots || cpu.gpr[3] != records + n * stride ||
+        cpu.gpr[4] != 0xcc008000 || cpu.gpr[5] != palette || cpu.gpr[6] != model)
         return;
     auto &q = queue;
     q.sync(s->logical, s->motionEpoch);

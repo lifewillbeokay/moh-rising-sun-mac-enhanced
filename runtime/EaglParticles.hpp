@@ -24,16 +24,20 @@ struct ParticleBatch {
     static_assert(Stride == 36 && offsetof(Corner, tint) == 24 && offsetof(Corner, uv) == 28);
 
     bool start(play::Memory m, uint32_t system) {
-        if (!m.contains(system, 324))
+        using guest::ParticleSystem;
+        using guest::ParticleDefinition;
+        // Require the definition pointer even when the optional birth time is out of range.
+        constexpr unsigned required = offsetof(ParticleSystem, definition) + sizeof(ParticleSystem::definition);
+        if (!m.contains(system, required))
             return false;
-        const auto def = m.word(system + 320);
+        const auto def = m.word(system + offsetof(ParticleSystem, definition));
         draw = {};
         draw.method = ParticleVertex;
         draw.count = 1;
         draw.layers[0].uv = {1, 0, 0, 0, 0, 1, 0, 0, 0, 0, 1, 0};
-        if (!m.contains(def, 20) || !perspective(m, draw.projection) ||
+        if (!m.contains(def, sizeof(ParticleDefinition)) || !perspective(m, draw.projection) ||
             !transpose(m, 0x803ff274, draw.model) || !renderState(m, m.word(0x802c1c04), draw, false, true) ||
-            !readImage(m, m.word(def + 16), draw.layers[0]))
+            !readImage(m, m.word(def + offsetof(ParticleDefinition, texture)), draw.layers[0]))
             return false;
         if (!mesh.storage || !mesh.strips) {
             mesh.src.format = {4, false};
@@ -44,8 +48,8 @@ struct ParticleBatch {
         }
         owner = system;
         draw.motionOwner = system;
-        if (m.contains(system, 0x150))
-            draw.birth = m.word(system + 0x14c); // CParticleSystem::startTicks
+        if (m.contains(system, sizeof(ParticleSystem)))
+            draw.birth = m.word(system + offsetof(ParticleSystem, startTicks));
         return true;
     }
 
@@ -78,11 +82,11 @@ struct ParticleBatch {
         constexpr unsigned order[]{1, 2, 0, 3};
         for (unsigned i = 0; i < 4; ++i) {
             // Only the pre-existing UVs of m_PVerts are inputs.
-            const auto p = ParticleVertices + order[i] * 32;
+            const auto p = ParticleVertices + order[i] * sizeof(guest::ParticleVertex);
             auto &corner = strip[i];
             corner.tint = tint;
-            corner.uv[0] = m.number(p + 16);
-            corner.uv[1] = m.number(p + 20);
+            corner.uv[0] = m.number(p + offsetof(guest::ParticleVertex, uv.u));
+            corner.uv[1] = m.number(p + offsetof(guest::ParticleVertex, uv.v));
             if (!std::isfinite(corner.position[0]) || !std::isfinite(corner.position[1]) ||
                 !std::isfinite(corner.position[2]) || !std::isfinite(corner.uv[0]) ||
                 !std::isfinite(corner.uv[1]))
@@ -123,9 +127,11 @@ inline bool packetMatches(const Mesh &mesh, const uint8_t *vertices, std::array<
         return false;
     constexpr unsigned index[]{2, 0, 1, 3}; // GX vertex number to Metal strip corner
     for (unsigned i = 0; i < 4; ++i) {
-        const auto *v = vertices + 32 * i, *p = data + 24 * i;
-        if (std::memcmp(p, v, 12) || std::memcmp(p + 12, tint.data(), 4) ||
-            std::memcmp(p + 16, v + 16, 8))
+        using guest::ParticleVertex;
+        const auto *v = vertices + sizeof(ParticleVertex) * i, *p = data + 24 * i;
+        if (std::memcmp(p, v + offsetof(ParticleVertex, position), sizeof(ParticleVertex::position)) ||
+            std::memcmp(p + 12, tint.data(), 4) ||
+            std::memcmp(p + 16, v + offsetof(ParticleVertex, uv), sizeof(ParticleVertex::uv)))
             return false;
         const auto *corner = mesh.data() + (mesh.vertices - 4 + index[i]) * ParticleBatch::Stride;
         if (std::memcmp(p + 12, corner + 24, 4))

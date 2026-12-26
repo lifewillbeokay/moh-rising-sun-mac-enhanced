@@ -20,12 +20,13 @@ inline bool solid(play::Memory m, Bytes ram, unsigned sp, unsigned pc, Draw &dra
     auto src = read(m, sp, {3, rigid});
     if (!src.size || (!rigid && pc != CptColor))
         return false;
-    const auto params = m.word(sp + 8);
-    if (!m.contains(params, rigid ? 56 : 64))
+    const auto record = sp + PCodeStackOffset;
+    const auto params = m.word(record + offsetof(guest::PCode, parameters));
+    if (!m.contains(params, (rigid ? 7 : 8) * sizeof(guest::Parameter)))
         return false;
-    auto param = [&](unsigned slot) { return m.word(params + 8 * slot + 4); };
+    auto param = [&](unsigned slot) { return m.word(params + guest::parameterValueOffset(slot)); };
     draw.method = pc;
-    draw.block = m.word(sp + 20);
+    draw.block = m.word(record + offsetof(guest::PCode, block));
     if ((!rigid && !param(7)) || !modelMatrix(m, param(rigid ? 1 : 2), rigid ? 0 : param(7), draw.model) ||
         !perspective(m, draw.projection) || !renderState(m, param(6), draw))
         return false;
@@ -45,13 +46,15 @@ inline bool projection(play::Memory m, const Session &s, Draw &draw) {
     const auto view = currentView(m);
     if (!view)
         return false;
-    if (!m.word(view + 16))
+    const auto type = m.word(view + offsetof(guest::Viewport, projectionType));
+    if (!type)
         return perspective(m, draw.projection);
-    if (m.word(view + 16) != 1 || m.number(view + 400) != 0 || m.number(view + 404) != 1)
+    if (type != 1 || m.number(view + guest::projectionCell(14)) != 0 ||
+        m.number(view + guest::projectionCell(15)) != 1)
         return false;
     constexpr unsigned indices[]{0, 3, 5, 7, 10, 11};
     for (unsigned i = 0; i < draw.projection.size(); ++i) {
-        const float v = m.number(view + 344 + 4 * indices[i]);
+        const float v = m.number(view + guest::projectionCell(indices[i]));
         if (!std::isfinite(v))
             return false;
         draw.projection[i] = v;
@@ -100,22 +103,30 @@ inline bool write(Mesh &mesh, unsigned index, const Vertex &v) {
 // ProcessPCode supplies F32 positions and UVs and signed 2.14 normals.
 // The material uses white channel registers, with no vertex color stream.
 inline bool particleGeometry(play::Memory m, const Session &session, unsigned sp, Draw &draw, Mesh &mesh) {
-    if (!m.ram || !m.contains(sp, 200))
+    using guest::PCode;
+    using guest::Point3;
+    using guest::TexCoord;
+    using guest::PackedNormal;
+    if (!m.ram || !m.contains(sp, PCodeStackOffset + sizeof(PCode)))
         return false;
-    const unsigned r = sp + 8, params = m.word(r), arrays = m.word(r + 188);
-    if (m.word(r + 12) || arrays > 1 || !m.contains(params, 64))
+    const unsigned r = sp + PCodeStackOffset;
+    const auto params = m.word(r + offsetof(PCode, parameters));
+    const auto arrays = m.word(r + offsetof(PCode, drawArrays));
+    if (m.word(r + offsetof(PCode, block)) || arrays > 1 ||
+        !m.contains(params, 8 * sizeof(guest::Parameter)))
         return false;
-    auto param = [&](unsigned slot) { return m.word(params + 8 * slot + 4); };
+    auto param = [&](unsigned slot) { return m.word(params + guest::parameterValueOffset(slot)); };
     if (!transpose(m, param(1), draw.model) || !projection(m, session, draw) ||
         !renderState(m, param(7), draw, true) || !readImage(m, param(6), draw.layers[0]))
         return false;
     draw.method = ParticleGeometry;
     draw.count = 1;
     draw.layers[0].uv = Identity;
-    const unsigned primitive = m.word(param(7));
+    const unsigned primitive = m.word(param(7) + offsetof(guest::PrimitiveState, primitive));
     const bool triangles = primitive == 0x90;
     const unsigned pos = param(3), normal = param(4), uv = param(5);
-    if (!m.contains(pos, 12) || !m.contains(normal, 6) || !m.contains(uv, 8))
+    if (!m.contains(pos, sizeof(Point3)) || !m.contains(normal, sizeof(PackedNormal)) ||
+        !m.contains(uv, sizeof(TexCoord)))
         return false;
 
     // The sequential form draws the arrays in parameter order. In the
@@ -133,13 +144,15 @@ inline bool particleGeometry(play::Memory m, const Session &session, unsigned sp
     std::array<unsigned, 3> width{};
     const uint8_t *indices = nullptr;
     if (arrays) {
-        if (!m.contains(param(0), 4) || !add(m.word(param(0))))
+        if (!m.contains(param(0), sizeof(guest::Word)) || !add(m.word(param(0))))
             return false;
     } else {
-        const unsigned address = m.word(r + 40), size = m.word(r + 44);
+        const unsigned address = m.word(r + offsetof(PCode, displayList));
+        const unsigned size = m.word(r + offsetof(PCode, displayBytes));
         if (!size || size > MaxList || ((address | size) & 31) || !m.contains(address, size))
             return false;
-        constexpr unsigned offsets[]{120, 124, 144};
+        constexpr unsigned offsets[]{offsetof(PCode, narrowPosition), offsetof(PCode, narrowNormal),
+                                     offsetof(PCode, narrowUV[0])};
         unsigned step = 0;
         for (unsigned i = 0; i < 3; ++i) {
             const unsigned narrow = m.word(r + offsets[i]);
@@ -185,17 +198,21 @@ inline bool particleGeometry(play::Memory m, const Session &session, unsigned sp
         };
         const unsigned pi = index(0), ni = index(1), ti = index(2);
         if ((indices && pi == (width[0] == 1 ? 0xffu : 0xffffu)) ||
-            !m.contains(pos, 12 * (pi + 1)) || !m.contains(normal, 6 * (ni + 1)) ||
-            !m.contains(uv, 8 * (ti + 1)))
+            !m.contains(pos, sizeof(Point3) * (pi + 1)) ||
+            !m.contains(normal, sizeof(PackedNormal) * (ni + 1)) ||
+            !m.contains(uv, sizeof(TexCoord) * (ti + 1)))
             return false;
-        const auto p = pos + 12 * pi, t = uv + 8 * ti;
-        if (!write(mesh, i, {m.number(p), m.number(p + 4), m.number(p + 8),
-                             0xffffffffu, m.number(t), m.number(t + 4)}))
+        const auto p = pos + sizeof(Point3) * pi, t = uv + sizeof(TexCoord) * ti;
+        if (!write(mesh, i, {m.number(p + offsetof(Point3, x)), m.number(p + offsetof(Point3, y)),
+                             m.number(p + offsetof(Point3, z)), 0xffffffffu,
+                             m.number(t + offsetof(TexCoord, u)), m.number(t + offsetof(TexCoord, v))}))
             return false;
         auto &strip = mesh.strips[run];
-        const auto *n = m.ram + (normal - Base) + 6 * ni;
-        for (unsigned j = 0; j < 3; ++j)
-            strip.normal[j] = int16_t(u16be(n + 2 * j)) / 16384.f;
+        const auto *n = m.ram + (normal - Base) + sizeof(PackedNormal) * ni;
+        for (unsigned j = 0; j < 3; ++j) {
+            const auto value = u16be(n + offsetof(PackedNormal, xyz) + sizeof(int16_t) * j);
+            strip.normal[j] = int16_t(value) / 16384.f;
+        }
         std::memcpy(mesh.storage.get() + i * stride + 12, strip.normal.data(), 12);
         ++strip.count;
         --left;
@@ -209,32 +226,46 @@ inline bool particleGeometry(play::Memory m, const Session &session, unsigned sp
 // Identify the renderer by the DrawTextured parameter block and its own
 // state and texture. Ordinary textured strips must never become tracers.
 inline unsigned tracerOwner(play::Memory m, unsigned params) {
+    using guest::TexturedDraw;
     const unsigned tracer = m.word(0x80330c20);
-    if (!m.contains(tracer, 220) || params != tracer + 0x58 ||
-        m.word(tracer + 0x18) != tracer + 0x50 || m.word(params + 52) != tracer + 0x90 ||
-        m.word(params + 44) != 0x80330b20)
+    if (!m.contains(tracer, sizeof(TexturedDraw)) ||
+        params != tracer + offsetof(TexturedDraw, parameters) ||
+        m.word(tracer + offsetof(TexturedDraw, primitive)) !=
+            tracer + offsetof(TexturedDraw, primitiveHeader) ||
+        m.word(params + guest::parameterValueOffset(6)) != tracer + offsetof(TexturedDraw, state) ||
+        m.word(params + guest::parameterValueOffset(5)) != 0x80330b20)
         return 0;
     return tracer;
 }
 
 inline bool arrays(play::Memory m, const Session &s, uint32_t sp, unsigned pc, Draw &draw, Mesh &mesh) {
+    using guest::PCode;
+    using guest::Point3;
+    using guest::TexCoord;
     const bool tex = pc == Textured;
-    if (!m.ram || (!tex && pc != Gouraud) || !m.contains(sp, 200))
+    if (!m.ram || (!tex && pc != Gouraud) || !m.contains(sp, PCodeStackOffset + sizeof(PCode)))
         return false;
-    const auto r = sp + 8, params = m.word(r), streams = m.word(r + 16);
-    if (m.word(r + 12) || m.word(r + 188) != 1 || m.word(r + 24) != (tex ? 3u : 2u) ||
-        !m.contains(params, tex ? 56 : 40) || !m.contains(streams, tex ? 12 : 8))
+    const auto r = sp + PCodeStackOffset;
+    const auto params = m.word(r + offsetof(PCode, parameters));
+    const auto streams = m.word(r + offsetof(PCode, streams));
+    const unsigned streamCount = tex ? 3 : 2;
+    if (m.word(r + offsetof(PCode, block)) || m.word(r + offsetof(PCode, drawArrays)) != 1 ||
+        m.word(r + offsetof(PCode, streamCount)) != streamCount ||
+        !m.contains(params, (tex ? 7 : 5) * sizeof(guest::Parameter)) ||
+        !m.contains(streams, streamCount * sizeof(guest::Word)))
         return false;
-    auto param = [&](unsigned slot) { return m.word(params + 8 * slot + 4); };
+    auto param = [&](unsigned slot) { return m.word(params + guest::parameterValueOffset(slot)); };
     const auto state = param(tex ? 6 : 4);
-    if (!m.contains(param(0), 4) || !transpose(m, param(1), draw.model) ||
+    if (!m.contains(param(0), sizeof(guest::Word)) || !transpose(m, param(1), draw.model) ||
         !projection(m, s, draw) || !renderState(m, state, draw, true))
         return false;
-    const auto count = m.word(param(0)), pos = m.word(streams), tint = m.word(streams + 4);
-    const auto uv = tex ? m.word(streams + 8) : 0;
-    if (count > MaxVertices || !m.contains(pos, 12 * count) || !m.contains(tint, 4 * count) ||
-        (tex && !m.contains(uv, 8 * count)) ||
-        !allocate(mesh, count, m.word(state) == 0x90 ? 3 : count, tex))
+    const auto count = m.word(param(0));
+    const auto pos = m.word(streams), tint = m.word(streams + sizeof(guest::Word));
+    const auto uv = tex ? m.word(streams + 2 * sizeof(guest::Word)) : 0;
+    const bool triangles = m.word(state + offsetof(guest::PrimitiveState, primitive)) == 0x90;
+    if (count > MaxVertices || !m.contains(pos, sizeof(Point3) * count) ||
+        !m.contains(tint, sizeof(guest::Word) * count) ||
+        (tex && !m.contains(uv, sizeof(TexCoord) * count)) || !allocate(mesh, count, triangles ? 3 : count, tex))
         return false;
     draw.method = pc;
     if (tex) {
@@ -247,9 +278,10 @@ inline bool arrays(play::Memory m, const Session &s, uint32_t sp, unsigned pc, D
     // Metal vertex layout. Never move the original HUD's input arrays.
     std::array<Vertex, 24> local;
     for (unsigned i = 0; i < count; ++i) {
-        const auto p = pos + 12 * i;
-        Vertex v{m.number(p), m.number(p + 4), m.number(p + 8), __builtin_bswap32(m.word(tint + 4 * i)),
-                 tex ? m.number(uv + 8 * i) : 0, tex ? m.number(uv + 8 * i + 4) : 0};
+        const auto p = pos + sizeof(Point3) * i, t = uv + sizeof(TexCoord) * i;
+        Vertex v{m.number(p + offsetof(Point3, x)), m.number(p + offsetof(Point3, y)),
+                 m.number(p + offsetof(Point3, z)), __builtin_bswap32(m.word(tint + sizeof(guest::Word) * i)),
+                 tex ? m.number(t + offsetof(TexCoord, u)) : 0, tex ? m.number(t + offsetof(TexCoord, v)) : 0};
         if (count <= local.size())
             local[i] = v;
         else if (!write(mesh, i, v))
@@ -279,27 +311,38 @@ inline bool arrays(play::Memory m, const Session &s, uint32_t sp, unsigned pc, D
 // The observed HUD fonts have a single inline C8 atlas and a SHAPE palette.
 // Read the original image and glyph metrics, without the GX texture object.
 inline bool atlas(play::Memory m, uint32_t font, Layer &layer) {
-    if (!m.ram || !m.contains(font, 128) || m.word(font + 76))
+    using guest::ShapeHeader;
+    using guest::FontStates;
+    if (!m.ram || !m.contains(font, sizeof(guest::Font)) ||
+        m.word(font + offsetof(guest::Font, keepDepth)))
         return false;
-    const auto states = m.word(font + 124);
-    if (!m.contains(states, 80))
+    const auto states = m.word(font + offsetof(guest::Font, states));
+    if (!m.contains(states, sizeof(FontStates)))
         return false;
-    const auto shape = m.word(states + 76), palette = m.word(states + 72);
-    if (!m.contains(shape, 16) || !m.contains(palette, 16) ||
-        uint64_t(font) + m.word(font + 28) != shape || m.word(shape) >> 24 != 0x19 ||
-        ((m.word(shape + 12) | m.word(palette + 12)) & 0x10000000))
+    const auto shape = m.word(states + offsetof(FontStates, shape));
+    const auto palette = m.word(states + offsetof(FontStates, palette));
+    constexpr unsigned headerSize = sizeof(ShapeHeader);
+    if (!m.contains(shape, headerSize) || !m.contains(palette, headerSize) ||
+        uint64_t(font) + m.word(font + offsetof(guest::Font, shapeOffset)) != shape ||
+        m.word(shape + offsetof(ShapeHeader, typeAndLink)) >> 24 != 0x19 ||
+        ((m.word(shape + offsetof(ShapeHeader, flags)) |
+          m.word(palette + offsetof(ShapeHeader, flags))) & 0x10000000))
         return false;
-    const auto dims = m.word(shape + 4);
-    layer.image = {shape + 16 - Base, palette + 16 - Base, dims >> 16, dims & 65535,
-                   9, 1, (m.word(palette) >> 24) - 0x30, m.word(palette + 4) >> 16};
-    layer.sampler = {0, 0, m.word(font + 72) ? 2u : 1u, 0, 0};
+    const auto dims = m.word(shape + offsetof(ShapeHeader, dimensions));
+    const auto paletteType = m.word(palette + offsetof(ShapeHeader, typeAndLink)) >> 24;
+    const auto colors = m.word(palette + offsetof(ShapeHeader, dimensions)) >> 16;
+    layer.image = {shape + headerSize - Base, palette + headerSize - Base, dims >> 16, dims & 65535,
+                   9, 1, paletteType - 0x30, colors};
+    layer.sampler = {0, 0, m.word(font + offsetof(guest::Font, linearFilter)) ? 2u : 1u, 0, 0};
     layer.uv = Identity;
     return layer.image.valid() && layer.image.colors <= 256;
 }
 
 inline bool text(play::Memory m, const Session &s, unsigned font, unsigned entries, unsigned count,
                  Draw &draw, Mesh &mesh) {
-    if (!count || count > MaxVertices / 4 || !m.contains(entries, count * 12) ||
+    using guest::GlyphEntry;
+    using guest::Glyph;
+    if (!count || count > MaxVertices / 4 || !m.contains(entries, count * sizeof(GlyphEntry)) ||
         !atlas(m, font, draw.layers[0]) || !allocate(mesh, count * 4, 4, true))
         return false;
     draw.method = Font;
@@ -315,10 +358,12 @@ inline bool text(play::Memory m, const Session &s, unsigned font, unsigned entri
     draw.testAlpha = true;
     draw.alphaFunc = 4; // greater than, after texture and vertex modulation
     draw.alphaRef = 16;
-    const auto rgba = __builtin_bswap32(m.word(font + 32));
-    const float z = m.number(font + 40);
-    const float sy = m.number(font + 60), sx = m.number(font + 56);
-    const float iw = m.number(font + 68), ih = m.number(font + 64);
+    const auto rgba = __builtin_bswap32(m.word(font + offsetof(guest::Font, rgba)));
+    const float z = m.number(font + offsetof(guest::Font, depth));
+    const float sy = m.number(font + offsetof(guest::Font, scaleY));
+    const float sx = m.number(font + offsetof(guest::Font, scaleX));
+    const float iw = m.number(font + offsetof(guest::Font, invWidth));
+    const float ih = m.number(font + offsetof(guest::Font, invHeight));
     if (!(iw > 0 && ih > 0))
         return false;
     // Validate the whole run in GX quad order. Never shift just the
@@ -330,16 +375,18 @@ inline bool text(play::Memory m, const Session &s, unsigned font, unsigned entri
         return write(mesh, 4 * i, q[1]) && write(mesh, 4 * i + 1, q[2]) &&
                write(mesh, 4 * i + 2, q[0]) && write(mesh, 4 * i + 3, q[3]);
     };
-    for (unsigned i = 0; i < count; ++i, entries += 12) {
-        const auto address = m.word(entries);
-        if (address < Base || address > Base + 0x1800000 - 12)
+    for (unsigned i = 0; i < count; ++i, entries += sizeof(GlyphEntry)) {
+        const auto address = m.word(entries + offsetof(GlyphEntry, glyph));
+        if (address < Base || address > Base + 0x1800000 - sizeof(Glyph))
             return false;
         const auto *g = m.ram + (address - Base);
-        const float x = m.number(entries + 4) - .5f + int8_t(g[9]) * sx;
-        const float y = m.number(entries + 8) - .5f + int8_t(g[10]) * sy;
-        const float w = g[2] + 1.f, h = g[3] + 1.f;
-        const float u = u16be(g + 4) + m.number(font + 52);
-        const float v = u16be(g + 6) + m.number(font + 48);
+        const float x = m.number(entries + offsetof(GlyphEntry, x)) - .5f +
+                        int8_t(g[offsetof(Glyph, x)]) * sx;
+        const float y = m.number(entries + offsetof(GlyphEntry, y)) - .5f +
+                        int8_t(g[offsetof(Glyph, y)]) * sy;
+        const float w = g[offsetof(Glyph, width)] + 1.f, h = g[offsetof(Glyph, height)] + 1.f;
+        const float u = u16be(g + offsetof(Glyph, u)) + m.number(font + offsetof(guest::Font, offsetX));
+        const float v = u16be(g + offsetof(Glyph, v)) + m.number(font + offsetof(guest::Font, offsetY));
         const float right = x + w * sx, bottom = y + h * sy;
         const float u0 = (u - .5f) * iw, v0 = (v - .5f) * ih;
         const float u1 = (u + w - .5f) * iw, v1 = (v + h - .5f) * ih;
@@ -387,8 +434,10 @@ template<class System> void capture(System *system, unsigned pc) {
         pc == MshColor || pc == CptColor ? solid(m, ram, r[1], pc, draw, mesh, light, points) :
         pc == ParticleGeometry ? particleGeometry(m, *s, r[1], draw, mesh) :
         arrays(m, *s, r[1], pc, draw, mesh);
-    if (valid && pc == Textured && !draw.orthographic && mesh.vertices == 4)
-        draw.motionOwner = tracerOwner(m, m.word(r[1] + 8));
+    if (valid && pc == Textured && !draw.orthographic && mesh.vertices == 4) {
+        const auto record = r[1] + PCodeStackOffset;
+        draw.motionOwner = tracerOwner(m, m.word(record + offsetof(guest::PCode, parameters)));
+    }
     if (valid && pc == MshColor)
         draw.motionOwner = modelOwner(m, r[1], r[27]);
     if (!valid)
