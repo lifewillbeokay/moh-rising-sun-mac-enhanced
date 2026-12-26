@@ -1239,6 +1239,62 @@ void testPanels() {
     assert(!popup(mem).bottom);
 }
 
+void testSubtitles() {
+    using namespace enhanced::presentation;
+    std::vector<unsigned char> bytes(0x1800000);
+    play::Memory mem{bytes.data()};
+    constexpr unsigned base = 0x80010000, first = base + 0x140;
+    assert(!subtitle(mem).bottom);
+    mem.putWord(0x80326390, base);
+    for (unsigned i = 0; i < 4; ++i)
+        mem.putWord(first + 80 * i + 24, 0x01000000);
+    assert(!subtitle(mem).bottom);
+    for (unsigned i = 0; i < 4; ++i) {
+        const auto slot = first + 80 * i;
+        mem.putWord(slot + 24, 0);
+        mem.putWord(slot, 0x0100005d);
+        mem.putWord(slot + 4, ((401 - 22 * i) << 16) | 0x100);
+        mem.putWord(slot + 12, 22 << 16);
+        const auto s = subtitle(mem);
+        assert(s.top == 393 - 22 * i && s.bottom == 425);
+    }
+    // Read actual positions, including holes left by expired lines and a
+    // pending scroll. Neither the upper banner nor an empty slot is a line.
+    mem.putWord(first + 24, 0x01000000);
+    mem.putWord(first + 160 + 24, 0x01000000);
+    assert(subtitle(mem).top == 327 && subtitle(mem).bottom == 403);
+    mem.putWord(first + 240 + 24, 0x01000000);
+    mem.putWord(first + 80 + 4, (379 << 16) | 0x400);
+    mem.putWord(first + 80 + 16, 357);
+    const auto box = subtitle(mem);
+    assert(box.top == 349 && box.bottom == 381);
+    mem.putWord(first + 80 + 16, 334);
+    assert(!subtitle(mem).bottom);
+    mem.putWord(first + 80 + 4, (401 << 16) | 0x100);
+    mem.putWord(first + 80 + 12, 24 << 16);
+    assert(!subtitle(mem).bottom);
+
+    std::array<HudVertex, 4> vertices{};
+    for (int i = 0; i < 4; ++i)
+        vertices[i] = {i < 2 ? 0.f : 640.f, i % 2 ? 448.f : 307.f, 0,
+                       0xc0808080, float(i / 2), float(i % 2)};
+    auto *data = reinterpret_cast<unsigned char *>(vertices.data());
+    const auto valid = vertices;
+    assert(!fitSubtitle({}, data, 12));
+    assert(!fitSubtitle(box, data, 21));
+    vertices[3].color = 0xffffffff;
+    assert(!fitSubtitle(box, data, 12) && vertices.front().y == 307);
+    vertices = valid;
+    vertices[2].y = 0;
+    assert(!fitSubtitle(box, data, 12) && vertices.front().y == 307);
+    vertices = valid;
+    assert(fitSubtitle(box, data, 12));
+    auto expected = valid;
+    for (int i = 0; i < 4; ++i)
+        expected[i].y = i % 2 ? 381 : 349;
+    assert(!std::memcmp(&vertices, &expected, sizeof(vertices)));
+}
+
 void testMedia() {
     using namespace enhanced::presentation;
     struct Stage { uint32_t hex; } stages[] = {{1}, {2}, {3}, {4}, {5}, {6}};
@@ -1282,6 +1338,7 @@ int main() {
     testCompass();
     testAmmoHud();
     testPanels();
+    testSubtitles();
     testMedia();
     testGather();
     testInterrupts();

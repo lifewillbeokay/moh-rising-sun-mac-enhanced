@@ -296,6 +296,20 @@ the same renderer across the campaign. Check a death in addition to
 scripted events. Other effects using a textured or partial overlay are
 outside this fix.
 
+### Gameplay subtitles
+
+Replay the Guadalcanal boat landing with neutral input. Check the lower
+dialogue as the squad disembarks, then let the line expire. In both Direct
+and the reference renderer, compare the same updates with and without the
+change. One line at Y 401 should shade only Y 393–425 in the original
+448-unit view. The text, HUD and scene should stay fixed.
+
+In the offscreen landing replay at 3× and 2× AA, four matching frame
+pairs per renderer differed only in the removed shading. Two more pairs
+per renderer were identical after the subtitle expired. The automated
+tests cover one through four lines, pending scrolls, expired rows,
+unrecognized layouts and the original and widescreen projections.
+
 ## Main deck replay
 
 A below-deck pass misses the most expensive opening scene. Run the

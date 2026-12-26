@@ -42,13 +42,42 @@ inline Panel popup(play::Memory mem) {
             std::max(0.f, snap(first) - 6)};
 }
 
-// Only the verified top-edge strip. Validate all four vertices before
-// changing the vertical bounds. The fade, pause shade and font are separate.
-inline bool expandPanel(Panel panel, unsigned char *data, int colorOffset) {
+// Gameplay subtitles use four independent slots in group 1. The original
+// backdrop always reserves every row. The subtitle font uses the stored Y
+// directly, unlike the snapped upper messages. Leave the text itself alone.
+struct Subtitle {
+    float top = 0, bottom = 0;
+};
+inline Subtitle subtitle(play::Memory mem) {
+    const auto base = mem.word(0x80326390);
+    if (!mem.contains(base, 0x6c8))
+        return {};
+    unsigned first = 448, last = 0;
+    for (unsigned i = 0; i < 4; ++i) {
+        const auto slot = base + 0x140 + 80 * i;
+        if (mem.word(slot + 24) >> 24)
+            continue;
+        const auto layout = mem.word(slot + 4);
+        const unsigned property = (layout >> 8) & 255;
+        // Scroll (4) copies the pending top to screenLocY on the next draw.
+        const unsigned y = property == 4 ? mem.word(slot + 16) & 0xffff : layout >> 16;
+        if ((mem.word(slot) >> 24) != 1 || (mem.word(slot) & 0xffff) != 93 ||
+            (property != 1 && property != 4) || mem.word(slot + 12) >> 16 != 22 ||
+            y < 335 || y > 401 || (401 - y) % 22)
+            return {};
+        first = std::min(first, y);
+        last = std::max(last, y);
+    }
+    // Visible glyphs start about two units above the line origin.
+    return last ? Subtitle{float(first) - 8, float(last) + 24} : Subtitle{};
+}
+
+// Validate all four vertices before changing either edge of a background.
+// The fade, pause shade and font are separate.
+inline bool fitStrip(unsigned char *data, int colorOffset, float oldTop, float oldBottom,
+                     float top, float bottom) {
     constexpr int stride = 24;
-    if (!(panel.original > 0 && panel.bottom >= panel.original && panel.bottom <= 128 &&
-          panel.top > 0 && panel.top < panel.original) ||
-        colorOffset < 8 || colorOffset > stride - 4)
+    if (colorOffset < 8 || colorOffset > stride - 4)
         return false;
     for (int i = 0; i < 4; ++i) {
         const auto *v = data + stride * i;
@@ -56,17 +85,29 @@ inline bool expandPanel(Panel panel, unsigned char *data, int colorOffset) {
         uint32_t color;
         std::memcpy(xy, v, sizeof(xy));
         std::memcpy(&color, v + colorOffset, sizeof(color));
-        if (xy[0] != (i < 2 ? 0 : 640) || xy[1] != (i % 2 ? panel.original : 0) ||
+        if (xy[0] != (i < 2 ? 0 : 640) || xy[1] != (i % 2 ? oldBottom : oldTop) ||
             color != 0xc0808080u)
             return false;
     }
     for (int i = 0; i < 4; ++i) {
-        const float y = i % 2 ? panel.bottom : panel.top;
+        const float y = i % 2 ? bottom : top;
         std::memcpy(data + i * stride + 4, &y, sizeof(y));
     }
     return true;
 }
-inline Panel panel; // Enhanced runs the CPU and FIFO on the same thread.
+inline bool expandPanel(Panel panel, unsigned char *data, int colorOffset) {
+    return panel.original > 0 && panel.bottom >= panel.original && panel.bottom <= 128 &&
+           panel.top > 0 && panel.top < panel.original &&
+           fitStrip(data, colorOffset, 0, panel.original, panel.top, panel.bottom);
+}
+inline bool fitSubtitle(Subtitle box, unsigned char *data, int colorOffset) {
+    // GR8E69 snaps 322 to 307 for the background only. Keep other layouts intact.
+    return box.top >= 327 && box.bottom <= 425 && box.bottom - box.top >= 32 &&
+           fitStrip(data, colorOffset, 307, 448, box.top, box.bottom);
+}
+// Enhanced runs the CPU and FIFO on the same thread.
+inline Panel panel;
+inline Subtitle dialogue;
 
 struct HudVertex { float x, y, z; uint32_t color; float u, v; };
 static_assert(sizeof(HudVertex) == 24);
