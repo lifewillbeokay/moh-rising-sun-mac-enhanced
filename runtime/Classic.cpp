@@ -1059,8 +1059,11 @@ int run(const std::vector<fs::path> &discs, const Options &options) {
         std::fprintf(stderr, "[capture] synchronous pipelines\n");
     Config::SetBase(Config::GFX_SHADER_COMPILER_THREADS, 3);
     Config::SetBase(Config::GFX_WAIT_FOR_SHADERS_BEFORE_STARTING, options.enhanced);
-    if (desktop.testing && options.enhanced && std::getenv("RISING_SUN_OFFSCREEN"))
+    if (desktop.testing && options.enhanced &&
+        (std::getenv("RISING_SUN_OFFSCREEN") || std::getenv("RISING_SUN_TEST_MUTE"))) {
         Config::SetCurrent(Config::MAIN_AUDIO_MUTED, true);
+        std::fprintf(stderr, "[test-audio] muted=%u\n", unsigned(Config::Get(Config::MAIN_AUDIO_MUTED)));
+    }
     Config::SetBase(Config::MAIN_AUTO_DISC_CHANGE, false);
     Config::SetBase(Config::MAIN_OVERCLOCK_ENABLE, false);
     Config::SetBase(Config::MAIN_EMULATION_SPEED, 1.0f);

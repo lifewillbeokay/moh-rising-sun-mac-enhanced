@@ -231,7 +231,7 @@ def launch(case, directory, binary, state, discover=False, *, on_start=None, ext
                    "RISING_SUN_LOOK_TEST", "RISING_SUN_NO_FRESH_LOOK", "RISING_SUN_LOOK_PROFILE",
                    "RISING_SUN_CAPTURE_UPDATE", "RISING_SUN_OFFSCREEN", "RISING_SUN_LAYOUT_TEST",
                    "RISING_SUN_MOTION_REPORT", "RISING_SUN_MATERIAL_STATS", "RISING_SUN_SKIN_STATS",
-                   "RISING_SUN_FILTER_TEST"}
+                   "RISING_SUN_FILTER_TEST", "RISING_SUN_TEST_MUTE"}
         if set(extra_env) - allowed:
             raise ValueError("Unexpected benchmark switches")
         env.update(extra_env)
@@ -255,7 +255,9 @@ def launch(case, directory, binary, state, discover=False, *, on_start=None, ext
     # The CPU exits at PROFILE_END. Isolated comparisons also decode the
     # reference, wait on GPU readback and write images. Give the watchdog
     # more time without shortening the measured update window.
-    if not discover and "RISING_SUN_CAPTURE_UPDATE" in env:
+    # A longer muted stress replay may also run below real time.
+    # Keep the same required update range on both sides of a comparison.
+    if not discover and ("RISING_SUN_CAPTURE_UPDATE" in env or env.get("RISING_SUN_TEST_MUTE") == "1"):
         seconds += 60
     log = directory / "boot.log"
     with log.open("w") as out:

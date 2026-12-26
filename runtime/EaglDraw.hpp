@@ -58,19 +58,58 @@ struct Draw {
     bool writeDepth = false, testAlpha = false, fog = false, specialLayer = false;
     // Capture-only identities. Never forwarded to the shader or dereferenced on replay.
     uint32_t motionOwner = 0, birth = 0;
+    bool attachment = false;
 };
 
 // In the two GR8E69 Model::Draw primitive loops r27 holds the incoming
 // instance transform. Check the saved return address first, since static
 // scenery and other callers can reuse the very same material methods.
 inline unsigned modelOwner(play::Memory m, unsigned sp, unsigned transform) {
-    if (!m.contains(transform, sizeof(guest::Matrix4)) || !m.contains(sp, 4))
+    if (!m.ram || !m.contains(transform, sizeof(guest::Matrix4)) || !m.contains(sp, 4))
         return 0;
     const unsigned caller = m.word(sp);
     if (!m.contains(caller, 8))
         return 0;
     const unsigned link = m.word(caller + 4);
     return link == 0x801da3c8 || link == 0x801da440 ? transform : 0;
+}
+
+inline void modelIdentity(play::Memory m, unsigned sp, unsigned transform, Draw &d) {
+    using namespace guest;
+    d.attachment = false;
+    d.motionOwner = modelOwner(m, sp, transform);
+    if (!d.motionOwner || !m.contains(transform, sizeof(StaticMeshCommand)))
+        return;
+    // Validate Model::Draw <- CStaticMesh::DrawMesh <- ExecCommands.
+    const auto model = m.word(sp);
+    const auto caller = model + sizeof(ModelDrawFrame);
+    const auto bin = caller + sizeof(StaticMeshFrame);
+    if (!m.contains(model, sizeof(ModelDrawFrame) + sizeof(StaticMeshFrame) + sizeof(DrawMeshLinkage)) ||
+        m.word(model) != caller || m.word(caller) != bin ||
+        m.word(caller + offsetof(StaticMeshFrame, modelLink)) != 0x8019f650 ||
+        m.word(bin + offsetof(DrawMeshLinkage, characterLink)) != 0x8012ee84 ||
+        m.word(transform + offsetof(StaticMeshCommand, execute)) != 0x8019f52c)
+        return;
+    const auto node = m.word(transform + offsetof(StaticMeshCommand, node));
+    const auto mesh = m.word(transform + offsetof(StaticMeshCommand, mesh));
+    const auto mode = m.word(transform + offsetof(StaticMeshCommand, mode));
+    if (!m.contains(node, sizeof(SoldierAttachments)) || !m.contains(mesh, 4) ||
+        (mode != 3 && mode != 4) || m.word(transform + offsetof(StaticMeshCommand, part)) > 1)
+        return;
+    // Shells can also carry a lighting node. Require the actual soldier
+    // slot to reference this mesh directly or through its weapon object.
+    for (auto slot = node + offsetof(SoldierAttachments, slots);
+         slot < node + sizeof(SoldierAttachments); slot += sizeof(AttachSlot)) {
+        if (!m.word(slot + offsetof(AttachSlot, active)))
+            continue;
+        const auto object = m.word(slot + offsetof(AttachSlot, object));
+        if (m.word(slot + offsetof(AttachSlot, keepObject)) ? object == mesh :
+            m.contains(object, sizeof(AttachedObject)) && m.word(object + offsetof(AttachedObject, mesh)) == mesh) {
+            d.motionOwner = node;
+            d.attachment = true;
+            return;
+        }
+    }
 }
 
 // For the campaign perspective projection, B = far / (far - near)

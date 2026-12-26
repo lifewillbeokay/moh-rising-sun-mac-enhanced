@@ -439,7 +439,7 @@ template<class System> void capture(System *system, unsigned pc) {
         draw.motionOwner = tracerOwner(m, m.word(record + offsetof(guest::PCode, parameters)));
     }
     if (valid && pc == MshColor)
-        draw.motionOwner = modelOwner(m, r[1], r[27]);
+        modelIdentity(m, r[1], r[27], draw);
     if (!valid)
         rejectImmediate(*cache->scene);
     else if (encode(*cache->scene, mesh, draw, ram,

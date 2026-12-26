@@ -1,0 +1,256 @@
+#!/usr/bin/env python3
+"""Compare two muted Enhanced builds on identical Adaptive campaign replays."""
+
+import argparse
+from collections import Counter, defaultdict
+import json
+import math
+from pathlib import Path
+import statistics
+import subprocess
+import tempfile
+
+if __package__:
+    from . import benchmark_enhancements as bench, campaign, performance as perf, verify_eagl as eagl
+else:
+    import benchmark_enhancements as bench
+    import campaign
+    import performance as perf
+    import verify_eagl as eagl
+
+
+MISSIONS = ("deck-combat", "boat", "fall", "midnight", "pistol", "singapore", "gold", "kwai", "carrier")
+METRICS = ("fps", "updates", "speed", "cpu_mean", "cpu_p95", "wall_p95", "wall_p99",
+           "gaps50", "gaps100", "late_updates", "underruns")
+
+
+def p95(values):
+    return sorted(values)[math.ceil(.95 * len(values)) - 1] if values else None
+
+
+def presentation(log, case, pool):
+    start, end = case["start"], case["end"]
+
+    def rows(tag):
+        return [r for r in eagl.counters(log, tag) if start <= r["update"] < end]
+
+    frames = rows("eagl-compose")
+    dispatch = rows("eagl-dispatch")
+    for group in (frames, dispatch):
+        if [r["update"] for r in group] != list(range(start, end)):
+            raise ValueError("Missing, repeated or unordered composition or dispatch")
+    if any(r["views"] > 3 for r in frames):
+        raise ValueError("Invalid extra view count")
+
+    expected = Counter()
+    for r in frames:
+        expected[r["update"], 0] = 1
+        expected[r["update"], 1] = r["views"]
+    # Callbacks may arrive out of order. Use the display timestamps and
+    # require intermediate images to precede their own real frame.
+    shown = sorted((r["us"], r["update"], -r["middle"]) for r in rows("shown") if r["us"])
+    observed = Counter((n, -m) for _, n, m in shown)
+    if observed - expected or any(a[1:] > b[1:] for a, b in zip(shown, shown[1:])):
+        raise ValueError("Unexpected or out-of-order presentation")
+    queued = {r["update"]: r["enqueue"] for r in dispatch}
+    leads = [(t - queued[n]) / 1000 for t, n, m in shown if not m and 0 < queued[n] <= t]
+    pool["leads"].extend(leads)
+    pool["gaps"].extend((b[0] - a[0]) / 1000 for a, b in zip(shown, shown[1:]))
+    pool["paired"] += sum(bool(r["views"]) for r in frames)
+    pool["missing"] += sum((expected - observed).values())
+    timing = bench.presentation(log, case)
+    return dict(**eagl.view_coverage(frames, start, end),
+                composed_middle=sum(r["views"] for r in frames),
+                lead_samples=len(leads), lead_p95_ms=p95(leads),
+                lead_median_ms=statistics.median(leads) if leads else None,
+                timestamps_complete=observed == expected and not timing["dropped"],
+                real_without_timestamp=sum(not observed[n, 0] for n in range(start, end)),
+                missing_timestamps=sum((expected - observed).values()),
+                **{k: timing[k] for k in ("presented", "middle", "dropped", "missing_real",
+                                           "presented_fps", "gap_p95_ms", "gap_max_ms")})
+
+
+def new_pool():
+    return dict(cpu=[], leads=[], gaps=[], paired=0, missing=0)
+
+
+def pooled(pool):
+    # Pool intervals within each replay. Never include time between processes.
+    duration = sum(pool["gaps"])
+    return dict(updates=len(pool["cpu"]), paired=pool["paired"], cpu_p95_ms=p95(pool["cpu"]),
+                presented_fps=1000 * len(pool["gaps"]) / duration if duration else None,
+                missing_timestamps=pool["missing"], gap_p95_ms=p95(pool["gaps"]),
+                gaps_over_25ms=sum(g > 25 for g in pool["gaps"]),
+                lead_samples=len(pool["leads"]), lead_p95_ms=p95(pool["leads"]))
+
+
+def measure(log, case, pool):
+    if "[test-audio] muted=1" not in log.splitlines():
+        raise ValueError("Missing confirmation of test-only mute")
+    eagl.play_sample(log, case)
+    if any(r["packet_errors"] or r["errors"] for r in eagl.counters(log, "eagl-play")):
+        raise ValueError("Renderer validation failed")
+    motion = [r for r in eagl.counters(log, "eagl-motion") if case["start"] <= r["tick"] < case["end"]]
+    renderer = dict(samples=len(motion), **{k: sum(r[k] for r in motion)
+                                          for k in ("actors", "rigid", "held", "paired")})
+    raw = perf.measure(log, case)
+    metrics = {k: raw[k] for k in METRICS}
+    timing = perf.records(log, "timing", case)
+    pool["cpu"].extend(r["cpu"] / 1000 for r in timing)
+    for ms in (50, 100):
+        metrics[f"wall_gaps{ms}"] = sum(row["wall"] >= ms * 1000 for row in timing)
+    trace = campaign.trace(log, case, 2, 0)
+    controls = [(r["pad"], r["mountedShot"]) for r in perf.records(log, "scenario", case)]
+    return dict(metrics=metrics, renderer=renderer, display=presentation(log, case, pool),
+                trace_sha256=campaign.fingerprint([trace, controls])), (trace, controls)
+
+
+def compare(before, after):
+    trace, controls = before
+    other, pads = after
+    for i, (a, b) in enumerate(zip(controls, pads)):
+        if a != b:
+            return f"update {trace[i][0]}, pad/mountedShot {a} -> {b}"
+    return campaign.compare(trace, other)
+
+
+def plan(args, binaries):
+    names = (args.names or list(MISSIONS)) + args.stress
+    if len(set(names)) != len(names):
+        raise ValueError("Choose distinct checkpoints")
+    library = {c["name"]: c for c in perf.library(perf.LIBRARY, names)}
+    cases = [campaign.plan(library[n], 0, None) for n in names]
+    if not args.names and any(c["mission"] != i or c["input"] != "action-v1"
+                              for i, c in enumerate(cases[:len(MISSIONS)], 1)):
+        raise ValueError("Expected one action-v1 checkpoint for each mission")
+    switches = dict(RISING_SUN_TEST_MUTE="1", RISING_SUN_EAGL="direct", RISING_SUN_PRESENTATION="3",
+                    RISING_SUN_CAMPAIGN_RATIO="2", RISING_SUN_CAMPAIGN_SEED="0", RISING_SUN_MOTION_REPORT="1")
+    if args.offscreen:
+        switches["RISING_SUN_OFFSCREEN"] = "1"
+    hashes = {}
+    for variant, binary in binaries.items():
+        if not binary or b"[test-audio] muted=" not in binary.read_bytes():
+            raise ValueError("Provide --before and --after executables with test mute support")
+        hashes[variant] = perf.digest(binary)
+    return dict(version=1, cases=cases, order=args.order, switches=switches, binary_sha256=hashes)
+
+
+def trial(root, key, binary, case, report, read_only, pool):
+    path = root / (key + ".log")
+    cached = report["runs"].get(key, {})
+    if path.is_file() and cached.get("log_sha256") == perf.digest(path):
+        data, trace = measure(path.read_text(errors="replace"), case, pool)
+        return dict(data, log_sha256=cached["log_sha256"]), trace
+    if read_only:
+        raise ValueError(f"No verified log for {key}")
+    state = perf.LIBRARY / (case["sha256"] + ".sav")
+    expected = report["plan"]["binary_sha256"][key[-1]]
+
+    def verify():
+        if perf.digest(binary) != expected or perf.digest(state) != case["sha256"]:
+            raise ValueError("Binary or checkpoint changed during replay")
+
+    verify()
+    with tempfile.TemporaryDirectory(dir=root) as tmp:
+        folder = Path(tmp)
+        log = perf.launch(case, folder, binary, state, extra_env=report["plan"]["switches"])
+        perf.smoke.check(log, folder.rglob("enhanced-gameplay*.png"))
+        data, trace = measure(log, case, pool)
+        verify()
+        (folder / "boot.log").replace(path)
+        return dict(data, log_sha256=perf.digest(path)), trace
+
+
+def print_run(key, data):
+    m, d = data["metrics"], data["display"]
+
+    def fmt(value):
+        return "n/a" if value is None else f"{value:.2f}"
+
+    print(f"{key}  game {m['fps']:.2f} FPS  speed {m['speed']:.2%}  CPU p95 {m['cpu_p95']:.2f} ms  "
+          f"wall ≥50 ms {m['wall_gaps50']}  underruns {m['underruns']}  "
+          f"paired {d['paired']}/{d['updates']}  extras {d['composed_middle']}  "
+          f"display {fmt(d['presented_fps'])} FPS  gap p95 {fmt(d['gap_p95_ms'])} ms  "
+          f"enqueue to display p95 {fmt(d['lead_p95_ms'])} ms  missing {d['missing_timestamps']}", flush=True)
+
+
+def run(args):
+    root = args.output.resolve()
+    if perf.BUILD.resolve() not in root.parents:
+        raise ValueError("Choose a private output directory under .build")
+    target = root / "report.json"
+    binaries = dict(A=args.before, B=args.after)
+    if args.report_only or target.exists():
+        report = json.loads(target.read_text())
+        if not args.report_only and report["plan"] != plan(args, binaries):
+            raise ValueError("Different binary or replay plan. Choose a new output directory")
+    else:
+        root.mkdir(parents=True, exist_ok=True)
+        report = dict(plan=plan(args, binaries), repeat=0, runs={}, pairs={})
+
+    def save():
+        if not args.report_only:
+            temp = target.with_suffix(".tmp")
+            temp.write_text(json.dumps(report, indent=2, allow_nan=False) + "\n")
+            temp.replace(target)
+
+    if not args.report_only:
+        report["repeat"] = max(args.repeat, report["repeat"])
+    report.pop("pooled", None)
+    pools = defaultdict(new_pool)
+    failed = False
+    for rep in range(1, report["repeat"] + 1):
+        order = report["plan"]["order"]
+        if rep % 2 == 0:
+            order = order[::-1]
+        for case in report["plan"]["cases"]:
+            perf.validate(case)
+            name = f"{case['name']}-{rep}"
+            pair = report["pairs"][name] = dict(order=order, complete=False, errors=[])
+            traces = {}
+            for variant in order:
+                key = f"{name}-{variant}"
+                pool = pools[case["input"] + "-" + variant]
+                data, traces[variant] = trial(root, key, binaries[variant], case, report, args.report_only, pool)
+                report["runs"][key] = data
+                save()
+                print_run(key, data)
+            pair["complete"] = True
+            mismatch = compare(traces["A"], traces["B"])
+            if mismatch:
+                pair["errors"].append(mismatch)
+                failed = True
+            print(name, mismatch or "trace and controls match", flush=True)
+            save()
+    if not failed:
+        report["pooled"] = {key: pooled(pool) for key, pool in pools.items()}
+        for key, summary in report["pooled"].items():
+            print(key, json.dumps(summary))
+        save()
+    return int(failed)
+
+
+def main(argv=None):
+    parser = argparse.ArgumentParser(description=__doc__)
+    parser.add_argument("names", nargs="*", help="Defaults to the nine action-v1 campaign checkpoints")
+    parser.add_argument("--stress", nargs="+", default=[], help="Append registered checkpoints")
+    parser.add_argument("--before", type=Path, help="Baseline Enhanced executable (A)")
+    parser.add_argument("--after", type=Path, help="Candidate Enhanced executable (B)")
+    parser.add_argument("--order", choices=("AB", "BA"), default="AB")
+    parser.add_argument("--repeat", type=int, default=1, help="Reverse the run order on even rounds")
+    parser.add_argument("--offscreen", action="store_true", help="Allow hidden windows without display timestamps")
+    parser.add_argument("--output", type=Path, required=True, help="Run or resume below .build")
+    parser.add_argument("--report-only", action="store_true", help="Verify and measure saved logs without launching")
+    args = parser.parse_args(argv)
+    if args.repeat < 1:
+        parser.error("Use a positive repeat count")
+    try:
+        return run(args)
+    except subprocess.SubprocessError as exc:
+        parser.error(type(exc).__name__)
+    except (ValueError, KeyError, OSError) as exc:
+        parser.error(str(exc))
+
+
+if __name__ == "__main__":
+    raise SystemExit(main())

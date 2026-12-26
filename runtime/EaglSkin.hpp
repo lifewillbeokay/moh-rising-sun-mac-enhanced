@@ -76,6 +76,28 @@ inline bool objectLights(play::Memory m, uint32_t params, Skeleton &out) {
     return true;
 }
 
+// Model::Draw's transform and the skin palette can both be shared.
+// DrawMesh (800a3ce4) keeps the node in r31 across its mesh calls.
+// Accept the saved node only along the verified GR8E69 call chain.
+inline unsigned actorOwner(play::Memory m, unsigned sp) {
+    using namespace layout::render;
+    if (!m.ram || !m.contains(sp, 4))
+        return 0;
+    const auto model = m.word(sp);
+    if (!m.contains(model, sizeof(ModelDrawFrame) + sizeof(CharacterDrawFrame) + sizeof(DrawMeshLinkage)))
+        return 0;
+    const auto character = model + sizeof(ModelDrawFrame);
+    const auto mesh = character + sizeof(CharacterDrawFrame);
+    const auto link = m.word(model + offsetof(ModelDrawFrame, materialLink));
+    if ((link != 0x801da440 && link != 0x801da3c8) ||
+        m.word(model) != character || m.word(character) != mesh ||
+        m.word(character + offsetof(CharacterDrawFrame, modelLink)) != 0x80081cd8 ||
+        m.word(mesh + offsetof(DrawMeshLinkage, characterLink)) != 0x800a3d64)
+        return 0;
+    const auto node = m.word(character + offsetof(CharacterDrawFrame, node));
+    return m.contains(node, 4) ? node : 0;
+}
+
 inline bool actorState(play::Memory m, uint32_t record, unsigned pc, unsigned slots,
                        Skeleton &s, Draw &draw) {
     if (!m.ram || !actorMethod(pc) || !m.contains(record, sizeof(guest::PCode)))
@@ -97,7 +119,6 @@ inline bool actorState(play::Memory m, uint32_t record, unsigned pc, unsigned sl
         !transpose(m, param(4), view) || !slots || slots > count ||
         !skin::unpack(m, param(2), count, param(1), param(3), palette))
         return false;
-    draw.motionOwner = param(1); // Instance bone palette, shared by this actor's strips.
     pose(palette, s);
     lighting(m, lights, view, s);
     return true;

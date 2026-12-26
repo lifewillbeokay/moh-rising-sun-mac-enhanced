@@ -43,6 +43,57 @@ constexpr unsigned viewCell(unsigned row, unsigned column) {
 }
 static_assert(viewCell(0, 3) == 48 && viewCell(2, 3) == 56);
 
+// GR8E69 Model::Draw saves 128 bytes. MeshCharacter::Draw saves
+// the calling DrawMesh's r31 (the animated node) in its 16-byte frame.
+// Each saved return address lives in the caller's linkage area.
+struct ModelDrawFrame {
+    Word parent, materialLink;
+    std::byte rest[120];
+};
+struct CharacterDrawFrame {
+    Word parent, modelLink, savedR30, node;
+};
+struct DrawMeshLinkage {
+    Word parent, characterLink;
+};
+static_assert(sizeof(ModelDrawFrame) == 128 && offsetof(ModelDrawFrame, materialLink) == 4);
+static_assert(sizeof(CharacterDrawFrame) == 16 && offsetof(CharacterDrawFrame, node) == 12);
+static_assert(offsetof(CharacterDrawFrame, modelLink) == 4 && offsetof(DrawMeshLinkage, characterLink) == 4);
+
+// CDrawContext::ExecCommands uses the start of the queue entry as the
+// transform and passes the four parameters at +76 to CStaticMesh::DrawMesh.
+struct StaticMeshFrame {
+    Word parent, modelLink;
+    std::byte rest[40];
+};
+struct StaticMeshCommand {
+    Matrix4 transform;
+    Word sortKey, secondKey, data;
+    Word mesh, mode, node, part, execute;
+};
+struct AttachSlot {
+    Word object;
+    std::byte rest[0x54];
+    Word active, keepObject;
+    std::byte tail[0x10];
+};
+struct SoldierAttachments {
+    std::byte beforeSlots[0xba0];
+    AttachSlot slots[8];
+};
+struct AttachedObject {
+    std::byte beforeMesh[0x4c];
+    Word mesh;
+};
+static_assert(sizeof(StaticMeshFrame) == 48 && offsetof(StaticMeshFrame, modelLink) == 4);
+static_assert(sizeof(StaticMeshCommand) == 96 && offsetof(StaticMeshCommand, mesh) == 76);
+static_assert(offsetof(StaticMeshCommand, mode) == 80 && offsetof(StaticMeshCommand, node) == 84);
+static_assert(offsetof(StaticMeshCommand, part) == 88 && offsetof(StaticMeshCommand, execute) == 92);
+static_assert(sizeof(AttachSlot) == 0x70 && offsetof(AttachSlot, active) == 0x58 &&
+              offsetof(AttachSlot, keepObject) == 0x5c);
+static_assert(sizeof(SoldierAttachments) == 0xf20 && offsetof(SoldierAttachments, slots) == 0xba0);
+static_assert(sizeof(AttachedObject) == 0x50 && offsetof(AttachedObject, mesh) == 0x4c);
+
 struct Parameter {
     Word count;
     std::uint32_t value;
