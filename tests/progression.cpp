@@ -346,6 +346,15 @@ void contact() {
     auto m = f.m;
     f.contact(1.75f);
     assert(!intercept(f.cpu) && m.number(Stack + 0x2c) == 0);
+    // The driver only needs the pointer at +28. The list link is at +44.
+    // A zero-filled, truncated contact would otherwise look like a single contact.
+    constexpr Address end = 0x81800000;
+    f.contact(1.75f);
+    m.putWord(Reg + 28, end - 44);
+    assert(!intercept(f.cpu) && m.number(Stack + 0x2c) == -1);
+    f.cpu.gpr[27] = end - 32;
+    m.putWord(end - 4, Reg + 64);
+    assert(!intercept(f.cpu) && m.number(Stack + 0x2c) == 0);
     f.contact(0.4f);
     assert(!intercept(f.cpu) && m.number(Stack + 0x2c) == -1);
     f.contact(1.75f);
@@ -355,7 +364,7 @@ void contact() {
     m.put(Stack + 0x18, 1.75f);
     m.put(Stack + 0x28, -1);
     m.put(Stack + 0x2c, 0);
-    assert(!intercept(f.cpu) && m.number(Stack + 0x28) == -1 && counters.grazes == 1);
+    assert(!intercept(f.cpu) && m.number(Stack + 0x28) == -1 && counters.grazes == 2);
     m.putWord(Stack + 20, 0x800f443c);
     for (bool moving : {false, true}) {
         f.cpu.pc = f.cpu.lr = ScriptEnd;
@@ -471,8 +480,15 @@ void translated(const char *path) {
     assert(module->dispatch(&cpu, cpu.pc));
     assert(cpu.pc == Stop && cpu.gpr[1] == Stack + 0x28 && !cpu.exception);
 
-    // Run the original path dot-product, collision exit and register restores.
+    // Compare the script-side weak reference with the original BSGO_Tank::GetSceneNode.
     f.tank(8);
+    cpu.pc = 0x8012ba0c;
+    cpu.lr = Stop;
+    cpu.gpr[3] = Buddy + 0x400;
+    assert(module->dispatch(&cpu, cpu.pc) && cpu.pc == Stop && !cpu.exception);
+    assert(cpu.gpr[3] == Node && escortNode(m, Buddy) == cpu.gpr[3]);
+
+    // Run the original path dot-product, collision exit and register restores.
     f.contact(1.75f);
     cpu.gpr[1] = Stack;
     cpu.fpr[30] = 0;

@@ -1,6 +1,7 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 #pragma once
 
+#include "AILayout.hpp"
 #include "Play.hpp"
 #include "ScriptLayout.hpp"
 #include "TriggerLayout.hpp"
@@ -322,9 +323,10 @@ inline void recoverGates(Memory m) {
 
 inline Address escortNode(Memory m, Address tank) {
     const auto game = m.word(tank + vm::Subject);
-    if (!Memory::contains(game, 0xfc) || m.word(game) != 0x802e82b0)
+    using vm::TankSubject;
+    if (!Memory::contains(game, sizeof(TankSubject)) || m.word(game + offsetof(TankSubject, table)) != 0x802e82b0)
         return 0;
-    const auto n = m.word(game + 0xf8);
+    const auto n = m.word(game + offsetof(TankSubject, sceneNode));
     return Memory::contains(n, sizeof(StaticObject)) && m.word(n + offsetof(StaticObject, table)) == 0x802e58b0 &&
            m.word(n + offsetof(StaticObject, script)) == tank ? n : 0;
 }
@@ -368,14 +370,17 @@ inline void recoverEscort(Memory m) {
 // only a single, nearly tangent contact alongside the moving allied hull.
 // Zero the local dot product input so the game runs its normal nonblocking exit.
 template <class Guest> void graze(Guest &cpu, Memory m) {
+    using layout::ai::CollisionContacts;
+    using layout::ai::Contact;
     const auto sp = cpu.gpr[1], n = cpu.gpr[28], collision = cpu.gpr[27];
     if (cpu.lr != PathContact || cpu.gpr[29] != m.player() || !Memory::contains(sp, 0x58) ||
-        !Memory::contains(collision, 32) || !Memory::contains(n, sizeof(StaticObject)) ||
+        !Memory::contains(collision, sizeof(CollisionContacts)) || !Memory::contains(n, sizeof(StaticObject)) ||
         m.word(n + offsetof(StaticObject, pathState)) != 2)
         return;
-    const auto tank = child(m, Tank, "TankVehicle"), contact = m.word(collision + 28);
+    const auto tank = child(m, Tank, "TankVehicle");
+    const auto contact = m.word(collision + offsetof(CollisionContacts, contacts));
     if (!tank || state(m, tank) != 8 || escortNode(m, tank) != n ||
-        !Memory::contains(contact, 48) || m.word(contact + 44))
+        !Memory::contains(contact, sizeof(Contact)) || m.word(contact + offsetof(Contact, next)))
         return;
     const float length = cpu.fpr[1];
     if (!(length > 0 && length < 1))

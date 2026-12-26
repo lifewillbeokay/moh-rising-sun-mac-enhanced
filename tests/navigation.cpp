@@ -1,4 +1,5 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
+#include "../runtime/NetworkLayout.hpp"
 #include "../runtime/AILayout.hpp"
 #include "../runtime/Dispatch.hpp"
 #include "../runtime/Companions.hpp"
@@ -965,6 +966,78 @@ template <typename CPU> void setupCrossing(Fixture &f, CPU &cpu) {
     f.link(3, 2);
 }
 
+void networkRecords() {
+    Fixture f;
+    setupCrossing(f, f.cpu);
+    const auto m = f.m;
+    const Mesh mesh{m};
+    std::vector<Crossing> edges;
+    auto query = [&] {
+        edges.clear();
+        return crossings(mesh, edges);
+    };
+
+    // Literal guest records. The root owns the reverse link, the left
+    // child the forward link and the right child an empty sentinel.
+    constexpr Address header = Base + 0x3400, left = Base + 0x3500, head = Base + 0x3600;
+    constexpr Address root = Base + 0x3a00, right = Base + 0x3b00, empty = Base + 0x3c00;
+    constexpr Address reverseHead = Base + 0x3d00, reverse = Base + 0x3e00;
+    m.putWord(0x8031cfb4, 3);
+    m.putWord(header + 4, root);
+    m.putWord(root + 8, left);
+    m.putWord(root + 12, right);
+    m.putWord(root + 16, 0x01abcdef);
+    m.putWord(root + 20, 0x01123456); // only compare the first byte
+    m.putWord(root + 28, reverseHead);
+    m.putWord(reverseHead, reverse);
+    m.putWord(reverse, reverseHead);
+    m.putWord(reverse + 8, 0x00ffffff);
+    m.putWord(reverse + 12, enter);
+    m.putWord(reverse + 20, exit);
+    m.putWord(right + 16, 0xff000001);
+    m.putWord(right + 20, 0xffff0000);
+    m.putWord(right + 28, empty);
+    m.putWord(empty, empty);
+    write(m, exit + 80, {0, 0, 10});
+    assert(query() && edges.size() == 2);
+    assert(edges[0].from == C && edges[0].to == B && edges[0].entrance == exit && edges[0].exit == enter);
+    assert(edges[1].from == B && edges[1].to == C && edges[1].entrance == enter && edges[1].exit == exit);
+    m.putWord(right + 20, 0xfe000000);
+    assert(!query()); // mismatched map key
+    m.putWord(right + 20, 0xff000000);
+    m.putWord(left + 8, root);
+    assert(!query()); // tree cycle
+    m.putWord(left + 8, 0);
+    m.putWord(link + 12, 0);
+    assert(query() && edges.size() == 1); // unpaired half
+    m.putWord(link, link);
+    assert(!query()); // bounded list walk even with unpaired entries
+    m.putWord(link, head);
+    m.putWord(link + 12, exit);
+
+    // A sentinel only needs its links. Ordinary nodes need the payload too.
+    // Copy each record to the exact end of MEM1, then omit its last word.
+    auto boundary = [&](Address slot, Address record, unsigned bytes, Address backLink = 0) {
+        for (unsigned missing : {0u, 4u}) {
+            const Address at = 0x81800000 - bytes + missing;
+            for (unsigned i = 0; i < bytes - missing; i += 4)
+                m.putWord(at + i, m.word(record + i));
+            m.putWord(slot, at);
+            if (backLink)
+                m.putWord(backLink, at);
+            assert(query() == !missing);
+            m.putWord(slot, record);
+            if (backLink)
+                m.putWord(backLink, record);
+        }
+    };
+    boundary(0x8031cfb0, header, 16);
+    boundary(root + 8, left, 32);
+    boundary(left + 28, head, 8, link);
+    boundary(head, link, 28);
+    assert(query() && edges.size() == 2);
+}
+
 void routes() {
     Fixture f;
     auto m = f.m;
@@ -1102,6 +1175,23 @@ void moduleReturns(const char *file) {
         write(m, Source, {-0.6f, 0, 10});
         run(cpu, stop);
         assert(cpu.gpr[3] == 1 && cpu.gpr[1] == Stack + 0x40 && m.number(Result + 8) == 10);
+    }
+    {
+        // Compare Enhanced's edge direction with the translated GetNextNetworkLink
+        // on the same raw map, independent of the route-selection hook.
+        CPUState cpu{};
+        begin(cpu, 0x800e9268);
+        setupCrossing(f, cpu);
+        std::vector<Crossing> edges;
+        assert(crossings(Mesh{m}, edges) && edges.size() == 1);
+        cpu.gpr[3] = Source;
+        cpu.gpr[4] = 0;
+        cpu.gpr[5] = 1;
+        cpu.gpr[6] = Result;
+        cpu.gpr[7] = Result + 4;
+        run(cpu, stop);
+        assert(cpu.gpr[3] == 1 && cpu.gpr[1] == Stack);
+        assert(m.word(Result) == edges[0].entrance && m.word(Result + 4) == edges[0].exit);
     }
     {
         CPUState cpu{};
@@ -1302,6 +1392,8 @@ int main(int argc, char **argv) {
         mirroredObstacle();
     else if (test == "obstacle")
         obstacle();
+    else if (test == "network-records")
+        networkRecords();
     else if (test == "routes")
         routes();
     else if (test == "guards")

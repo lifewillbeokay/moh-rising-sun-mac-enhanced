@@ -24,5 +24,8 @@ class StaticPropTests(unittest.TestCase):
     def test_escape_and_upper_body_clearance(self):
         subprocess.run([self.exe, "escape"], check=True)
 
+    def test_static_prefix_and_box_extents(self):
+        subprocess.run([self.exe, "limits"], check=True)
+
     def test_disabled_volume_and_scene_guards(self):
         subprocess.run([self.exe, "guards"], check=True)

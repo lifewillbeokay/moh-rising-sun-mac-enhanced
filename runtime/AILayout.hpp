@@ -323,6 +323,20 @@ struct Collision {
     std::byte gap00[12];
     float depth;
 };
+// The escort hook follows the first contact. Depth-only readers keep their shorter guard.
+struct CollisionContacts {
+    Collision base;
+    std::byte gap10[12];
+    Address contacts;
+};
+struct Contact {
+    std::byte data[44];
+    Address next;
+};
+static_assert(std::is_standard_layout_v<CollisionContacts> && sizeof(CollisionContacts) == 32);
+static_assert(offsetof(CollisionContacts, contacts) == 28);
+static_assert(std::is_standard_layout_v<Contact> && sizeof(Contact) == 48);
+static_assert(offsetof(Contact, next) == 44);
 struct CollisionChecker {
     Address table;
     std::byte gap04[0x68 - 4];

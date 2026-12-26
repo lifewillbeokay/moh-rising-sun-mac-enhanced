@@ -61,24 +61,39 @@ static_assert(offsetof(Link, state) == 14);
 static_assert(sizeof(QueueEntry) == 36 && offsetof(QueueEntry, state) == 32);
 static_assert(offsetof(QueueEntry, trigger) == 16 && offsetof(QueueEntry, identity) == 24);
 
-// CStaticObject prefix shared by the escorted vehicle and scripted doors.
+// BSGO_Tank drives the scene node through an observer at +0xe4.
+struct TankSubject {
+    Word table;
+    std::byte beforeTarget[0xe4 - 4];
+    std::byte observer[0x14];
+    Word sceneNode;
+};
+static_assert(std::is_standard_layout_v<TankSubject> && sizeof(TankSubject) == 0xfc);
+static_assert(offsetof(TankSubject, table) == 0 && offsetof(TankSubject, observer) == 0xe4);
+static_assert(offsetof(TankSubject, sceneNode) == 0xf8);
+
+// CStaticObject prefix shared by vehicles, scripted doors and static props.
 // Matrix rows have a fourth lane. FlexProp uses packed triples instead.
 struct Row {
     float x, y, z, w;
 };
 struct StaticObject {
     Word table;
-    std::byte beforeTransform[0x50 - 4];
+    std::byte beforeNext[0x48 - 4];
+    Word nextStatic;
+    std::byte beforeTransform[4];
     Row transform[4];
     std::byte beforeState[0x12c - 0x90];
     Word pathState;
-    Word volumes[4];
+    Word localVolume3, localVolume0, worldVolume3, worldVolume0;
     Word script;
     std::byte beforePath[0x1a0 - 0x144];
     Row pathPosition;
     std::byte beforeRotation[0x1ec - 0x1b0];
     float rotationTime;
-    std::byte beforeFlags[0x218 - 0x1f0];
+    std::byte beforeCollision[0x20c - 0x1f0];
+    std::int32_t collisionId;
+    std::byte beforeFlags[8];
     Word flags;
     std::byte beforeSpeed[0x230 - 0x21c];
     float previousSpeed;
@@ -86,6 +101,8 @@ struct StaticObject {
 constexpr Word Transform = offsetof(StaticObject, transform);
 constexpr Word DoorExtent = offsetof(StaticObject, flags) + sizeof(Word);
 static_assert(std::is_standard_layout_v<StaticObject> && sizeof(StaticObject) == 0x234);
+static_assert(offsetof(StaticObject, table) == 0 && offsetof(StaticObject, nextStatic) == 0x48);
+static_assert(offsetof(StaticObject, worldVolume0) == 0x13c && offsetof(StaticObject, collisionId) == 0x20c);
 static_assert(Transform == 0x50 && sizeof(Row) == 16 && DoorExtent == 0x21c);
 static_assert(offsetof(StaticObject, pathState) == 0x12c && offsetof(StaticObject, script) == 0x140);
 static_assert(offsetof(StaticObject, pathPosition) == 0x1a0 && offsetof(StaticObject, rotationTime) == 0x1ec);

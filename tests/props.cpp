@@ -65,6 +65,34 @@ void escape(Memory m) {
     assert(!enhanced::scenery::clearAt(m, Point{}, 1.25f, .25f));
 }
 
+void limits(Memory m) {
+    constexpr unsigned end = 0x81800000, prop = end - 0x210, volume = end - 80;
+    const Point point{0, 0, .5f};
+    auto check = [&] { return blocked(m, point, point, .3f); };
+    // The scene query only needs the prefix through the collision ID.
+    m.putWord(0x803e6db4, prop);
+    m.putWord(prop, 0x802e4920);
+    m.putWord(prop + 0x138, Box);
+    assert(!check()); // wrong volume type
+    m.putWord(prop + 0x13c, Box);
+    assert(check());
+    m.putWord(prop + 0x20c, ~0u);
+    assert(!check());
+
+    // The center's fourth lane is never sampled, but the checked extent
+    // still includes it. Retain the original fallback for short boxes.
+    m.putWord(0x803e6db4, Object);
+    m.putWord(Object + 0x13c, volume);
+    for (unsigned i = 0; i < 80; i += 4)
+        m.putWord(volume + i, m.word(Box + i));
+    m.put(volume + 76, NAN);
+    assert(check());
+    m.putWord(Object + 0x13c, volume + 4);
+    for (unsigned i = 0; i < 76; i += 4)
+        m.putWord(volume + 4 + i, m.word(Box + i));
+    assert(!check());
+}
+
 void guards(Memory m) {
     const Point p{0, 0, .5f};
     auto check = [&] { return blocked(m, p, p, .3f); };
@@ -109,6 +137,8 @@ int main(int argc, char **argv) {
         sweep(m);
     else if (name == "escape")
         escape(m);
+    else if (name == "limits")
+        limits(m);
     else if (name == "guards")
         guards(m);
     else

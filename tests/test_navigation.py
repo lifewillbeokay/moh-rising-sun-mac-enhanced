@@ -95,6 +95,9 @@ class NavigationTests(unittest.TestCase):
         )
         subprocess.run([exe, module], check=True)
 
+    def test_network_registry_direction_cycles_and_short_records(self):
+        subprocess.run([self.binary, "network-records"], check=True)
+
     def test_reachable_crossings_and_locked_routes(self):
         subprocess.run([self.binary, "routes"], check=True)
 

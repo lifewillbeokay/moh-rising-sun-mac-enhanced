@@ -2,6 +2,7 @@
 #pragma once
 
 #include "AILayout.hpp"
+#include "EventLayout.hpp"
 #include "Play.hpp"
 #include "ScriptLayout.hpp"
 #include "TriggerLayout.hpp"
@@ -9,6 +10,7 @@
 #include <cmath>
 
 namespace enhanced::behavior {
+namespace events = layout::event;
 namespace npc = layout::ai;
 namespace vm = layout::script;
 namespace trig = layout::trigger;
@@ -36,12 +38,19 @@ constexpr bool boundary(Address pc) {
 }
 
 constexpr Address Threat = 0x8031d040, Pool = 0x80326d00;
-constexpr unsigned Blocks = 128, Stride = 40, SoundTag = 0x534e4421;
+using events::Allocator;
+using events::Blocks;
+using events::SoundBlock;
+using events::Stride;
+constexpr unsigned SoundTag = 0x534e4421; // Enhanced only, in an allocated sound block
 inline bool soundEvent(unsigned event) { return event == 48 || event == 49; }
 inline bool poolBlock(Memory m, Address block) {
-    const auto base = m.word(Pool + 20);
-    return m.word(Pool) == 9 && m.word(Pool + 4) == Stride / 4 && m.word(Pool + 8) == Blocks &&
-           m.word(Pool + 16) == 1284 && Memory::contains(base, Blocks * Stride) &&
+    const auto base = m.word(Pool + offsetof(Allocator, base));
+    return m.word(Pool + offsetof(Allocator, payloadWords)) == events::PayloadWords &&
+           m.word(Pool + offsetof(Allocator, strideWords)) == events::StrideWords &&
+           m.word(Pool + offsetof(Allocator, count)) == Blocks &&
+           m.word(Pool + offsetof(Allocator, totalWords)) == events::TotalWords &&
+           Memory::contains(base, Blocks * Stride) &&
            block >= base && block < base + Blocks * Stride && (block - base) % Stride == 0;
 }
 inline unsigned identity(Memory m, Address object) {
@@ -92,21 +101,23 @@ template <class Guest> void closeGunfire(Guest &cpu, Memory m) {
 // Mirror BSEventGetEventMemoryBlock. The game owns all references, including
 // cancellation and any event queued beyond the lifetime of its timer.
 inline Address snapshot(Memory m) {
-    const auto used = m.word(Pool + 12), block = m.word(Pool + 24);
+    const auto used = m.word(Pool + offsetof(Allocator, allocated));
+    const auto block = m.word(Pool + offsetof(Allocator, freeHead));
     // Leave at least half the shared pool for other script events.
     if (used >= Blocks / 2 || !poolBlock(m, block))
         return 0;
-    const auto next = m.word(block + 36);
+    const auto next = m.word(block + offsetof(SoundBlock, freeLinkOrTag));
     if (next == block || !poolBlock(m, next))
         return 0;
-    m.putWord(Pool + 24, next);
-    m.putWord(Pool + 12, used + 1);
-    for (unsigned i = 0; i < offsetof(npc::Threat, tail); i += sizeof(std::uint32_t))
+    m.putWord(Pool + offsetof(Allocator, freeHead), next);
+    m.putWord(Pool + offsetof(Allocator, allocated), used + 1);
+    for (unsigned i = 0; i < sizeof(SoundBlock::threat); i += sizeof(std::uint32_t))
         m.putWord(block + i, m.word(Threat + i));
     const auto source = m.word(block + offsetof(npc::Threat, source));
-    m.putWord(block + offsetof(npc::Threat, tail), identity(m, source));
-    m.putWord(block + 32, 0); // BSRegisterTimerEvent takes the first reference
-    m.putWord(block + 36, SoundTag); // unused link, replaced by FreeElement
+    m.putWord(block + offsetof(SoundBlock, sourceIdentity), identity(m, source));
+    // BSRegisterTimerEvent takes the first reference.
+    m.putWord(block + offsetof(SoundBlock, references), 0);
+    m.putWord(block + offsetof(SoundBlock, freeLinkOrTag), SoundTag);
     return block;
 }
 
@@ -115,8 +126,10 @@ template <class Guest> void registerSound(Guest &cpu, Memory m) {
     // Only the accepted KEEP_EARLIER path from PropagateSoundToMe. A rejected
     // duplicate returns through a different call site and allocates nothing.
     if (cpu.lr != TimerAccepted || cpu.gpr[3] || cpu.gpr[27] || !soundEvent(cpu.gpr[28]) ||
-        cpu.gpr[30] != 5 || cpu.gpr[31] != Threat || !Memory::contains(sp, 0x30) ||
-        m.word(sp + 0x2c) != 0x800f443c || identity(m, cpu.gpr[29]) == ~0u)
+        cpu.gpr[30] != 5 || cpu.gpr[31] != Threat ||
+        !Memory::contains(sp, sizeof(events::RegistrationStack)) ||
+        m.word(sp + offsetof(events::RegistrationStack, savedLR)) != 0x800f443c ||
+        identity(m, cpu.gpr[29]) == ~0u)
         return;
     if (auto block = snapshot(m)) {
         cpu.gpr[31] = block;
@@ -128,10 +141,10 @@ template <class Guest> void registerSound(Guest &cpu, Memory m) {
 }
 
 inline void validateSource(Memory m, Address block) {
-    if (!poolBlock(m, block) || m.word(block + 36) != SoundTag)
+    if (!poolBlock(m, block) || m.word(block + offsetof(SoundBlock, freeLinkOrTag)) != SoundTag)
         return;
     const auto source = m.word(block + offsetof(npc::Threat, source));
-    const auto saved = m.word(block + offsetof(npc::Threat, tail));
+    const auto saved = m.word(block + offsetof(SoundBlock, sourceIdentity));
     if (source && (saved == ~0u || saved != identity(m, source))) {
         m.putWord(block + offsetof(npc::Threat, source), 0);
         ++counters.staleSources;
@@ -303,14 +316,17 @@ template <class Guest> bool intercept(Guest &cpu) {
             registerSound(cpu, m);
         break;
     case TriggerEvent:
-        if (cpu.lr == 0x8011dfdc && soundEvent(cpu.gpr[4]) && Memory::contains(record, 24) &&
-            m.word(record + 16) == 1 && m.word(record + 12) == cpu.gpr[5])
+        if (cpu.lr == 0x8011dfdc && soundEvent(cpu.gpr[4]) &&
+            Memory::contains(record, sizeof(events::Timer)) &&
+            m.word(record + offsetof(events::Timer, ownsMemory)) == 1 &&
+            m.word(record + offsetof(events::Timer, context)) == cpu.gpr[5])
             validateSource(m, cpu.gpr[5]);
         break;
     case ProcessEvent:
-        if (cpu.lr == ProcessEvent && Memory::contains(record, 40) &&
-            soundEvent(m.word(record + 16) >> 16) && m.word(record + 32) == 1)
-            validateSource(m, m.word(record + 20));
+        if (cpu.lr == ProcessEvent && Memory::contains(record, sizeof(events::Queued)) &&
+            soundEvent(m.word(record + offsetof(events::Queued, number)) >> 16) &&
+            m.word(record + offsetof(events::Queued, ownsMemory)) == 1)
+            validateSource(m, m.word(record + offsetof(events::Queued, context)));
         break;
     case FieldOfView:
         if (tankArrivalEnabled)
