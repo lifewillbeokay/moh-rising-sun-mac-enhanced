@@ -231,6 +231,7 @@ bool enhanced::checkpoint(Session &session, int slot, bool load) {
         {
             std::lock_guard lock(session.mutex);
             session.input.reset();
+            session.menus = {};
         }
         session.activity = true;
         ++session.motionEpoch;
@@ -316,6 +317,29 @@ static PlayState play_state(Core::System &system) {
     return enhanced::play::readState({system.GetMemory().GetRAM()});
 }
 
+// Only for an isolated --check-pointer run. Include rejected screens in
+// diagnostics so a missing package or a disabled button is distinguishable
+// from failure to deliver a mouse event. No player or profile text.
+static void traceMenu(enhanced::play::Memory m) {
+    const auto engine = m.word(0x802f4460);
+    if (!m.contains(engine, 0x100))
+        return;
+    std::fprintf(stderr, "[pointer] engine=%u/%u pads=%x", m.word(engine + 4),
+                 m.word(engine + 8), m.word(engine + 0xec) >> 16);
+    auto pkg = m.word(engine + 0xf4);
+    for (unsigned i = 0; i < 16 && m.contains(pkg, 0x98); ++i, pkg = m.word(pkg)) {
+        auto addr = m.word(pkg + 0xc);
+        if (!m.contains(addr & ~3u, 44))
+            break;
+        auto button = m.word(pkg + 0x8c);
+        std::fprintf(stderr, " %.40s:mask=%x/buttons=%u/selected=%x",
+                     reinterpret_cast<const char *>(m.ram + (addr - 0x80000000u)),
+                     m.word(pkg + 0x28), m.word(pkg + 0x94),
+                     m.contains(button, 0x20) ? m.word(button + 0xc) : 0);
+    }
+    std::fprintf(stderr, "\n");
+}
+
 // The controller lock serializes GCPad::GetInput. Its first channel is A.
 // Cache one complete sample through the final analog trigger.
 static void connect_input(enhanced::Session &session) {
@@ -326,7 +350,8 @@ static void connect_input(enhanced::Session &session) {
                 const auto now = std::chrono::steady_clock::now().time_since_epoch();
                 std::lock_guard lock(session.mutex);
                 auto &in = session.input;
-                pad = in.poll(std::chrono::duration<double>(now).count(), session.onFoot);
+                pad = in.poll(std::chrono::duration<double>(now).count(), session.onFoot, session.logical);
+                enhanced::menuInput(session.menus, pad);
                 if (session.profiling)
                     pad = enhanced::campaign::controls(session.logical, session.actionStart, session.campaignSeed);
                 // Cross the topside trigger in the private first-person
@@ -923,6 +948,8 @@ int run(const std::vector<fs::path> &discs, const Options &options) {
     desktop.replay = desktop.benchmark && std::getenv("RISING_SUN_DECK_STATE");
     if (options.enhanced) {
         desktop.featureTest = desktop.replay && std::getenv("RISING_SUN_FEATURE_TEST");
+        desktop.menuTest = desktop.benchmark && std::getenv("RISING_SUN_MENU_TEST") &&
+                           std::getenv("RISING_SUN_TEST_DIR");
         desktop.profiling =
             desktop.replay && !desktop.featureTest && std::getenv("RISING_SUN_PROFILE");
         if (desktop.profiling) {
@@ -1052,7 +1079,7 @@ int run(const std::vector<fs::path> &discs, const Options &options) {
         // The CPU owns guest state. Keep presentation in the original aspect
         // outside single-player missions, including the front end and movies.
         {
-            field = GetVideoEvents().vi_end_field_event.Register([&desktop, aspect = 0,
+            field = GetVideoEvents().vi_end_field_event.Register([&desktop, aspect = 0, menuFields = 0u,
                     prime = enhanced::eagl::directPlay(), current = enhanced::Budget{1, 1}]() mutable {
                 // Start on the CPU thread during boot. The first eligible
                 // BeginFrame still checks the target and qualifies two scenes.
@@ -1071,6 +1098,23 @@ int run(const std::vector<fs::path> &discs, const Options &options) {
                 const bool view = player && !mem.word(player + 0x1c28);
                 const bool wasPaused = desktop.pausedView;
                 desktop.pausedView = play.paused && view;
+                const bool wasShell = desktop.shell.exchange(play.shell != 0);
+                desktop.startMenu = desktop.pausedView;
+                desktop.promptAction = play.mission && player ? enhanced::presentation::promptAction(mem)
+                                                               : enhanced::Unbound;
+                if (wasPaused || wasShell || play.shell || desktop.pausedView) {
+                    auto page = enhanced::menu::read(mem, play.shell != 0, desktop.pausedView);
+                    if (desktop.menuTest && (play.shell || desktop.pausedView) && !(menuFields++ % 30))
+                        traceMenu(mem);
+                    std::lock_guard lock(desktop.mutex);
+                    if (wasPaused != desktop.pausedView || wasShell != (play.shell != 0))
+                        desktop.input.releaseMouse();
+                    if (desktop.menuTest && (page.screen != desktop.menus.page.screen ||
+                                             page.selected != desktop.menus.page.selected))
+                        std::fprintf(stderr, "[pointer] screen=%d selected=%d\n",
+                                     int(page.screen), page.selected);
+                    desktop.menus.field(page);
+                }
                 desktop.canSave = desktop.ready && mem.ram &&
                     enhanced::play::saveEligible(play, view, mem.word(0x802f8058) != 0);
                 // A missed retrace costs the original game an extra 16.7 ms.
@@ -1091,9 +1135,12 @@ int run(const std::vector<fs::path> &discs, const Options &options) {
                 enhanced::presentation::dialogue = desktop.single && view
                     ? enhanced::presentation::subtitle(mem) : enhanced::presentation::Subtitle{};
                 const bool foot = play.mission && mem.onFoot(player);
-                if (desktop.onFoot.exchange(foot) != foot) {
+                {
                     std::lock_guard lock(desktop.mutex);
-                    desktop.input.dx = desktop.input.dy = desktop.input.mx = desktop.input.my = 0;
+                    desktop.input.observe(player ? mem.playerButtons() : enhanced::PlayerButtons{},
+                                          foot, foot && (mem.word(player + 0xd44) & 0x400000));
+                    if (desktop.onFoot.exchange(foot) != foot)
+                        desktop.input.dx = desktop.input.dy = desktop.input.mx = desktop.input.my = 0;
                 }
                 const int next = view ? desktop.requestedAspect.load() : 0;
                 if (next != aspect) {

@@ -435,6 +435,8 @@ def require_enhanced(log, metrics, scale):
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--seconds", type=int, default=180)
+    parser.add_argument("--check-pointer", action="store_true",
+                        help="Test Enhanced front-end clicks (--benchmark) or Start tabs (--features)")
     edition = parser.add_mutually_exclusive_group()
     edition.add_argument("--enhanced", action="store_true", help="Test Enhanced (default)")
     edition.add_argument("--classic", action="store_true", help="Test the Classic proof of concept")
@@ -486,6 +488,9 @@ def main():
         parser.error("--features requires --deck-state and at least 39 seconds on Enhanced")
     if args.static_only and not args.deck_state:
         parser.error("--static-only requires --deck-state")
+    if args.check_pointer and not (args.enhanced and (args.features or
+                                                     (args.benchmark and not args.deck_state))):
+        parser.error("--check-pointer requires a fresh Enhanced benchmark or --features")
     if args.enhanced and (args.press or args.baseline):
         parser.error("Use --benchmark for Enhanced input and display validation")
     name = "Enhanced" if args.enhanced else "Classic"
@@ -497,6 +502,7 @@ def main():
     bench = args.benchmark or args.baseline or bool(args.deck_state)
     for variable in (
         "RISING_SUN_PRESS",
+        "RISING_SUN_MENU_TEST",
         "RISING_SUN_BENCH",
         "RISING_SUN_LAYOUT_TEST",
         "RISING_SUN_WALK",
@@ -516,6 +522,8 @@ def main():
     ):
         env.pop(variable, None)
     env.pop("RISING_SUN_SCALE", None)
+    if args.check_pointer:
+        env["RISING_SUN_MENU_TEST"] = "1"
     if args.check_layout:
         env.update(RISING_SUN_LAYOUT_TEST="1", RISING_SUN_EAGL="direct",
                    RISING_SUN_OFFSCREEN="1", RISING_SUN_PRESENTATION="3")
@@ -556,6 +564,11 @@ def main():
     captures = list(session.rglob("enhanced-*.png" if args.enhanced and bench else "classic-*.png"))
     try:
         dispatches, frames = check(text, captures)
+        if args.check_pointer:
+            page = "pause" if args.features else "front"
+            if f"[pointer] verified={page}" not in text:
+                raise ValueError(f"Pointer test did not observe the requested {page} menu changes")
+            print(f"Verified {page} menu hover and click via original menu selection.")
         if args.check_layout:
             count = check_layout_changes(text, args.features)
             print(f"Verified native screen layout and {count} reference surfaces.")

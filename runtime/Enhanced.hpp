@@ -1,6 +1,7 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 #pragma once
 
+#include "MenuPointer.hpp"
 #include <algorithm>
 #include <array>
 #include <atomic>
@@ -129,6 +130,23 @@ struct Pad {
     }
 };
 
+inline void menuInput(menu::Pointer &pointer, Pad &pad) {
+    if (!pointer.page.screen)
+        return;
+    const bool manual = std::hypot(pad.x, pad.y) > 0.2 ||
+        std::any_of(pad.buttons.begin(), pad.buttons.end(), [](double v) { return v > 0.2; });
+    switch (pointer.poll(manual)) {
+    case menu::Command::Up: pad.buttons[Up] = 1; break;
+    case menu::Command::Down: pad.buttons[Down] = 1; break;
+    case menu::Command::Left: pad.buttons[Left] = 1; break;
+    case menu::Command::Right: pad.buttons[Right] = 1; break;
+    case menu::Command::Confirm: pad.buttons[A] = 1; break;
+    case menu::Command::Back: pad.buttons[B] = 1; break;
+    case menu::Command::Resume: pad.buttons[Start] = 1; break;
+    case menu::Command::Idle: break;
+    }
+}
+
 // AppKit can miss releases while another window owns input. Suppress only
 // controls already held on return. New presses still work independently.
 struct PadRelease {
@@ -157,6 +175,90 @@ struct PadRelease {
     }
 };
 
+// Stock single-player controls until the first GR8E69 key map is available.
+// Values are GameCube actions, before any desktop or controller rebinding.
+struct PlayerButtons {
+    int use = A, reload = A, cycle = X, crouch = B, jump = Y;
+    int aim = LeftTrigger, fire = RightTrigger, grenade = Z, melee = Left;
+
+    // A custom preset may alias an input. Never synthesize a second action.
+    bool unique(int button) const {
+        if (button < 0 || button >= Buttons || button == Start)
+            return false;
+        int count = 0;
+        for (int action : {use, reload, cycle, crouch, jump, aim, fire, grenade, melee})
+            count += action == button;
+        return count == 1;
+    }
+};
+
+// An edge must survive multiple SI polls in one guest update. Leave two
+// updates released before another click. Never build up a queue of switches.
+struct WeaponWheel {
+    unsigned press = 0;
+    bool pending = false, swiped = false;
+    double total = 0, last = 0;
+    bool scroll(double x, double y, bool precise, bool began, bool momentum, double time) {
+        if (momentum || !std::isfinite(time) || !std::isfinite(x) || !std::isfinite(y) ||
+            std::abs(y) <= std::abs(x))
+            return false;
+        if (precise) {
+            // Trackpads send many small deltas and then inertial events.
+            if (began || time - last > .18 || time < last) {
+                swiped = false;
+                total = 0;
+            }
+            last = time;
+            total += y;
+            if (swiped || std::abs(total) < 32)
+                return false;
+            swiped = true;
+        }
+        pending = true;
+        return true;
+    }
+    bool sample(unsigned tick) {
+        if (press && tick - press >= 4)
+            press = 0;
+        if (!press && std::exchange(pending, false))
+            press = tick;
+        return press && tick - press < 2;
+    }
+};
+
+// The original game toggles crouch on a press. Send a second press on
+// release only after observing that our press changed the player's stance.
+struct HoldCrouch {
+    unsigned start = 0, release = 0, stand = 0;
+    bool held = false, owned = false;
+    bool sample(bool down, bool crouched, unsigned tick) {
+        if (down && !held) {
+            start = crouched ? 0 : tick;
+            release = stand = 0;
+            // A quick re-press can cancel a pending stand.
+            owned = owned && crouched;
+        }
+        if (start && !owned && tick - start <= 5 && crouched)
+            owned = true;
+        if (owned && !crouched) {
+            owned = false;
+            start = 0;
+        }
+        if (held && !down)
+            release = tick;
+        held = down;
+        if (down)
+            return start != 0;
+        if (owned && release && tick - release >= 2) {
+            if (crouched)
+                stand = tick;
+            owned = false;
+            start = release = 0;
+        }
+        return stand && tick - stand < 2;
+    }
+};
+
 // All input sources meet here. Read once per emulated pad poll so X and Y,
 // both analog pressures and the digital buttons come from a single sample.
 struct Input {
@@ -166,6 +268,21 @@ struct Input {
     std::array<bool, KeyCodes> held{};
     Pad physical{};
     bool invert = false, native = false;
+    bool wheelEnabled = false, holdCrouch = false;
+    PlayerButtons actions{};
+    bool crouched = false;
+    WeaponWheel wheel;
+    HoldCrouch stance;
+
+    void observe(PlayerButtons next, bool onFoot, bool low) {
+        if (!onFoot || next.cycle != actions.cycle || !next.unique(next.cycle))
+            wheel = {};
+        if (!onFoot || next.crouch != actions.crouch || !next.unique(next.crouch))
+            stance = {};
+        actions = next;
+        crouched = low;
+    }
+
     double zoom = 0.5;
     // AppKit records displacement and its latest delivery time. Only the
     // facing step consumes it. The Metal preview reads the same conversion
@@ -203,11 +320,15 @@ struct Input {
     double sensitivity = 1, deadzone = 0.14, dx = 0, dy = 0, mx = 0, my = 0, last = 0;
 
     void releaseMouse() {
+        wheel = {};
+        if (actions.crouch != Unbound && isMouseCode(bindings[actions.crouch]))
+            stance = {};
         clicks.fill(false);
         dx = dy = mx = my = last = arrived = 0;
         facing = {};
     }
     void reset() {
+        stance = {};
         held.fill(false);
         releaseMouse();
         physical = {};
@@ -220,12 +341,30 @@ struct Input {
         return code >= 0 && code < KeyCodes && held[code];
     }
 
-    Pad poll(double now, bool onFoot = false) {
+    Pad poll(double now, bool onFoot = false, unsigned tick = 0) {
         Pad out;
         auto key = [&](int i) { return double(pressed(i)); };
         for (int i = 0; i < Buttons; ++i) {
             const double pad = mapping[i] == Unbound ? 0 : physical.buttons[mapping[i]];
             out.buttons[i] = pressed(i) ? 1 : pad;
+        }
+
+        // Desktop conveniences augment the ordinary pad path only during
+        // single-player control. Physical buttons always win.
+        const auto change = actions.cycle, low = actions.crouch;
+        if (!onFoot || !tick || out.buttons[Start]) {
+            stance = {};
+            wheel = {};
+        } else {
+            if (!wheelEnabled || !actions.unique(change) || out.buttons[change])
+                wheel = {};
+            else if (wheel.sample(tick))
+                out.buttons[change] = 1;
+            if (!holdCrouch || !actions.unique(low) ||
+                (mapping[low] != Unbound && physical.buttons[mapping[low]] > .15))
+                stance = {};
+            else
+                out.buttons[low] = stance.sample(pressed(low), crouched, tick);
         }
 
         // Integrate relative motion between polls. A short decay carries a
@@ -322,6 +461,14 @@ constexpr Budget budget(Timing mode, bool soloView, bool accelerated) {
 struct Session {
     std::mutex mutex;
     Input input;
+    menu::Pointer menus;
+    std::atomic<bool> shell{false}, startMenu{false};
+    std::atomic<int> promptAction{Unbound};
+    bool menuTest = false;
+    PlayerButtons playerButtons() {
+        std::lock_guard lock(mutex);
+        return input.actions;
+    }
     std::atomic<unsigned> logical{0}, width{0};
     std::atomic<int> fpsTenths{0};
     std::atomic<bool> counter{false}, visible{false};

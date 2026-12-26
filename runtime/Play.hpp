@@ -68,6 +68,29 @@ struct Memory {
         return (flags & 0xa0000000u) == 0x80000000u && !(word(p + 0xd44) & 0x8200) &&
                !(word(p + 0x1d24) && number(p + 0x1d20) > 0);
     }
+    // GR8E69 g_keymap has 16-bit action IDs and pad codes, updated
+    // in place by CGameSettings::ButtonArrayToKeymap. Key IDs 6–22
+    // occupy entries 1–17. Unknown layouts must not synthesize buttons.
+    PlayerButtons playerButtons() const {
+        auto binding = [&](unsigned id, bool analog = false) -> int {
+            const unsigned pair = word(0x802c2f2c + (id - 5) * 4);
+            if ((pair >> 16) != id)
+                return Unbound;
+            const unsigned code = pair & 0xffff;
+            if (analog) {
+                constexpr int events[]{LeftTrigger, RightTrigger, -1, -1, -1, -1,
+                                       Z, A, B, X, Y, -1, -1, Left, Right};
+                return code < std::size(events) ? events[code] : Unbound;
+            }
+            constexpr unsigned masks[Buttons]{0x100, 0x200, 0x400, 0x800, 16, 0, 64, 32, 8, 4, 1, 2};
+            for (int i = 0; i < Buttons; ++i)
+                if (code && code == masks[i])
+                    return i;
+            return Unbound;
+        };
+        return {binding(12), binding(14), binding(18), binding(11), binding(10),
+                binding(15, true), binding(13, true), binding(22), binding(19)};
+    }
     int ammo(uint32_t p) const {
         auto object = word(p + 0xe70);
         if (!contains(object, 0x2f0))

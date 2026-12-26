@@ -10,7 +10,7 @@ enum Mode { Browse, Listening, Conflict, ConfirmReset, ConfirmSave };
 // UI state runs entirely on the AppKit thread. The game sees a new map
 // only after a complete assignment under Session::mutex.
 struct Options {
-    enum { Sensitivity = Count, InvertY, Aiming, Zoom, Restore };
+    enum { Sensitivity = Count, InvertY, Aiming, Zoom, CycleWheel, CrouchMode, Restore };
     enum { SmoothMotion = 12, Renderer, DisplayRows };
     Page page = KeyboardMouse;
     Mode mode = Browse;
@@ -96,7 +96,13 @@ struct Options {
                 advance(in.sensitivity, gains);
             else if (row == InvertY)
                 in.invert = !in.invert;
-            else if (row == Aiming || row == Zoom) {
+            else if (row == CycleWheel) {
+                in.wheelEnabled = !in.wheelEnabled;
+                in.wheel = {};
+            } else if (row == CrouchMode) {
+                in.holdCrouch = !in.holdCrouch;
+                in.stance = {};
+            } else if (row == Aiming || row == Zoom) {
                 if (row == Aiming)
                     in.native = !in.native;
                 else
@@ -110,7 +116,9 @@ struct Options {
         case KeyboardMouse:
             in.bindings = DefaultBindings;
             in.sensitivity = Input{}.sensitivity;
-            in.invert = in.native = false;
+            in.invert = in.native = in.wheelEnabled = in.holdCrouch = false;
+            in.wheel = {};
+            in.stance = {};
             in.zoom = Input{}.zoom;
             break;
         case Controller:

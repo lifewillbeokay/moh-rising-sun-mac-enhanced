@@ -195,10 +195,137 @@ void testOptions() {
     assert(menu.row == 0 && menu.first == 0);
 }
 
+void testActiveButtons() {
+    std::vector<uint8_t> ram(0x300000);
+    play::Memory m{ram.data()};
+    auto key = [&](unsigned id, unsigned code) {
+        m.putWord(0x802c2f2c + (id - 5) * 4, (id << 16) | code);
+    };
+    assert(m.playerButtons().cycle == Unbound);
+    key(10, 0x800);
+    key(11, 0x200);
+    key(12, 0x100);
+    key(13, 1);
+    key(14, 0x100);
+    key(15, 0);
+    key(18, 0x400);
+    key(19, 1);
+    key(22, 16);
+    auto active = m.playerButtons();
+    assert(active.jump == Y && active.crouch == B && active.cycle == X);
+    assert(active.use == A && active.reload == A && active.grenade == Z && active.melee == Left);
+    assert(active.aim == LeftTrigger && active.fire == RightTrigger);
+    assert(active.unique(X) && !active.unique(A));
+    key(18, 0x100);
+    key(11, 0x400);
+    key(12, 1);
+    key(14, 1);
+    key(19, 0x200);
+    active = m.playerButtons();
+    assert(active.cycle == A && active.crouch == X && active.melee == B);
+    key(18, 0xffff);
+    assert(m.playerButtons().cycle == Unbound);
+    key(18, 0x300);
+    assert(m.playerButtons().cycle == Unbound);
+    key(18, 0x1000);
+    assert(m.playerButtons().cycle == Unbound);
+}
+
+void testWeaponWheel() {
+    Input in;
+    auto scroll = [&](double delta = 1) {
+        assert(in.wheel.scroll(0, delta, false, false, false, 1));
+    };
+    auto down = [&](unsigned tick, int button = X) {
+        return in.poll(1, true, tick).buttons[button] > .15;
+    };
+    scroll();
+    assert(!down(8)); // Off for existing and new players.
+    Options options;
+    options.row = Options::CycleWheel;
+    options.adjust(in);
+    scroll();
+    scroll();
+    assert(down(9) && down(9) && down(10)); // One edge across repeated polls.
+    scroll(-1);
+    assert(!down(11) && !down(12) && down(13) && down(14) && !down(15));
+    assert(!down(16) && !down(17));
+    auto &wheel = in.wheel;
+    assert(!wheel.scroll(0, 50, true, false, true, 2)); // Inertia.
+    assert(!wheel.scroll(30, 10, true, false, false, 2));
+    assert(!wheel.scroll(0, 21, true, true, false, 2));
+    assert(wheel.scroll(0, 12, true, false, false, 2.01));
+    assert(!wheel.scroll(0, 55, true, false, false, 2.02));
+    assert(down(18) && !down(20) && !down(22));
+    assert(wheel.scroll(0, -38, true, true, false, 2.03));
+    in.releaseMouse();
+    assert(!down(23));
+    scroll();
+    assert(!in.poll(1, false, 24).buttons[X] && !down(25)); // Left gameplay.
+    scroll();
+    in.physical.buttons[X] = .7;
+    assert(in.poll(1, true, 26).buttons[X] == .7);
+    in.physical = {};
+    assert(!down(27));
+    auto custom = PlayerButtons{};
+    std::swap(custom.cycle, custom.melee);
+    scroll();
+    in.observe(custom, true, false);
+    assert(!down(30, Left)); // Old request is discarded on preset change.
+    scroll();
+    assert(!down(31) && down(31, Left));
+    in.reset();
+    assert(!down(32, Left));
+    custom.cycle = A; // An ambiguous preset must never send Use.
+    in.observe(custom, true, false);
+    scroll();
+    assert(!down(33, A));
+    options.restore(in);
+    assert(!in.wheelEnabled && !in.wheel.pending);
+}
+
+void testHoldCrouch() {
+    Input in;
+    Options options;
+    options.row = Options::CrouchMode;
+    options.adjust(in);
+    auto press = [&](unsigned tick, bool down, bool crouched) {
+        in.held[in.bindings[B]] = down;
+        in.observe({}, true, crouched);
+        return in.poll(1, true, tick).buttons[B] > .15;
+    };
+    // An existing crouch belongs to the game or controller.
+    assert(!press(1, true, true) && !press(2, false, true) && !press(5, false, true));
+    assert(press(6, true, false) && press(7, true, true) && press(13, true, true));
+    assert(!press(14, false, true) && !press(15, false, true));
+    assert(press(16, false, true) && press(17, false, false) && !press(18, false, false));
+    assert(press(20, true, false) && !press(21, false, false));
+    assert(!press(24, false, false) && !press(30, false, true)); // Blocked crouch.
+    assert(press(31, true, false) && press(32, true, true));
+    in.reset();
+    assert(!press(36, false, true));
+    in.physical.buttons[B] = 1;
+    assert(press(37, false, true));
+    in.physical = {};
+    assert(!press(38, false, true) && !press(41, false, true));
+    in.bindings[B] = mouseCode(4);
+    in.clicks[4] = true;
+    assert(in.poll(1, true, 45).buttons[B] == 0); // Already crouched.
+    in.releaseMouse();
+    in.observe({}, true, false);
+    in.clicks[4] = true;
+    assert(in.poll(1, true, 46).buttons[B]);
+    in.releaseMouse();
+    in.observe({}, true, true);
+    assert(!in.poll(1, true, 50).buttons[B]);
+    options.restore(in);
+    assert(!in.holdCrouch && press(51, true, true));
+}
+
 void testCombinedBindings() {
     Options menu;
     Input in;
-    assert(Pages == 4 && menu.page == KeyboardMouse && menu.rows() == Count + 5);
+    assert(Pages == 4 && menu.page == KeyboardMouse && menu.rows() == Count + 7);
     assert(in.bindings[Z] == mouseCode(2) && in.bindings[LeftTrigger] == mouseCode(1));
     assert(in.bindings[RightTrigger] == mouseCode(0));
     // No second binding remains active for Z, aim or fire.
@@ -1189,6 +1316,120 @@ void testFullScreenFlash() {
     }
 }
 
+void testMenuPointer() {
+    using menu::Command;
+    std::vector<unsigned char> bytes(0x1800000);
+    play::Memory mem{bytes.data()};
+    constexpr unsigned engine = 0x80001000, pkg = 0x80002000, names = 0x80003000;
+    constexpr unsigned map = 0x80004000, first = 0x80005000, second = first + 0x100;
+    auto read = [&] { return menu::read(mem, true, false); };
+    assert(!read().screen);
+    mem.putWord(0x802f4460, engine);
+    mem.putWord(engine + 4, 1);
+    mem.putWord(engine + 8, 1);
+    mem.putWord(engine + 0xec, 0x10000);
+    mem.putWord(engine + 0xf0, 1);
+    mem.putWord(engine + 0xf4, pkg);
+    std::strcpy(reinterpret_cast<char *>(bytes.data() + 0x3001), "Single_Multiplayer_selection.fng");
+    mem.putWord(pkg + 0xc, names + 1);
+    mem.putWord(pkg + 0x28, 255);
+    mem.putWord(pkg + 0x8c, first);
+    mem.putWord(pkg + 0x90, map);
+    mem.putWord(pkg + 0x94, 3);
+    const unsigned ids[] = {0x1e5f, 0x57a4, 0x1ecd};
+    for (unsigned i = 0; i < 3; ++i) {
+        auto b = first + i * 0x100;
+        mem.putWord(map + (2 - i) * 4, b); // map order differs from display order
+        mem.putWord(b + 0xc, ids[i]);
+        mem.putWord(b + 0x1c, 0x50000000);
+        mem.putWord(b + 0x2c, b + 0x80);
+        mem.putWord(b + 0x30, 0x44);
+        mem.put(b + 0xa0, -80.f + 52.f * i);
+    }
+    auto page = read();
+    assert(page.screen == menu::Mode && page.selected == 0 && page.rows[1].y == -28);
+    assert(!menu::read(mem, false, true).screen && !menu::read(mem, false, false).screen);
+    mem.putWord(engine + 0xec, 0x20000);
+    assert(!read().screen);
+    mem.putWord(engine + 0xec, 0x10000);
+    mem.putWord(second + 0x1c, 0x54000000);
+    assert(!menu::hit(read(), {0, -28}, true).pending());
+    mem.putWord(second + 0x1c, 0x50000000);
+    mem.putWord(second + 0x2c, 0x817ffffc);
+    assert(!read().screen);
+    mem.putWord(second + 0x2c, second + 0x80);
+    mem.putWord(engine + 0xf0, 2);
+    mem.putWord(pkg, pkg + 0x100);
+    mem.putWord(pkg + 0x128, 1);
+    mem.putWord(pkg + 0x10c, names + 0x40);
+    std::strcpy(reinterpret_cast<char *>(bytes.data() + 0x3040), "ConfirmRestart.fng");
+    assert(!read().screen); // popup blocks the underlying menu
+    std::strcpy(reinterpret_cast<char *>(bytes.data() + 0x3040), "Shell.fng");
+    assert(read().screen == menu::Mode);
+    mem.putWord(pkg + 0x100, pkg);
+    assert(!read().screen); // corrupt cyclic list
+
+    menu::Pointer pointer;
+    auto settle = [&] { for (int i = 0; i < 5; ++i) pointer.field(page); };
+    settle();
+    pointer.point({0, -28}, false);
+    Pad pad;
+    menuInput(pointer, pad);
+    assert(pad.value("D-Pad", "Down") == 1 && !pad.buttons[A]);
+    page.selected = 1;
+    settle();
+    assert(pointer.poll(false) == Command::Idle);
+    pointer.point({0, -80}, true);
+    assert(pointer.poll(false) == Command::Up);
+    for (int i = 0; i < 10; ++i) {
+        pointer.field(page);
+        assert(pointer.poll(false) != Command::Confirm); // highlight hasn't moved
+    }
+    page.selected = 0;
+    pointer.field(page);
+    assert(pointer.poll(false) == Command::Idle); // release navigation before confirmation
+    settle();
+    assert(pointer.poll(false) == Command::Confirm);
+    pointer.field({});
+    assert(pointer.poll(false) == Command::Idle);
+    settle();
+    pointer.point({0, -28}, true);
+    pad = {};
+    pad.buttons[B] = 1;
+    menuInput(pointer, pad);
+    assert(pad.buttons[B] && !pad.buttons[Down] && pointer.poll(false) == Command::Idle);
+    pointer.point({0, -28}, true);
+    page.rows[1].enabled = false;
+    settle();
+    assert(pointer.poll(false) == Command::Idle);
+    pointer.point({0, -80}, true);
+    for (int i = 0; i < 50; ++i)
+        pointer.field(page);
+    assert(pointer.poll(false) == Command::Idle);
+
+    page = {menu::Objectives};
+    settle();
+    auto notes = menu::local({780, 205}, 1920, 1080, 16.0 / 9);
+    assert(menu::hit(page, notes, false).tab == menu::Notes);
+    assert(!menu::hit(page, menu::local({60, 205}, 1920, 1080, 16.0 / 9), true).pending());
+    auto resume = menu::local({640, 368}, 1280, 1264, 16.0 / 9);
+    assert(menu::hit(page, resume, true).click == Command::Resume);
+    pointer.point(notes, true);
+    assert(pointer.poll(false) == Command::Right);
+    page = {menu::Notes, 0};
+    settle();
+    assert(pointer.poll(false) == Command::Idle);
+    pointer.point({}, true, true);
+    assert(pointer.poll(false) == Command::Back);
+    pointer.cancel();
+    pointer.point(resume, true);
+    pad = {};
+    menuInput(pointer, pad);
+    assert(pad.buttons[Start] && !pad.buttons[A]);
+    pointer.field({});
+    assert(pointer.poll(false) == Command::Idle);
+}
+
 void testPanels() {
     using namespace enhanced::presentation;
     std::vector<unsigned char> bytes(0x1800000);
@@ -1196,6 +1437,28 @@ void testPanels() {
     const unsigned base = 0x80010000;
     assert(!popup(mem).bottom);
     mem.putWord(0x80326390, base);
+    auto *hint = reinterpret_cast<char *>(bytes.data() + 0x10500 + 30);
+    std::strcpy(hint, "Press ACTION to mount");
+    assert(promptAction(mem) == Unbound);
+    mem.putWord(base + 0x504, 0x100);
+    assert(promptAction(mem) == A);
+    mem.putWord(base + 0x518, 0x1000000);
+    assert(promptAction(mem) == Unbound);
+    mem.putWord(base + 0x518, 0);
+    std::strcpy(hint, "Press ACTIONABLE");
+    assert(promptAction(mem) == Unbound);
+    std::strcpy(hint, "Press JUMP to climb");
+    assert(promptAction(mem) == Y);
+    std::strcpy(hint, "Use AIM to zoom");
+    assert(promptAction(mem) == LeftTrigger);
+    std::strcpy(hint, "Press FIRE");
+    assert(promptAction(mem) == RightTrigger);
+    std::strcpy(hint, "Press CROUCH");
+    assert(promptAction(mem) == B);
+    std::strcpy(hint, "Hold ACTION");
+    assert(promptAction(mem) == A);
+    std::memset(hint + 11, ' ', 37);
+    assert(promptAction(mem) == Unbound); // missing terminator
     mem.put(base + 0x6c4, 17.85f);
     mem.put(0x802c1b94, 0.85f);
     mem.put(0x802c1b9c, 33.f);
@@ -1371,6 +1634,7 @@ static void testCampaign() {
 
 int main() {
     testCampaign();
+    testMenuPointer();
     testBudget();
     testControllerCapture();
     testLookGain();
@@ -1394,6 +1658,9 @@ int main() {
     testDispatch();
     testBlockLinks();
     testOptions();
+    testActiveButtons();
+    testWeaponWheel();
+    testHoldCrouch();
     testInputPresets();
     testCombinedBindings();
     testLegacyBindings();

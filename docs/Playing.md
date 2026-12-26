@@ -8,7 +8,8 @@ from the checkout or open `.build/Rising Sun Enhanced.app` in Finder.
 ## Shortcuts
 
 - Use **E** to confirm, **C** to go back, and **Return** for Start or pause.
-- Click the game to capture the mouse. **Esc** releases it. **⌘L** toggles capture.
+- Click during play to capture the mouse. **Esc** releases it. **⌘L** toggles capture.
+- Hover and click on the campaign mode screen and Start menu. Right-click goes back.
 - **F1**, **⌘,** or controller **Back** opens settings over the game.
   **⌘F** toggles FPS. **⌃⌘F** toggles full screen.
 - **F5** quick saves, **F8** quick loads and **F9** toggles performance details.
@@ -42,7 +43,7 @@ Open **F1 → Display** to cycle these settings.
 | World field of view | Adjust the width and height of the view from 90% to 130% in 5% steps. 100% uses the original lens. The weapon has its own lens. |
 | Anti-aliasing | Off, 2× or 4× Metal MSAA. Switching can briefly stall the game as Metal builds pipelines. Higher settings cost GPU time and memory. |
 | Ammo and compass | Hide after four seconds of inactivity. Button presses, changes in ammunition, low ammo or damage bring them back. |
-| Input hints | Briefly show your current key or mouse bindings in menus and on foot. Using the controller hides them. |
+| Input hints | Briefly show the current keyboard, mouse or controller bindings in menus and on foot. Show the matching binding for ACTION, JUMP, CROUCH, AIM and FIRE tutorial messages. |
 | Performance | Show FPS, game speed, internal width, active samples, frame interval, CPU time on the game thread and the count of gameplay intervals of at least 50 ms. Pauses and state loads can add to that count. |
 | Pause on focus loss | Pause while another app has focus. Settings always pause play. |
 | Game timing | Enhanced is the default. Try Performance if a solo mission drops to 20 FPS. Original restores GameCube timing. |
@@ -97,7 +98,19 @@ The keyboard, mouse and first connected macOS extended gamepad share GameCube
 port 1. **F1 → Controller** shows the current controller. Connect it before
 launch or during play. Face buttons are listed by position, so the mapping
 works across button-label conventions. The game still draws its original
-GameCube prompts. The Mac adds a temporary input guide for the default preset.
+GameCube prompts. Enhanced adds a temporary guide using the last device
+you used and your current bindings. DualShock 4 and DualSense profiles
+show PlayStation button names. Other pads use button positions.
+
+On the mode selection, single-player main and difficulty screens, move the
+mouse over a row to highlight it and click to confirm. In single-player
+pause, hover over a tab to change pages or click **Press START to resume
+mission**. If the mouse was captured before pausing, it returns to aiming
+on resume. Switching apps or opening Mac settings cancels capture.
+
+Keep using the keyboard or controller for profiles, save slots, confirmation
+dialogs and other unsupported screens. Mouse buttons assigned explicitly
+to Start, Confirm, Back or a D-pad direction keep that binding in menus.
 
 | GameCube input | Keyboard and mouse | Controller |
 | --- | --- | --- |
@@ -105,12 +118,12 @@ GameCube prompts. The Mac adds a temporary input guide for the default preset.
 | C-stick | Captured mouse or I J K L | Right stick |
 | R / fire | Left click | Right trigger |
 | L / aim | Right click | Left trigger |
-| A / confirm or use | E | South |
+| A / confirm, use or reload | E | South |
 | B / back or crouch | C | East |
-| X | R | West |
+| X / change weapon | R | West |
 | Y / jump | Space | North |
-| Z | Middle click | Right bumper |
-| D-pad | Arrow keys | D-pad |
+| Z / throw grenade | Middle click | Right bumper |
+| D-pad / left for melee | Arrow keys | D-pad |
 | Start | Return | Menu |
 
 The actions assume the default in-game preset. Choose **Rising Sun Enhanced →
@@ -131,6 +144,23 @@ Closing settings resumes a game paused by the overlay. Click to recapture.
 and press Return, then press a key or click one of five mouse buttons.
 For example, binding Fire to T releases left click for another action.
 Keys use physical US positions. Mouse motion still controls the camera.
+During single-player missions the action names follow the game's current
+control preset. The GameCube button names stay visible to help you match
+the original menu prompts.
+
+Two optional controls appear below the bindings. Both start off and apply
+only to keyboard and mouse input on foot in single-player missions.
+
+- **Wheel changes weapon** sends the game's Change Weapon command when
+  the mouse is captured. Scrolling either way advances through the same
+  weapon list. The game offers one cycle command. A trackpad swipe counts
+  once and momentum events are ignored.
+- **Crouch → Hold** requests a stand when you release the crouch key or
+  mouse button after crouching. A crouch already active when you press
+  stays intact. **Toggle** restores the original press-to-toggle behavior.
+
+The options leave the controller alone. They also leave a button alone
+when the game assigns it more than one action or the mapping is unknown.
 
 When importing older settings, a custom key takes priority over a default
 mouse button. If both bindings were customized, the mouse button wins.
