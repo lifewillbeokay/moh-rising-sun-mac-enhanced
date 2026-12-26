@@ -11,17 +11,19 @@ using Address = std::uint32_t;
 
 // GR8E69 rev 0. All persistent state belongs to the guest checkpoint.
 inline bool hearingEnabled = true, gunnerEnabled = true, zonesEnabled = true, tankAimEnabled = true;
+inline bool gunfireEnabled = true;
 struct Counters {
     unsigned snapshots = 0, fallbacks = 0, staleSources = 0, distances = 0, overlaps = 0;
-    unsigned tankAims = 0;
+    unsigned tankAims = 0, gunfire = 0;
 };
 inline Counters counters; // CPU thread only
 
 constexpr Address TimerAccepted = 0x8011e0c4, TriggerEvent = 0x800f6d90, ProcessEvent = 0x8011dcc8,
                   GunnerRange = 0x800e398c, EnterArea = 0x800e5608, ExitArea = 0x800e561c;
+constexpr Address HearingRange = 0x800f4294;
 constexpr Address TankAfterStatus = 0x800de51c, TankCheckFlag = 0x800de540;
 constexpr bool boundary(Address pc) {
-    return pc == TimerAccepted || pc == TriggerEvent || pc == ProcessEvent ||
+    return pc == HearingRange || pc == TimerAccepted || pc == TriggerEvent || pc == ProcessEvent ||
            pc == GunnerRange || pc == EnterArea || pc == ExitArea || pc == TankAfterStatus;
 }
 
@@ -36,6 +38,45 @@ inline bool poolBlock(Memory m, Address block) {
 }
 inline unsigned identity(Memory m, Address object) {
     return Memory::contains(object, 0x30) ? m.word(object + 0x24) : ~0u;
+}
+
+// GR8E69 weapon properties. Sound type 1 alone also covers suppressed shots.
+// Allow known bullet families only. Welrod (6) and Sten (19, 27) stay stock.
+inline bool unsuppressed(Memory m, Address props, float volume) {
+    if (!Memory::contains(props, 0x68) || m.number(props + 0x64) != volume ||
+        (m.word(props + 0x60) >> 16) == 50) // flare gun shares a pistol round
+        return false;
+    const auto projectile = m.word(props + 0xc), bullet = projectile >> 16;
+    return (projectile & 0xffff) == 1 &&
+           (bullet <= 5 || bullet == 7 || (bullet >= 10 && bullet <= 12) ||
+            (bullet >= 15 && bullet <= 18) || (bullet >= 20 && bullet <= 26) ||
+            (bullet >= 28 && bullet <= 32) || bullet == 35);
+}
+
+// PropagateSoundToMe multiplies GetHearingDistance by the sound volume next.
+// Adjust only this return value, leaving the soldier's hearing and the game's
+// strict 3D range comparison, threat scoring and reactions intact.
+template <class Guest> void closeGunfire(Guest &cpu, Memory m) {
+    constexpr float Minimum = 4.f;
+    const float base = cpu.fpr[1], volume = cpu.fpr[31];
+    if (cpu.lr != HearingRange || cpu.gpr[31] != 1 || !(volume >= 3 && volume <= 6) ||
+        !(base > 0 && base * volume < Minimum))
+        return;
+    const auto listener = cpu.gpr[3], source = cpu.gpr[27], sp = cpu.gpr[1];
+    if (!Memory::contains(listener, 0x7bc) || (m.word(listener + 0x598) >> 16) != 0x0204 ||
+        cpu.gpr[26] != listener + 0x7b0 || !Memory::contains(source, 12) ||
+        m.word(source + 8) != m.player())
+        return;
+    // Verify both MakeNoise frames and FireBullet before using the saved weapon.
+    if (!Memory::contains(sp, 0x118) || m.word(sp + 0x74) != 0x800f4178 ||
+        m.word(sp + 0xdc) != 0x800f4240 || m.word(sp + 0x114) != 0x8014ce24)
+        return;
+    const auto weapon = m.word(sp + 0x104);
+    if (!Memory::contains(weapon, 0x374) || m.word(weapon + 0x370) != m.player() ||
+        !unsuppressed(m, m.word(weapon + 0x300), volume))
+        return;
+    cpu.fpr[1] = Minimum / volume;
+    ++counters.gunfire;
 }
 
 // Mirror BSEventGetEventMemoryBlock. The game owns all references, including
@@ -196,6 +237,10 @@ template <class Guest> bool intercept(Guest &cpu) {
         return false;
     const auto record = cpu.gpr[31];
     switch (cpu.pc) {
+    case HearingRange:
+        if (gunfireEnabled)
+            closeGunfire(cpu, m);
+        break;
     case TimerAccepted:
         if (hearingEnabled)
             registerSound(cpu, m);
