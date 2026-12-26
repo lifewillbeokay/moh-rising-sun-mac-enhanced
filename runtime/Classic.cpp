@@ -949,6 +949,7 @@ int run(const std::vector<fs::path> &discs, const Options &options) {
         enhanced::companions::counters = {};
         enhanced::companions::retryEnabled = !std::getenv("RISING_SUN_ORIGINAL_BUMP");
         enhanced::companions::yieldEnabled = !std::getenv("RISING_SUN_ORIGINAL_AIM_YIELD");
+        enhanced::companions::followEnabled = !std::getenv("RISING_SUN_ORIGINAL_FOLLOW");
         enhanced::navigation::counters = {};
         enhanced::navigation::retreatEnabled = !std::getenv("RISING_SUN_ORIGINAL_RETREAT");
         enhanced::navigation::recoveryEnabled = !std::getenv("RISING_SUN_ORIGINAL_RECOVERY");
@@ -1197,8 +1198,10 @@ int run(const std::vector<fs::path> &discs, const Options &options) {
                          mission.duplicates, mission.gates, mission.resumes, mission.grazes,
                          mission.tracks, mission.doors);
             const auto &squad = enhanced::companions::counters;
-            std::fprintf(stderr, "[companions] expired=%u retries=%u checks=%u yields=%u steps=%u hazards=%u\n",
-                         squad.expired, squad.retries, squad.checks, squad.yields, squad.steps, mission.hazards);
+            std::fprintf(stderr, "[companions] expired=%u retries=%u checks=%u yields=%u steps=%u hazards=%u "
+                                 "braked=%u coverZones=%u investigations=%u pursuits=%u advances=%u\n",
+                         squad.expired, squad.retries, squad.checks, squad.yields, squad.steps, mission.hazards,
+                         squad.braked, squad.coverZones, squad.investigations, squad.pursuits, squad.advances);
             const auto &ai = enhanced::navigation::counters;
             std::fprintf(stderr, "[navigation] walks=%u retreats=%u retries=%u crossings=%u\n",
                          ai.walks, ai.retreats, ai.retries, ai.crossings);

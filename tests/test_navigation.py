@@ -26,6 +26,30 @@ class NavigationTests(unittest.TestCase):
     def test_buddy_session_and_actor_guards(self):
         subprocess.run([self.binary, "buddy-guards"], check=True)
 
+    def test_companion_retreat_completion_and_follow_deceleration(self):
+        subprocess.run([self.binary, "follow-arrival"], check=True)
+
+    def test_companion_movement_combat_and_checkpoint_guards(self):
+        subprocess.run([self.binary, "follow-guards"], check=True)
+
+    def test_cover_uses_combat_radius_before_follow_score(self):
+        subprocess.run([self.binary, "cover-zone"], check=True)
+
+    def test_only_unreachable_enemy_gunfire_investigations(self):
+        subprocess.run([self.binary, "investigation"], check=True)
+
+    def test_disengaged_companion_remembering_an_enemy(self):
+        subprocess.run([self.binary, "lost-sight"], check=True)
+
+    def test_unreachable_last_seen_pursuit_preserves_live_tracking(self):
+        subprocess.run([self.binary, "pursuit"], check=True)
+
+    def test_rifle_advances_respect_arrival_range(self):
+        subprocess.run([self.binary, "advance"], check=True)
+
+    def test_moving_player_active_walk_and_script_guards(self):
+        subprocess.run([self.binary, "pursuit-guards"], check=True)
+
     def test_door_height_and_clearance(self):
         subprocess.run([self.binary, "retreat"], check=True)
 
