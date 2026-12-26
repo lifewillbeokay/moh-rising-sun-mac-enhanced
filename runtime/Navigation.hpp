@@ -9,6 +9,8 @@
 #include <vector>
 
 namespace enhanced::navigation {
+using npc::AreaNode;
+using npc::AreaWalk;
 
 // GR8E69 rev 0. No retained guest pointers or host timers across checkpoint loads.
 inline bool retreatEnabled = true, recoveryEnabled = true, routesEnabled = true;
@@ -35,17 +37,18 @@ struct Mesh {
 
     bool valid() const {
         return count && count <= 0x4000 && points && points <= 65536 && networks && networks <= 256 &&
-               Memory::contains(base, 16 * count) && Memory::contains(vertices, 12 * points) &&
-               Memory::contains(trees, 12 * networks);
+               Memory::contains(base, sizeof(AreaNode) * count) &&
+               Memory::contains(vertices, sizeof(npc::XYZ) * points) &&
+               Memory::contains(trees, sizeof(npc::Tree) * networks);
     }
     bool cell(Address a) const {
-        return a >= base && (a - base) % 16 == 0 && (a - base) / 16 < count;
+        return a >= base && (a - base) % sizeof(AreaNode) == 0 && (a - base) / sizeof(AreaNode) < count;
     }
-    unsigned index(Address a) const { return (a - base) / 16; }
-    unsigned network(Address a) const { return m.word(a + 4) & 255; }
-    bool enabled(Address a) const { return cell(a) && (m.word(a + 4) & 0xff00); }
+    unsigned index(Address a) const { return (a - base) / sizeof(AreaNode); }
+    unsigned network(Address a) const { return m.word(a + npc::AreaFlags) & 255; }
+    bool enabled(Address a) const { return cell(a) && (m.word(a + npc::AreaFlags) & 0xff00); }
     unsigned corners(Address a) const {
-        auto flags = m.word(a + 4);
+        auto flags = m.word(a + npc::AreaFlags);
         return (flags >> 24) + ((flags >> 16) & 255);
     }
     // Imported BPD arrays can be two-byte aligned even for four-byte link records.
@@ -53,13 +56,13 @@ struct Mesh {
         return (m.word(entry & ~3u) >> ((entry & 2) ? 0 : 16)) & 0xffff;
     }
     bool vertex(Address a, unsigned i, Point &out) const {
-        const Address indices = m.word(a + 8);
+        const Address indices = m.word(a + offsetof(AreaNode, indices));
         if (!Memory::contains(indices & ~3u, 4 + 2 * (i + 1)) || (indices & 1))
             return false;
         const auto v = half(indices + 2 * i);
         if (v >= points)
             return false;
-        out = read(m, vertices + 12 * v);
+        out = read(m, vertices + sizeof(npc::XYZ) * v);
         return out.valid();
     }
     bool center(Address a, Point &out) const {
@@ -101,15 +104,15 @@ struct Mesh {
         return side != 0;
     }
     template <class Visit> bool neighbors(Address a, Visit visit) const {
-        const auto n = (m.word(a + 4) >> 16) & 255;
-        const auto links = m.word(a + 12);
-        if (n && ((links & 1) || !Memory::contains(links & ~3u, 4 * n + (links & 2))))
+        const auto n = (m.word(a + npc::AreaFlags) >> 16) & 255;
+        const auto links = m.word(a + offsetof(AreaNode, links));
+        if (n && ((links & 1) || !Memory::contains(links & ~3u, sizeof(npc::Link) * n + (links & 2))))
             return false;
         for (unsigned i = 0; i < n; ++i) {
-            auto id = half(links + 4 * i) & 0x3fff;
+            auto id = half(links + sizeof(npc::Link) * i) & 0x3fff;
             if (id >= count)
                 return false;
-            const auto next = base + 16 * id;
+            const Address next = base + sizeof(AreaNode) * id;
             if (enabled(next) && network(next) == network(a))
                 visit(next);
         }
@@ -142,22 +145,24 @@ struct Mesh {
         if (!p.valid())
             return 0;
         for (unsigned i = 0; i < networks; ++i) {
-            const auto t = trees + 12 * i;
-            if (m.word(t + 8) >> 24 != net)
+            const Address t = trees + sizeof(npc::Tree) * i;
+            if (m.word(t + offsetof(npc::Tree, network)) >> 24 != net)
                 continue;
-            const auto root = m.word(t), n = m.word(t + 4);
-            if (!n || n > 65536 || !Memory::contains(root, n * 24))
+            const auto root = m.word(t + offsetof(npc::Tree, branches));
+            const auto n = m.word(t + offsetof(npc::Tree, count));
+            if (!n || n > 65536 || !Memory::contains(root, n * sizeof(npc::Branch)))
                 return 0;
             unsigned at = 0;
             for (unsigned depth = 0; depth < n && at < n; ++depth) {
-                const auto b = root + 24 * at;
-                const auto plane = read(m, b);
-                const float d = p.x * plane.x + p.y * plane.y + p.z * plane.z + m.number(b + 12);
+                const Address b = root + sizeof(npc::Branch) * at;
+                const auto plane = read(m, b + offsetof(npc::Branch, normal));
+                const float d = p.x * plane.x + p.y * plane.y + p.z * plane.z +
+                                m.number(b + offsetof(npc::Branch, distance));
                 if (!std::isfinite(d))
                     return 0;
-                at = m.word(b + (d > 0 ? 16 : 20));
+                at = m.word(b + (d > 0 ? offsetof(npc::Branch, front) : offsetof(npc::Branch, back)));
                 if (~at < count) {
-                    auto a = base + 16 * ~at;
+                    const Address a = base + sizeof(AreaNode) * ~at;
                     return network(a) == net ? a : 0;
                 }
                 if (!at)
@@ -364,12 +369,13 @@ inline const Crossing *route(const Mesh &mesh, Address start, Address goal, Poin
 // GetClosestPathNode. Keep border projection and failures on the guest path.
 template <class Guest> bool destination(Guest &cpu, Memory m) {
     const auto path = cpu.gpr[28], end = cpu.gpr[27], goalSlot = cpu.gpr[26], target = cpu.gpr[31];
-    if (!Memory::contains(path, 0xbc) || end != path + 0x70 || !Memory::contains(goalSlot, 4) ||
-        !Memory::contains(target, 12) || !m.word(0x8031cfb4))
+    if (!Memory::contains(path, sizeof(AreaWalk)) || end != path + offsetof(AreaWalk, destination) ||
+        !Memory::contains(goalSlot, sizeof(Address)) || !Memory::contains(target, sizeof(npc::XYZ)) || !m.word(0x8031cfb4))
         return false;
-    const auto body = m.word(path + 0x1c), start = m.word(path + 8);
+    const auto body = m.word(path + offsetof(AreaWalk, physics));
+    const auto start = m.word(path + offsetof(AreaWalk, startNode));
     Mesh mesh{m};
-    if (!mesh.valid() || !mesh.enabled(start) || !Memory::contains(body, 28) ||
+    if (!mesh.valid() || !mesh.enabled(start) || !Memory::contains(body, sizeof(npc::Physics)) ||
         mesh.network(start) != cpu.gpr[29] || !mesh.cell(cpu.gpr[3]))
         return false;
     auto p = read(m, target);
@@ -381,22 +387,22 @@ template <class Guest> bool destination(Guest &cpu, Memory m) {
     std::vector<Crossing> edges;
     if (!crossings(mesh, edges))
         return false;
-    auto chosen = route(mesh, start, goal, read(m, body + 16), p, edges);
+    auto chosen = route(mesh, start, goal, read(m, body + offsetof(npc::Physics, position)), p, edges);
     if (!chosen) {
         if (cpu.pc == SameNetwork)
             return false;
         // A registered network ID is insufficient if every approach is blocked.
-        m.putWord(path + 0xa4, 0);
-        m.putWord(path + 0xa8, 0);
-        m.putWord(path + 0xac, 0);
+        m.putWord(path + offsetof(AreaWalk, followLink), 0);
+        m.putWord(path + offsetof(AreaWalk, linkStart), 0);
+        m.putWord(path + offsetof(AreaWalk, linkEnd), 0);
         cpu.gpr[3] = 0xffffffffu;
         cpu.pc = 0x800ec5e4;
         return true;
     }
     ++counters.crossings;
-    m.putWord(path + 0xa4, 1);
-    m.putWord(path + 0xa8, chosen->entrance);
-    m.putWord(path + 0xac, chosen->exit);
+    m.putWord(path + offsetof(AreaWalk, followLink), 1);
+    m.putWord(path + offsetof(AreaWalk, linkStart), chosen->entrance);
+    m.putWord(path + offsetof(AreaWalk, linkEnd), chosen->exit);
     write(m, end, chosen->in);
     m.putWord(goalSlot, chosen->from);
     cpu.gpr[3] = 3;
@@ -407,18 +413,18 @@ template <class Guest> bool destination(Guest &cpu, Memory m) {
 // The original one-second sample deadline, best squared distance and streak
 // are serialized by the game. Small oscillations must not count as progress.
 inline bool stalled(Memory m, Address path, float squared) {
-    const auto old = m.number(path + 0x9c);
+    const auto old = m.number(path + offsetof(AreaWalk, bestDistanceSquared));
     // Two opposing detours can gain a fraction of a stride by returning to
     // the same wall. Require more than that while recovering.
-    const auto misses = m.word(path + 0xa0);
+    const auto misses = m.word(path + offsetof(AreaWalk, stalledChecks));
     const float minimum = misses >= 2 ? 0.10f : 0.05f;
     const bool advanced = !(old > 0) || std::sqrt(squared) + minimum < std::sqrt(old);
     const auto streak = advanced ? 0u : misses + 1;
     if (streak >= 4)
         ++counters.retries;
     if (advanced)
-        m.put(path + 0x9c, squared);
-    m.putWord(path + 0xa0, streak >= 4 ? 0 : streak);
+        m.put(path + offsetof(AreaWalk, bestDistanceSquared), squared);
+    m.putWord(path + offsetof(AreaWalk, stalledChecks), streak >= 4 ? 0 : streak);
     return streak >= 4;
 }
 
@@ -469,8 +475,9 @@ inline void steer(const Mesh &mesh, Address cell, Point actor, Address objective
 
 template <class Guest> bool recover(Guest &cpu, Memory m) {
     const auto path = cpu.gpr[31];
-    if (!Memory::contains(path, 0xbc) || m.word(path + 0xb4) != 1 || m.word(path + 0x98) ||
-        !m.word(path + 8) || !m.word(path + 0x80))
+    if (!Memory::contains(path, sizeof(AreaWalk)) || m.word(path + offsetof(AreaWalk, walkPhase)) != 1 ||
+        m.word(path + offsetof(AreaWalk, pathFinished)) || !m.word(path + offsetof(AreaWalk, startNode)) ||
+        !m.word(path + offsetof(AreaWalk, goalNode)))
         return false;
     if (cpu.pc == Progress) {
         // Immediately after DistanceSquared. Continue at the regular deadline
@@ -482,10 +489,11 @@ template <class Guest> bool recover(Guest &cpu, Memory m) {
         return true;
     }
 
-    const auto body = m.word(path + 0x1c), move = m.word(path + 0x20);
-    if (!Memory::contains(body, 28) || !Memory::contains(move, 0x44))
+    const auto body = m.word(path + offsetof(AreaWalk, physics));
+    const auto move = m.word(path + offsetof(AreaWalk, locomotion));
+    if (!Memory::contains(body, sizeof(npc::Physics)) || !Memory::contains(move, sizeof(npc::Locomotion)))
         return false;
-    const auto actor = read(m, body + 16);
+    const auto actor = read(m, body + offsetof(npc::Physics, position));
     const float now = m.number(AIClock);
     if (!actor.valid() || !std::isfinite(now))
         return false;
@@ -493,33 +501,35 @@ template <class Guest> bool recover(Guest &cpu, Memory m) {
     // Both subsequent distance calls always cross a chunk boundary.
     ++counters.walks;
     // Same-cell walks return before the original progress sample.
-    if (m.word(path + 8) == m.word(path + 0x80)) {
+    if (m.word(path + offsetof(AreaWalk, startNode)) == m.word(path + offsetof(AreaWalk, goalNode))) {
         // Match the specific guest distance call, including its arrival
         // comparison. A height difference must not restart an XY-only walk.
-        const auto destination = read(m, path + 0x70);
+        const auto destination = read(m, path + offsetof(AreaWalk, destination));
         const float d = cpu.pc == Walk ? xy(actor, destination) : distance(actor, destination);
-        if (!std::isfinite(d) || !(d - m.number(move + 0x34) >= 0.5f))
+        if (!std::isfinite(d) || !(d - m.number(move + offsetof(npc::Locomotion, arrivalDistance)) >= 0.5f))
             return false;
-        const bool sample = now >= m.number(path + 0x94);
+        const bool sample = now >= m.number(path + offsetof(AreaWalk, commitTime));
         if (sample)
-            m.put(path + 0x94, now + 1);
+            m.put(path + offsetof(AreaWalk, commitTime), now + 1);
         if (sample && stalled(m, path, d * d)) {
             cpu.gpr[3] = path;
-            cpu.gpr[4] = body + 16;
-            cpu.gpr[5] = path + 0x70; // unused second vector in this revision
+            cpu.gpr[4] = body + offsetof(npc::Physics, position);
+            cpu.gpr[5] = path + offsetof(AreaWalk, destination); // unused second vector in this revision
             // Recompute the arrival distance after RetryPath clobbers f1.
             cpu.lr = 0x800eaefc;
             cpu.pc = 0x800eac10;
             return true;
         }
     }
-    const auto streak = m.word(path + 0xa0);
+    const auto streak = m.word(path + offsetof(AreaWalk, stalledChecks));
     // Back off for the first 350 ms of each attempt, then resume the walk.
-    const auto remaining = m.number(path + 0x94) - now;
-    if ((streak == 2 || streak == 3) && m.word(path + 0x28) && remaining > 0.65f && remaining <= 1.001f) {
+    const auto remaining = m.number(path + offsetof(AreaWalk, commitTime)) - now;
+    if ((streak == 2 || streak == 3) && m.word(path + offsetof(AreaWalk, onNetwork)) &&
+        remaining > 0.65f && remaining <= 1.001f) {
         Mesh mesh{m};
         if (mesh.valid())
-            steer(mesh, m.word(path + 0x14), actor, move + 16, streak, path - AreaPath);
+            steer(mesh, m.word(path + offsetof(AreaWalk, currentNode)), actor,
+                  move + offsetof(npc::Locomotion, objective), streak, path - AreaPath);
     }
     return false;
 }
@@ -529,23 +539,23 @@ template <class Guest> bool intercept(Guest &cpu) {
         cpu.exception)
         return false;
     Memory m{cpu.ram};
-    if (!m.player() || m.word(0x802c1b30))
+    if (!m.player() || m.word(layout::player::Multiplayer))
         return false;
     if (cpu.pc == Retreat) {
         // Only the six-unit, option-zero script request through FindRunAwayPoint.
         const auto path = cpu.gpr[3], source = cpu.gpr[4], out = cpu.gpr[26], sp = cpu.gpr[1];
         if (!retreatEnabled || cpu.gpr[31] != m.player() || cpu.lr != 0x800dcbc8 || cpu.gpr[5] ||
             cpu.fpr[1] != 6 || !Memory::contains(sp, 0x48) || m.word(sp + 0x44) != 0x800fbd00 ||
-            !Memory::contains(path, 0xbc) || !m.word(path + 0x28) ||
-            !Memory::contains(source, 12) || !Memory::contains(out, 12))
+            !Memory::contains(path, sizeof(AreaWalk)) || !m.word(path + offsetof(AreaWalk, onNetwork)) ||
+            !Memory::contains(source, sizeof(npc::XYZ)) || !Memory::contains(out, sizeof(npc::XYZ)))
             return false;
-        const auto body = m.word(path + 0x1c);
+        const auto body = m.word(path + offsetof(AreaWalk, physics));
         Mesh mesh{m};
         Point p;
-        if (!mesh.valid() || !Memory::contains(body, 28))
+        if (!mesh.valid() || !Memory::contains(body, sizeof(npc::Physics)))
             return false;
-        auto result = stepAside(mesh, m.word(path + 0x14), read(m, body + 16), read(m, source),
-                                p, path - AreaPath);
+        auto result = stepAside(mesh, m.word(path + offsetof(AreaWalk, currentNode)),
+                                read(m, body + offsetof(npc::Physics, position)), read(m, source), p, path - AreaPath);
         if (result == RetreatResult::Unsupported)
             return false;
         if (result == RetreatResult::Blocked) {

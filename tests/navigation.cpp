@@ -1,4 +1,5 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
+#include "../runtime/AILayout.hpp"
 #include "../runtime/Dispatch.hpp"
 #include "../runtime/Companions.hpp"
 #include "SceneryFixture.hpp"
@@ -93,7 +94,46 @@ struct Fixture {
 
 namespace buddies = enhanced::companions;
 constexpr Address Ally = Base + 0x5000, Soldier = Base + 0x7000, Script = Base + 0x9000,
-                  Buddy = Ally + buddies::Offset, Follow = Base + 0x9400, Profile = Base + 0x10000;
+                  Buddy = Ally + 0xc68, Follow = Base + 0x9400, Profile = Base + 0x10000;
+// Raw GR8E69 bytes and numeric offsets keep the fixture independent of
+// the runtime descriptions. Each truncated prefix must take the fallback.
+void layoutBounds() {
+    Fixture f;
+    auto m = f.m;
+    constexpr Address limit = 0x81800000, ai = limit - 0x59c, actor = limit - 0x1000;
+    m.putWord(ai + 8, Soldier);
+    m.putWord(Soldier + 0x15a8, ai);
+    m.putWord(Soldier + 0xffc, 0x3e800000); // 0.25
+    auto *identity = f.ram.data() + f.ram.size() - 4;
+    identity[0] = 2;
+    identity[1] = 4;
+    identity[2] = 0x12;
+    identity[3] = 0x34;
+    assert(m.word(Soldier + offsetof(layout::ai::SoldierObject, aiObject)) == ai);
+    assert(m.word(ai + layout::ai::Team) == 0x02041234);
+    assert(soldierRadius(m, ai) == 0.25f);
+    assert(soldierRadius(m, ai + 4) == 0.3f);
+    assert(soldierRadius(m, ai - 1) == 0.3f);
+    identity[1] = 7;
+    assert(soldierRadius(m, ai) == 0.3f);
+
+    m.putWord(Ally + 8, actor);
+    m.putWord(Ally + 0x598, 0x0104fffe);
+    m.putWord(actor + 0xffc, 0x3eb00000); // 0.34375
+    assert(soldierRadius(m, Ally) == 0.34375f);
+    m.putWord(Ally + 8, actor + 4);
+    assert(soldierRadius(m, Ally) == 0.3f);
+
+    // Only the distance and miss count may change on a successful sample.
+    m.putWord(Path + 0x98, 0x12345678);
+    m.put(Path + 0x9c, 16.f);
+    m.putWord(Path + 0xa0, 2);
+    m.putWord(Path + 0xa4, 0x89abcdef);
+    assert(!stalled(m, Path, 9.f));
+    assert(m.word(Path + 0x98) == 0x12345678 && m.word(Path + 0x9c) == 0x41100000);
+    assert(m.word(Path + 0xa0) == 0 && m.word(Path + 0xa4) == 0x89abcdef);
+}
+
 struct BuddyFixture : Fixture {
     BuddyFixture() {
         buddies::squad = {};
@@ -351,7 +391,7 @@ void followGuards() {
     assert(!buddies::counters.braked);
 }
 
-constexpr Address Zone = Ally + 0x364, Cover = Ally + buddies::Cover, Rifle = Ally + buddies::Rifle,
+constexpr Address Zone = Ally + 0x364, Cover = Ally + 0xd10, Rifle = Ally + 0xc10,
                   Threat = Ally + 0x7c0 + 14 * 64, Enemy = Base + 0xa000;
 
 struct TacticsFixture : ArrivalFixture {
@@ -708,7 +748,7 @@ void pathClearance() {
     auto m = f.m;
     // The walker's path, physics and locomotion records all belong to the
     // same actor. Do not treat the moving soldier as its own obstruction.
-    const Address path = Ally + AreaPath, move = Ally + 0x1b0;
+    const Address path = Ally + 0x230, move = Ally + 0x1b0;
     m.putWord(path + 8, A);
     m.putWord(path + 0x1c, Ally + 0x20);
     m.putWord(path + 0x20, move);
@@ -1222,6 +1262,8 @@ int main(int argc, char **argv) {
     std::string_view test(argv[1]);
     if (test == "trigger-layouts")
         triggerLayouts();
+    else if (test == "layout-bounds")
+        layoutBounds();
     else if (test == "contact")
         contact();
     else if (test == "yield")

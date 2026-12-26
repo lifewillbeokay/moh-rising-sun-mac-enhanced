@@ -1,14 +1,16 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 #pragma once
 
+#include "AILayout.hpp"
 #include "Scenery.hpp"
 #include <array>
 
 namespace enhanced::navigation {
+namespace npc = layout::ai;
 using play::Memory;
 using Address = std::uint32_t;
-constexpr Address FirstActor = 0x802c344c, AIClock = 0x80309c00;
-constexpr Address AreaPath = 0x230; // CAIObject::areaPathFinding
+constexpr Address FirstActor = npc::FirstActor, AIClock = 0x80309c00;
+constexpr Address AreaPath = offsetof(npc::Object, path);
 
 struct Point {
     float x, y, z;
@@ -17,12 +19,12 @@ struct Point {
     }
 };
 inline Point read(Memory m, Address a) {
-    return {m.number(a), m.number(a + 4), m.number(a + 8)};
+    return {m.number(a), m.number(a + offsetof(npc::XYZ, y)), m.number(a + offsetof(npc::XYZ, z))};
 }
 inline void write(Memory m, Address a, Point p) {
     m.put(a, p.x);
-    m.put(a + 4, p.y);
-    m.put(a + 8, p.z);
+    m.put(a + offsetof(npc::XYZ, y), p.y);
+    m.put(a + offsetof(npc::XYZ, z), p.z);
 }
 inline float xy(Point a, Point b) {
     const float x = a.x - b.x, y = a.y - b.y;
@@ -41,6 +43,7 @@ inline Point toward(Point from, Point to, float fraction) {
 // Share the same short-lived reservations between a stalled walker
 // and a companion making room for the player.
 namespace enhanced::companions {
+namespace npc = layout::ai;
 using navigation::Address;
 using navigation::Point;
 using navigation::xy;
@@ -114,10 +117,10 @@ inline float clearance(Point from, Point to, Point other, float radius) {
 }
 
 inline float soldierRadius(Memory m, Address ai) {
-    if (Memory::contains(ai, 0x59c) && ((m.word(ai + 0x598) >> 16) & 255) == 4) {
-        const auto soldier = m.word(ai + 8);
-        if (Memory::contains(soldier, 0x1000)) {
-            const float r = m.number(soldier + 0xffc); // scaled lower sphere
+    if (Memory::contains(ai, npc::IdentityEnd) && ((m.word(ai + npc::Team) >> 16) & 255) == 4) {
+        const auto soldier = m.word(ai + npc::SceneNode);
+        if (Memory::contains(soldier, npc::RadiusEnd)) {
+            const float r = m.number(soldier + offsetof(npc::SoldierObject, world1.radius)); // scaled lower sphere
             if (r > 0.2f && r < 0.4f)
                 return r;
         }
@@ -135,20 +138,20 @@ inline float freeSpace(Memory m, Address ai, Point from, Point to, float now) {
     if (play::session && squad.epoch == play::session->motionEpoch) {
         for (const auto &other : squad.members) {
             if (other.ai == ai || !(other.until > now && other.seen <= now) ||
-                !Memory::contains(other.ai, 16))
+                !Memory::contains(other.ai, npc::ScriptObjectEnd))
                 continue;
-            const auto script = m.word(other.ai + 12);
+            const auto script = m.word(other.ai + npc::ScriptObject);
             if (Memory::contains(script, 40) && m.word(script + 36) != other.serial)
                 continue; // recycled actor
             room = std::min(room, clearance(from, to, other.destination, 0.95f));
         }
     }
     auto obj = m.word(FirstActor);
-    for (unsigned i = 0; obj && i < 128 && room >= 0; ++i, obj = m.word(obj)) {
-        if (!Memory::contains(obj, 0x59c))
+    for (unsigned i = 0; obj && i < 128 && room >= 0; ++i, obj = m.word(obj + npc::NextGlobal)) {
+        if (!Memory::contains(obj, npc::IdentityEnd))
             return -1;
         if (obj != ai)
-            room = std::min(room, clearance(from, to, read(m, obj + 0x30), 0.9f));
+            room = std::min(room, clearance(from, to, read(m, obj + npc::Position), 0.9f));
     }
     return obj ? -1.f : room;
 }

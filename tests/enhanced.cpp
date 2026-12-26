@@ -673,6 +673,51 @@ void testMovieClock() {
     dispatch::active = false;
 }
 
+void testPlayerFields() {
+    // Build big-endian bytes independently of the runtime's word accessors and layouts.
+    std::vector<unsigned char> ram(0x1800000);
+    play::Memory m{ram.data()};
+    auto put = [&](uint32_t address, uint32_t value) {
+        for (unsigned i = 0; i < 4; ++i)
+            ram.at(address - 0x80000000u + i) = value >> (24 - 8 * i);
+    };
+    constexpr uint32_t end = 0x81800000, profile = end - 0x31764, player = end - 0x1e00;
+    put(0x802f80c8, profile);
+    put(profile + 0x31664, 0x0708abcd);
+    put(profile + 0x31744, 0x12345678);
+    put(profile + 0x31760, 0x89abcdef);
+    const auto stats = m.progress();
+    assert(stats.mission == 7 && stats.level == 8 && stats.shots == 0x1234 &&
+           stats.timer == 0x89abcdef);
+    put(0x802f80c8, profile + 4);
+    assert(!m.progress().mission && !m.progress().timer);
+
+    put(0x802c1b3c, 1);
+    put(0x803e6d98, player + 4);
+    assert(!m.player());
+    put(0x803e6d98, player);
+    assert(m.player() == player);
+    put(player + 0xd4c, 0x80000000);
+    put(player + 0x1d20, 0x3f800000);
+    assert(m.onFoot(player));
+    put(player + 0x1d24, 1);
+    assert(!m.onFoot(player));
+    put(player + 0x1d20, 0xbf800000);
+    assert(m.onFoot(player));
+    put(player + 0x1c28, 2);
+    assert(m.letterboxed(player) && !m.onFoot(player));
+
+    constexpr uint32_t object = 0x80700000, weapon = end - 0x310;
+    put(player + 0xe70, object);
+    put(object + 0x2ec, weapon);
+    put(weapon + 0x30c, 0x0042abcd);
+    assert(m.ammo(player) == 0xabcd);
+    put(object + 0x2ec, weapon + 4);
+    assert(m.ammo(player) == -1);
+    put(player + 0xe70, end - 0x2f0 + 4);
+    assert(m.ammo(player) == -1);
+}
+
 void testPlay() {
     using namespace enhanced::play;
     Session desktop;
@@ -1654,6 +1699,7 @@ int main() {
     testPauseAndOptions();
     testPauseShade();
     testMovieClock();
+    testPlayerFields();
     testPlay();
     testDispatch();
     testBlockLinks();

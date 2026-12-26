@@ -1,11 +1,13 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 #pragma once
 
+#include "AILayout.hpp"
 #include "Play.hpp"
 #include <array>
 #include <cmath>
 
 namespace enhanced::behavior {
+namespace npc = layout::ai;
 using play::Memory;
 using Address = std::uint32_t;
 
@@ -65,9 +67,9 @@ template <class Guest> void closeGunfire(Guest &cpu, Memory m) {
         !(base > 0 && base * volume < Minimum))
         return;
     const auto listener = cpu.gpr[3], source = cpu.gpr[27], sp = cpu.gpr[1];
-    if (!Memory::contains(listener, 0x7bc) || (m.word(listener + 0x598) >> 16) != 0x0204 ||
-        cpu.gpr[26] != listener + 0x7b0 || !Memory::contains(source, 12) ||
-        m.word(source + 8) != m.player())
+    if (!Memory::contains(listener, npc::ThreatPhysicsEnd) || (m.word(listener + npc::Team) >> 16) != 0x0204 ||
+        cpu.gpr[26] != listener + offsetof(npc::SoldierAI, threats) ||
+        !Memory::contains(source, npc::SceneNodeEnd) || m.word(source + npc::SceneNode) != m.player())
         return;
     // Verify both MakeNoise frames and FireBullet before using the saved weapon.
     if (!Memory::contains(sp, 0x118) || m.word(sp + 0x74) != 0x800f4178 ||
@@ -93,9 +95,10 @@ inline Address snapshot(Memory m) {
         return 0;
     m.putWord(Pool + 24, next);
     m.putWord(Pool + 12, used + 1);
-    for (unsigned i = 0; i < 28; i += 4)
+    for (unsigned i = 0; i < offsetof(npc::Threat, tail); i += sizeof(std::uint32_t))
         m.putWord(block + i, m.word(Threat + i));
-    m.putWord(block + 28, identity(m, m.word(block + 20))); // CAIThreat tail padding
+    const auto source = m.word(block + offsetof(npc::Threat, source));
+    m.putWord(block + offsetof(npc::Threat, tail), identity(m, source));
     m.putWord(block + 32, 0); // BSRegisterTimerEvent takes the first reference
     m.putWord(block + 36, SoundTag); // unused link, replaced by FreeElement
     return block;
@@ -121,9 +124,10 @@ template <class Guest> void registerSound(Guest &cpu, Memory m) {
 inline void validateSource(Memory m, Address block) {
     if (!poolBlock(m, block) || m.word(block + 36) != SoundTag)
         return;
-    const auto source = m.word(block + 20), saved = m.word(block + 28);
+    const auto source = m.word(block + offsetof(npc::Threat, source));
+    const auto saved = m.word(block + offsetof(npc::Threat, tail));
     if (source && (saved == ~0u || saved != identity(m, source))) {
-        m.putWord(block + 20, 0);
+        m.putWord(block + offsetof(npc::Threat, source), 0);
         ++counters.staleSources;
     }
 }
@@ -163,12 +167,13 @@ inline bool triggerNamed(Memory m, Address script, const char (&expected)[N]) {
 // Only the hostile hotel tank and the live town-square location in Fall
 // of the Philippines. A selected actor always takes priority.
 inline Address hotelTankScene(Memory m, Address ai, Address marker) {
-    if (!Memory::contains(ai, 0x7a4) || (m.word(ai + 0x598) >> 16) != 0x0207 ||
-        m.word(ai + 0xb4))
+    if (!Memory::contains(ai, sizeof(npc::TankAI)) || (m.word(ai + npc::Team) >> 16) != 0x0207 ||
+        m.word(ai + offsetof(npc::Object, targetAI)))
         return 0;
-    const auto scene = m.word(ai + 0x7a0);
-    if (!Memory::contains(scene, 0xbec) || m.word(scene + 0xb4c) != ai ||
-        !triggerNamed(m, m.word(ai + 12), "AO_Mech_JPN_Tank_Church") ||
+    const auto scene = m.word(ai + offsetof(npc::TankAI, tankNode));
+    if (!Memory::contains(scene, sizeof(npc::TankObject)) ||
+        m.word(scene + offsetof(npc::TankObject, aiObject)) != ai ||
+        !triggerNamed(m, m.word(ai + npc::ScriptObject), "AO_Mech_JPN_Tank_Church") ||
         !triggerNamed(m, marker, "AO_Location_Target_Town_Square_JPN") ||
         m.word(m.word(marker + 8) + 4) != marker || m.word(marker + 0x20))
         return 0;
@@ -185,8 +190,11 @@ template <class Guest> void tankArrival(Guest &cpu, Memory m) {
         return;
     const auto scene = hotelTankScene(m, ai, marker);
     // Final arrival clears the path, speed and movement state, retaining pathDest.
-    if (!scene || m.word(scene + 0xe0) || m.number(scene + 0x100) != 0 ||
-        m.word(scene + 0x12c) || !(m.number(ai + 0x730) > 0) || m.number(ai + 0x698) != Range)
+    if (!scene || m.word(scene + offsetof(npc::TankObject, path)) ||
+        m.number(scene + offsetof(npc::TankObject, pathSpeed)) != 0 ||
+        m.word(scene + offsetof(npc::TankObject, pathState)) ||
+        !(m.number(ai + offsetof(npc::Actor, health)) > 0) ||
+        m.number(ai + offsetof(npc::Object, fieldOfViewListRange)) != Range)
         return;
 
     auto squared = [&](Address a, Address b) {
@@ -195,7 +203,7 @@ template <class Guest> void tankArrival(Guest &cpu, Memory m) {
         const float z = m.number(a + 8) - m.number(b + 8);
         return x * x + y * y + z * z;
     };
-    const auto position = ai + 0x30, destination = scene + 0x220;
+    const Address position = ai + npc::Position, destination = scene + offsetof(npc::TankObject, pathDest);
     if (squared(position, destination) < Arrival * Arrival &&
         squared(destination, point) <= Range * Range && squared(position, point) > Range * Range) {
         // The marker is in range from the endpoint. Allow just this distance
@@ -208,11 +216,13 @@ template <class Guest> void tankArrival(Guest &cpu, Memory m) {
 // CAITankObject::Update tests only the actor pointer. ChooseTargetByID
 // also accepts a location, which sets both aim vectors and clears the actor.
 inline bool hotelTankAim(Memory m, Address ai) {
-    if (!Memory::contains(ai, 0x7a4) || m.word(ai + 0xb0) != 1 || !(m.word(ai + 0x5e8) & 2) ||
-        !hotelTankScene(m, ai, m.word(ai + 0xb8)))
+    if (!Memory::contains(ai, sizeof(npc::TankAI)) || m.word(ai + offsetof(npc::Object, nonAI)) != 1 ||
+        !(m.word(ai + offsetof(npc::Object, statusFlags)) & 2) ||
+        !hotelTankScene(m, ai, m.word(ai + offsetof(npc::Object, targetScript))))
         return false;
     for (unsigned i : {0u, 4u, 8u})
-        if (!std::isfinite(m.number(ai + 0xe0 + i)) || !std::isfinite(m.number(ai + 0x110 + i)))
+        if (!std::isfinite(m.number(ai + offsetof(npc::Object, targetMotion) + i)) ||
+            !std::isfinite(m.number(ai + offsetof(npc::Object, modifiedPosition) + i)))
             return false;
     return true;
 }
@@ -221,10 +231,11 @@ inline bool hotelTankAim(Memory m, Address ai) {
 // For mixed overlaps store a tag, up to six prior IDs and the depth in that
 // word. A single ID (including repeated entries) keeps the ordinary count.
 inline bool area(Memory m, Address buddy, unsigned id, bool enter) {
-    if (!Memory::contains(buddy, 0x48))
+    if (!Memory::contains(buddy, sizeof(npc::BuddyFollow)))
         return false;
     constexpr unsigned Tag = 0x60000000;
-    const auto current = m.word(buddy + 0x38), raw = m.word(buddy + 0x3c);
+    const auto current = m.word(buddy + offsetof(npc::BuddyFollow, teleportArea));
+    const auto raw = m.word(buddy + offsetof(npc::BuddyFollow, teleportAreaCount));
     const bool packed = (raw >> 28) == (Tag >> 28);
     const auto depth = packed ? raw & 15 : raw;
     std::array<unsigned, 7> ids{};
@@ -233,7 +244,7 @@ inline bool area(Memory m, Address buddy, unsigned id, bool enter) {
     if (!id || id > 15 || (enter && depth == ids.size())) {
         // Restore the native representation before an unsupported transition.
         if (packed)
-            m.putWord(buddy + 0x3c, depth);
+            m.putWord(buddy + offsetof(npc::BuddyFollow, teleportAreaCount), depth);
         return false;
     }
     if (!packed && id == current)
@@ -263,8 +274,8 @@ inline bool area(Memory m, Address buddy, unsigned id, bool enter) {
         mixed |= ids[i] != active;
         history |= ids[i] << (4 * (i + 1));
     }
-    m.putWord(buddy + 0x38, active);
-    m.putWord(buddy + 0x3c, mixed ? Tag | history | count : count);
+    m.putWord(buddy + offsetof(npc::BuddyFollow, teleportArea), active);
+    m.putWord(buddy + offsetof(npc::BuddyFollow, teleportAreaCount), mixed ? Tag | history | count : count);
     return true;
 }
 
@@ -273,7 +284,7 @@ template <class Guest> bool intercept(Guest &cpu) {
         cpu.exception)
         return false;
     Memory m{cpu.ram};
-    if (!m.player() || m.word(0x802c1b30))
+    if (!m.player() || m.word(layout::player::Multiplayer))
         return false;
     const auto record = cpu.gpr[31];
     switch (cpu.pc) {

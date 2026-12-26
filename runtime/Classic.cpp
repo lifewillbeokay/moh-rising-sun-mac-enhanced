@@ -436,7 +436,7 @@ struct Probe {
                 stderr, "[features] t=%lld flags=%u foot=%d wide=%d samples=%d ratio=%d yaw=%.5f\n",
                 sec, desktop->features.load(), desktop->onFoot.load(), desktop->wide.load(),
                 desktop->activeSamples.load(), desktop->activeAspect.load(),
-                p ? mem.number(p + 0x274) : 0);
+                p ? mem.number(p + offsetof(enhanced::layout::player::PlayerPrefix, yaw)) : 0);
         }
         if (play)
             play->store(mission ? (1 + logical / 30) : 0);
@@ -1101,7 +1101,7 @@ int run(const std::vector<fs::path> &discs, const Options &options) {
                 desktop.logical = play.mission ? play.logical : 0;
                 enhanced::play::Memory mem{system.GetMemory().GetRAM()};
                 const auto player = (play.mission || play.paused) ? mem.player() : 0;
-                const bool view = player && !mem.word(player + 0x1c28);
+                const bool view = player && !mem.letterboxed(player);
                 const bool wasPaused = desktop.pausedView;
                 desktop.pausedView = play.paused && view;
                 const bool wasShell = desktop.shell.exchange(play.shell != 0);
@@ -1122,7 +1122,7 @@ int run(const std::vector<fs::path> &discs, const Options &options) {
                     desktop.menus.field(page);
                 }
                 desktop.canSave = desktop.ready && mem.ram &&
-                    enhanced::play::saveEligible(play, view, mem.word(0x802f8058) != 0);
+                    enhanced::play::saveEligible(play, view, mem.inMenu());
                 // A missed retrace costs the original game an extra 16.7 ms.
                 // Allow more guest work between retraces only in single player.
                 // Keep the video rate, real-time throttle and time base unchanged.
@@ -1144,7 +1144,7 @@ int run(const std::vector<fs::path> &discs, const Options &options) {
                 {
                     std::lock_guard lock(desktop.mutex);
                     desktop.input.observe(player ? mem.playerButtons() : enhanced::PlayerButtons{},
-                                          foot, foot && (mem.word(player + 0xd44) & 0x400000));
+                                          foot, foot && (mem.pathFlags(player) & 0x400000));
                     if (desktop.onFoot.exchange(foot) != foot)
                         desktop.input.dx = desktop.input.dy = desktop.input.mx = desktop.input.my = 0;
                 }
