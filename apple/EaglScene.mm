@@ -447,6 +447,8 @@ struct Scene {
     } fitted;
     unsigned fittedWidth[3]{};
     Supersampling::Step step[3]{};
+    Native60Raster nativeRaster;
+    Native60Raster::Sample rasterSamples[3]{};
     Frame frame;
     ViewHistory motion;
     FreshLook look;
@@ -491,9 +493,13 @@ struct Scene {
         if (start > 0 && end > start && end - start < 1000) {
             const auto us = static_cast<unsigned>(std::round((end - start) * 1e6));
             ++completions.timed;
-            motion.sampling.completed(us, counts[i], step[i],
-                                      fittedWidth[i] ? fittedWidth[i] : size.width, size.width);
-            motion.timing(us, counts[i], shared[i]);
+            if (rasterSamples[i].generation) {
+                nativeRaster.completed(us, rasterSamples[i], size.width);
+            } else {
+                motion.sampling.completed(us, counts[i], step[i],
+                                          fittedWidth[i] ? fittedWidth[i] : size.width, size.width);
+                motion.timing(us, counts[i], shared[i]);
+            }
             completions.totalUs += us;
             completions.peakUs = std::max(completions.peakUs, us);
             completions.overBudget += end - start > 1. / 60;
@@ -955,6 +961,10 @@ bool begin(Scene &s, unsigned tick, unsigned hz, bool verifyViews) {
     s.retire(s.next);
     s.uploads[s.next].used = 0;
     s.verifyViews = verifyViews && s.kind == Output::Private;
+    const auto *session = play::session;
+    const bool native60 = !hz && !s.verifyViews && s.kind == Output::Private && session &&
+                          session->native60Active && session->presentation == motion::Direct;
+    s.nativeRaster.start(native60 ? tick : 0, native60 ? session->motionEpoch.load() : 0, s.size.width);
     s.motion.start(tick, s.kind == Output::Private ? hz : 0);
     s.look.begin(s.motion.limit && !s.verifyViews);
     s.recording = true;
@@ -1398,10 +1408,13 @@ static void uploadEffects(Scene &s, unsigned &views) {
 static bool fitScene(Scene &s) {
     auto &target = s.fitted;
     auto *session = play::session;
-    if (!target.expand || !session || !s.motion.panel60 || !s.depthClear || s.verifyViews ||
-        s.stats.historyCopies || s.stats.historyBlends || session->presentation != motion::Native)
+    const bool native60 = s.nativeRaster.tick != 0;
+    if (!target.expand || !session || !s.depthClear || s.verifyViews ||
+        s.stats.historyCopies || s.stats.historyBlends ||
+        (!native60 && (!s.motion.panel60 || session->presentation != motion::Native)))
         return false;
-    const auto size = s.motion.sampling.fit(s.size, motion::picture, s.motion.tick, session->motionEpoch);
+    const auto size = native60 ? s.nativeRaster.fit(s.size) :
+        s.motion.sampling.fit(s.size, motion::picture, s.motion.tick, session->motionEpoch);
     if (size == s.size)
         return false;
     if (target.resolve.width != size.width || target.resolve.height != size.height) {
@@ -1432,16 +1445,18 @@ static bool upload(Scene &s) {
     s.fittedWidth[s.next] = 0;
     const bool fitted = fitScene(s);
     s.step[s.next] = fitted ? s.motion.sampling.step : Supersampling::Selected;
+    const auto width = fitted ? s.fittedWidth[s.next] : s.size.width;
+    s.rasterSamples[s.next] = {s.nativeRaster.tick ? s.nativeRaster.generation : 0,
+                              s.stats.historyCopies || s.stats.historyBlends ? 0 : width};
     const bool dense = !fitted && !turning && s.motion.limit && !s.stats.historyCopies &&
                        (s.stats.fastQuads >= MaxVertices / 4 || (!s.verifyViews && s.motion.shareFog())) &&
                        preparePair(s);
     s.shared[s.next] = false;
     const bool share = dense && !s.motion.pairCooldown;
     count = s.motion.finish(!s.stats.skipped && !s.stats.immediateMisses, s.verifyViews, dense, fitted);
-    if (play::session && play::session->profiling && s.motion.limit)
+    if (play::session && play::session->profiling && (s.motion.limit || s.nativeRaster.tick))
         std::fprintf(stderr, "[eagl-raster] update=%u width=%u height=%u samples=%u short_queue=%u early_trim=%u\n",
-                     s.motion.tick,
-                     fitted ? unsigned(s.fitted.resolve.width) : s.size.width,
+                     s.motion.tick, width,
                      fitted ? unsigned(s.fitted.resolve.height) : s.size.height, s.size.samples,
                      unsigned(s.motion.shortQueue && s.motion.panel60 && !s.verifyViews &&
                               play::session->presentation == motion::Native),

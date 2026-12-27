@@ -5,7 +5,63 @@
 #include <cassert>
 
 namespace enhanced::eagl {
+static void native60Policy() {
+    Native60Raster raster;
+    constexpr Surface full{2560, 1792, 2, true};
+    constexpr Surface medium{1920, 1344, 2, true};
+    constexpr Surface floor{1280, 896, 2, true};
+    auto measure = [&](unsigned us, unsigned frames = 1) {
+        while (frames--)
+            raster.completed(us, {raster.generation, raster.width}, full.width);
+    };
+    raster.start(1, 3, full.width);
+    const Native60Raster::Sample old{raster.generation, full.width};
+    measure(50000);
+    measure(13000);
+    measure(17000);
+    assert(raster.fit(full) == full);
+    raster.start(2, 3, full.width);
+    measure(17000);
+    assert(raster.fit(full) == medium);
+    raster.completed(30000, old, full.width); // stale 4x measurement
+    measure(17000);
+    assert(raster.fit(full) == medium);
+    measure(17000);
+    assert(raster.fit(full) == floor);
+    constexpr Surface other{2560, 1440, 2, true};
+    assert(raster.fit(other) == other);
+    measure(50000, 3);
+    measure(5000, 29);
+    measure(6000); // not enough time at the next pixel count
+    measure(5000, 29);
+    measure(0);
+    assert(raster.fit(full) == floor);
+    measure(5000);
+    assert(raster.fit(full) == medium);
+    measure(6000, 30);
+    assert(raster.fit(full) == full);
+    measure(22000, 2);
+    assert(raster.fit(full) == floor);
+    raster.start(3, 4, full.width);
+    raster.completed(30000, old, full.width); // restore invalidates even the same width
+    measure(22000);
+    assert(raster.fit(full) == full);
+    measure(22000);
+    raster.start(9, 4, full.width);
+    assert(raster.fit(full) == full);
+    measure(22000, 2);
+    raster.start(0, 0, full.width);
+    assert(raster.fit(full) == full);
+    for (Surface fixed : {Surface{640, 448, 1}, floor}) {
+        raster.start(1, 0, fixed.width);
+        for (unsigned i = 0; i < 4; ++i)
+            raster.completed(50000, {raster.generation, fixed.width}, fixed.width);
+        assert(raster.width == fixed.width && raster.fit(fixed) == fixed);
+    }
+}
+
 void samplingPolicy() {
+    native60Policy();
     Supersampling policy;
     using S = Supersampling;
     constexpr Surface full{2560, 1792, 2, true};
@@ -110,9 +166,15 @@ void fittedViews(Mesh &mesh, Draw draw, Bytes ram, unsigned samples) {
     auto queue = [MTLCreateSystemDefaultDevice() newCommandQueue];
     auto scene = prepareDisplay({1920, 1344, samples});
     assert(scene && attachQueue(*scene, (__bridge void *)queue));
+    bool pressure = false;
     auto submit = [&](unsigned tick, float x, unsigned hz, bool verify, Blur blur = {}) {
         assert(begin(*scene, tick, hz, verify));
-        motion::picture = {tick + 1, 0, 1440, 810};
+        motion::picture = hz ? motion::Picture{tick + 1, 0, 1440, 810} : motion::Picture{};
+        if (pressure) {
+            auto &raster = scene->nativeRaster;
+            for (unsigned i = 0; i < 2; ++i)
+                raster.completed(17000, {raster.generation, 1920}, 1920);
+        }
         auto &poses = scene->motion;
         poses.timing(17000, 0);
         for (unsigned i = 0; i < 2; ++i)
@@ -146,6 +208,29 @@ void fittedViews(Mesh &mesh, Draw draw, Bytes ram, unsigned samples) {
     assert(!session.fittedWidth);
     session.presentation = motion::Direct;
     submit(6, 0, 60, false);
+    assert(!session.fittedWidth);
+    // Direct native updates have no worker picture or intermediate views.
+    // Private raster changes must preserve the final full-size image.
+    pressure = true;
+    submit(7, 0, 0, false);
+    assert(!session.fittedWidth);
+    session.native60Active = true;
+    assert(!submit(8, .75f, 0, false).views);
+    assert(session.fittedWidth == 1280 && scene->fitted.resolve.height == 896);
+    assert(scene->fitted.depth.sampleCount == samples);
+    assert(copyResolved(*scene, pixels) && pixels[right] && !pixels[center]);
+    pressure = false;
+    submit(9, 0, 0, false, {4, 112, true});
+    assert(!session.fittedWidth);
+    submit(10, 0, 0, false);
+    assert(session.fittedWidth == 1280);
+    pressure = true;
+    submit(11, 0, 0, true);
+    assert(!session.fittedWidth);
+    submit(12, 0, 60, false);
+    assert(!session.fittedWidth);
+    session.presentation = motion::Native;
+    submit(13, 0, 0, false);
     assert(!session.fittedWidth);
     motion::picture = oldPicture;
     play::session = saved;
