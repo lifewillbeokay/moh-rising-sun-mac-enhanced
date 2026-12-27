@@ -153,7 +153,11 @@ struct BuddyFixture : Fixture {
         m.putWord(Ally + 0x598, 0x01040000);
         m.putWord(Ally + 0x244, A);
         m.putWord(Ally + 0x258, 1);
+        m.putWord(Ally + 0x344, 1);
+        m.putWord(Ally + 0x360, Player);
+        m.put(Ally + 0x730, 100);
         m.putWord(Buddy, Ally);
+        m.putWord(Buddy + 0x24, 1);
         m.putWord(Buddy + 8, 1);
         m.putWord(Buddy + 12, 0x802e7d28);
         m.putWord(Player + 0xd4c, 0x80000000);
@@ -241,6 +245,8 @@ void contact() {
     m.putWord(Ally + 0x594, 4);
     assert(!f.bump(14.75f)); // normal follow
     m.putWord(Ally + 0x378, 0);
+    assert(!f.bump(15)); // the previous order still owns the cookie
+    m.putWord(Ally + 0x594, 0);
     assert(f.bump(15) && f.cpu.gpr[4] == 268 && f.cpu.gpr[3] == Script);
     assert(!f.bump(15, buddies::Disable) && !m.word(Buddy + 0x40));
 }
@@ -306,6 +312,7 @@ struct ArrivalFixture : BuddyFixture {
         assert(buddies::followEnabled);
         m.putWord(Player + 0xd44, 0);
         m.putWord(Ally + 0x378, Buddy);
+        m.putWord(Buddy + 0x24, 0);
         m.putWord(Ally + 0x594, 2);
         m.put(Buddy + 0x14, 3);
         m.put(Buddy + 0x18, 6);
@@ -1989,14 +1996,15 @@ void auditMovement() {
             const auto reserved = m.word(Buddy + ai::MovingAway);
             if (tag == "free")
                 assert(reserved);
-            if (tag == "cover" || tag == "queued" || tag == "live-front")
+            if (tag != "free" && tag != "dead-front")
                 assert(!reserved);
             std::printf("%s %s reserved=%u\n", mounted ? "mounted" : "foot", condition, reserved);
         }
     }
 
     for (auto condition : {"free", "disabled-cell", "off-network", "cover", "script", "queued", "reload",
-                           "occupied", "wall", "floor", "expired", "recycled", "disabled", "dead"}) {
+                           "occupied", "wall", "floor", "expired", "recycled", "disabled", "dead",
+                           "order", "off-aim", "new-target", "death-camera", "bump", "forced", "claimed"}) {
         BuddyFixture f;
         const std::string_view tag(condition);
         auto m = f.m;
@@ -2023,6 +2031,20 @@ void auditMovement() {
             m.putWord(Buddy + ai::Enabled, 0);
         if (tag == "dead")
             m.put(Ally + hp, 0);
+        if (tag == "order")
+            m.putWord(Ally + ai::Cookie, 2);
+        if (tag == "off-aim")
+            m.putWord(Player + 0xd44, 0);
+        if (tag == "new-target")
+            m.putWord(Ally + offsetof(ai::Object, targetAI), Enemy);
+        if (tag == "death-camera")
+            m.put(Player + offsetof(player::PlayerPrefix, deathTimer), 1);
+        if (tag == "bump")
+            m.put(Buddy + ai::MoveExpiry, 7.6f);
+        if (tag == "forced")
+            m.putWord(Cover + offsetof(ai::Cover, forced), 1);
+        if (tag == "claimed")
+            m.putWord(Cover + offsetof(ai::Cover, coverScript), Enemy);
         if (tag == "occupied") {
             m.putWord(Ally + ai::NextGlobal, Enemy);
             write(m, Enemy + ai::Position, {-1.35f, 2.3f, 10});
@@ -2031,12 +2053,17 @@ void auditMovement() {
             scenery_fixture::wall(m, -0.6f, 0, -0.6f, 4, 9, 12);
         if (tag == "floor")
             f.polygon(0, 14);
+        if (tag == "free") {
+            // StartBehavior clears stopped before asking the script for the point.
+            m.putWord(Ally + ai::CurrentBehavior, Buddy);
+            m.putWord(Buddy + offsetof(ai::BuddyFollow, stopped), 0);
+        }
         const bool used = f.move();
-        if (tag == "free")
-            assert(used);
-        if (tag == "wall" || tag == "occupied" || tag == "reload" || tag == "recycled" || tag == "expired")
-            assert(!used);
-        std::printf("delayed %s redirected=%d repeated=%d\n", condition, used, used && f.move());
+        assert(used == (tag == "free"));
+        const bool repeated = f.move();
+        assert(repeated == used && buddies::counters.steps == unsigned(used));
+        assert(m.word(Buddy + ai::MovingAway)); // the original script still owns the request
+        std::printf("delayed %s redirected=%d repeated=%d\n", condition, used, repeated);
     }
     for (unsigned value : {0u, 1u, 2u, 0x01000000u}) {
         TacticsFixture f;

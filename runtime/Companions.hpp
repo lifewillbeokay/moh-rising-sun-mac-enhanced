@@ -72,9 +72,21 @@ inline bool joined(const navigation::Mesh &mesh, Address start, Address goal, Po
     return false;
 }
 
-// A short lateral walk on this convex polygon or one directly linked to it.
-// Reject gaps in the walkable surface, even if the far endpoint is valid.
-inline bool sidestep(Memory m, Observation &o, Point player, float now, bool retry = false) {
+inline Address mountedWeapon(Memory m, Address p) {
+    return m.pathFlags(p) & 0x8000 ? m.word(p + offsetof(layout::player::PlayerPrefix, mountedWeapon)) : 0;
+}
+
+// The endpoint must be on this polygon or a directly linked neighbor.
+// Check again at handoff, including gaps in the walkable surface.
+inline bool walkable(const navigation::Mesh &mesh, Address start, Point actor, Point &p) {
+    const auto net = mesh.network(start);
+    const auto goal = mesh.locate(p, net);
+    return mesh.enabled(goal) && mesh.inside(goal, p) &&
+           (goal == start || joined(mesh, start, goal, actor, p)) &&
+           floorHeight(mesh, goal, p) && std::abs(p.z - actor.z) <= 0.65f && mesh.locate(p, net) == goal;
+}
+
+inline bool sidestep(Memory m, Observation &o, Point player, float now, bool retry = false, bool aimed = false) {
     navigation::Mesh mesh{m};
     auto start = m.word(o.ai + offsetof(npc::Object, path.currentNode));
     const auto actor = navigation::read(m, o.ai + npc::Position);
@@ -83,7 +95,6 @@ inline bool sidestep(Memory m, Observation &o, Point player, float now, bool ret
         !actor.valid() || !player.valid() || gap < 0.05f || navigation::distance(actor, player) >= 5.95f ||
         !mesh.inside(start, actor))
         return false;
-    const auto net = mesh.network(start);
     const float dx = (actor.x - player.x) / gap, dy = (actor.y - player.y) / gap;
     for (float length : {1.35f, 1.05f, 1.75f}) {
         Point choice{};
@@ -95,13 +106,7 @@ inline bool sidestep(Memory m, Observation &o, Point player, float now, bool ret
             if (retry && (p.x - actor.x) * (o.destination.x - actor.x) +
                              (p.y - actor.y) * (o.destination.y - actor.y) > 0)
                 continue;
-            const auto goal = mesh.locate(p, net);
-            if (!mesh.enabled(goal) || !mesh.inside(goal, p))
-                continue;
-            if (goal != start && !joined(mesh, start, goal, actor, p))
-                continue;
-            if (!floorHeight(mesh, goal, p) || std::abs(p.z - actor.z) > 0.65f ||
-                mesh.locate(p, net) != goal)
+            if (!walkable(mesh, start, actor, p))
                 continue;
             const float room = navigation::freeSpace(m, o.ai, actor, p, now);
             if (room < 0 || room <= best || !navigation::clearDetour(m, o.ai, actor, p))
@@ -112,6 +117,9 @@ inline bool sidestep(Memory m, Observation &o, Point player, float now, bool ret
         if (best >= 0) {
             o.destination = choice;
             o.until = now + 1.5f;
+            const auto p = m.player();
+            o.step = {p, mountedWeapon(m, p), m.word(o.ai + offsetof(npc::Object, targetAI)),
+                      m.word(o.ai + npc::State), aimed, false};
             return true;
         }
     }
@@ -225,7 +233,8 @@ bool contact(Guest &cpu, Memory m, Address a, Observation &o, Point player, floa
     o.contact = now;
     const auto active = m.word(o.ai + npc::CurrentBehavior), cookie = m.word(o.ai + npc::Cookie);
     const bool walking = active == a && (cookie == 7 || cookie == 8);
-    if (now - o.stuckSince < 1.25f || o.attempts >= 2 || m.word(a + npc::CantReach) ||
+    if (now - o.stuckSince < 1.25f || o.attempts >= 2 || !awareness::follower(m, o.ai, m.player()) ||
+        !awareness::playing(m, m.player()) || (!walking && (cookie || m.word(o.ai + npc::WalkType))) ||
         m.word(o.ai + npc::State) != 3 || (active && !walking) || m.word(o.ai + npc::NextBehavior) ||
         xy(actor, player) > 1.6f)
         return false;
@@ -435,22 +444,41 @@ bool tactics(Guest &cpu, Memory m, const Observation &o, Address p, Point player
 constexpr unsigned Checking = 0x52535649;
 inline bool canYield(Memory m, Address ai, Address p) {
     const bool idle = m.word(ai + npc::State) == 3 && !m.word(ai + npc::CurrentBehavior);
-    if (!(m.pathFlags(p) & 0x8000))
-        return idle && (m.pathFlags(p) & 0x08000000);
-    // A validated mounted camera is already sighted. A stationary
-    // rifleman can yield, but never interrupt cover, travel or a script.
-    return (idle || usingRifle(m, ai)) && ownsZone(m, ai, p) &&
-           m.word(ai + Offset + offsetof(BuddyFollow, stopped)) && !m.word(ai + npc::WalkType) &&
-           !m.word(ai + npc::Cookie) && !m.word(ai + offsetof(npc::Object, nonAI)) &&
-           !m.word(ai + offsetof(npc::Object, targetScript));
+    const auto flags = m.pathFlags(p);
+    // A mounted camera is already sighted and can request a step from
+    // a stationary rifleman. Both modes defer to walks, cover and orders.
+    return ((flags & 0x8000) ? idle || usingRifle(m, ai) : idle && (flags & 0x08000000)) &&
+           awareness::follower(m, ai, p) && m.word(ai + Offset + offsetof(BuddyFollow, stopped)) &&
+           !m.word(ai + Offset + npc::MovingAway) && !m.word(ai + npc::WalkType) &&
+           !m.word(ai + npc::Cookie) && !m.word(ai + npc::NextBehavior);
+}
+
+inline bool stillRequested(Memory m, const Observation &o, Address p) {
+    const auto ai = o.ai, a = ai + Offset;
+    const auto &step = o.step;
+    if (step.player != p || !awareness::playing(m, p) || mountedWeapon(m, p) != step.mountedWeapon ||
+        !awareness::follower(m, ai, p) || m.word(ai + npc::State) != step.state ||
+        m.word(ai + offsetof(npc::Object, targetAI)) != step.target ||
+        !m.word(a + npc::MovingAway) || m.word(ai + npc::NextBehavior))
+        return false;
+    // A fresh BumpPlayer renews the guest deadline and owns its own retreat.
+    if (step.aimed && (!yieldEnabled || m.number(a + npc::MoveExpiry) != o.until ||
+                       (!step.mountedWeapon && !(m.pathFlags(p) & 0x08000000)) ||
+                       (!step.redirected && !obstructs(m, p, ai))))
+        return false;
+    // StartBehavior can clear stopped before the script requests a point.
+    // Accept the native retreat, never a competing walk or cover order.
+    const auto active = m.word(ai + npc::CurrentBehavior), cookie = m.word(ai + npc::Cookie);
+    if (active == a)
+        return (!cookie && !m.word(ai + npc::WalkType)) || cookie == 7 || cookie == 8;
+    return !cookie && !m.word(ai + npc::WalkType) &&
+           (!active || (step.aimed && step.mountedWeapon && usingRifle(m, ai)));
 }
 
 template <class Guest>
-bool aim(Guest &cpu, Memory m, Address a, Observation &o, Address p, float now) {
+bool aim(Guest &cpu, Memory m, Observation &o, Address p, float now) {
     const auto ai = o.ai, soldier = m.word(ai + npc::SceneNode);
     if (!canYield(m, ai, p) ||
-        !m.word(a + npc::Enabled) || m.word(a + npc::CantReach) || m.word(a + npc::MovingAway) ||
-        m.word(ai + npc::NextBehavior) ||
         !Memory::contains(soldier, npc::SphereEnd) || !Memory::contains(m.word(layout::player::Scene), 4)) {
         o.dwell = -1;
         return false;
@@ -475,6 +503,7 @@ bool aim(Guest &cpu, Memory m, Address a, Observation &o, Address p, float now) 
     auto chest = navigation::read(m, soldier + offsetof(npc::SoldierObject, world2.center));
     if (!chest.valid() || navigation::distance(chest, navigation::read(m, ai + npc::Position)) > 2)
         return false;
+    o.checking = true;
     cpu.gpr[28] = Checking;
     cpu.gpr[29] = ~Checking;
     cpu.fpr[30] = cpu.fpr[1];
@@ -549,9 +578,12 @@ template <class Guest> bool intercept(Guest &cpu) {
         }
         if (followEnabled)
             arrival(cpu, m, a, o, p, player, now);
-        return yieldEnabled && aim(cpu, m, a, o, p, now);
+        return yieldEnabled && aim(cpu, m, o, p, now);
     } else if (visionResult && yieldEnabled) {
-        if (!cpu.gpr[3] && sidestep(m, o, player, now)) {
+        const bool checked = o.checking;
+        o.checking = false;
+        if (checked && !cpu.gpr[3] && awareness::playing(m, p) && canYield(m, ai, p) &&
+            sidestep(m, o, player, now, false, true)) {
             // Let the original scoring, priority and start logic run.
             m.putWord(a + npc::MovingAway, 1);
             m.put(a + npc::MoveExpiry, now + 1.5f);
@@ -561,20 +593,28 @@ template <class Guest> bool intercept(Guest &cpu) {
     } else if (cpu.pc == navigation::Retreat && now < o.until && cpu.lr == 0x800dcbc8 &&
                cpu.gpr[31] == p && !cpu.gpr[5] && cpu.fpr[1] == 6 &&
                Memory::contains(cpu.gpr[1], 0x48) && m.word(cpu.gpr[1] + 0x44) == 0x800fbd00 &&
-               Memory::contains(cpu.gpr[26], sizeof(npc::XYZ)) && m.word(a + npc::MovingAway)) {
+               Memory::contains(cpu.gpr[26], sizeof(npc::XYZ))) {
         // Consume only the original six-unit move-point request. The game
         // still walks the route, handles collisions and reports completion.
         // The event can be delayed. Re-check from the current position so
         // a new occupant cannot be walked through on a stale reservation.
         const auto actor = navigation::read(m, ai + npc::Position);
-        if (navigation::freeSpace(m, ai, actor, o.destination, now) < 0 ||
+        const navigation::Mesh mesh{m};
+        const auto start = m.word(ai + offsetof(npc::Object, path.currentNode));
+        auto destination = o.destination;
+        if (!stillRequested(m, o, p) || !mesh.valid() || !mesh.enabled(start) ||
+            !mesh.inside(start, actor) || !walkable(mesh, start, actor, destination) ||
+            std::abs(destination.z - o.destination.z) > 0.05f ||
+            navigation::freeSpace(m, ai, actor, o.destination, now) < 0 ||
             !navigation::clearDetour(m, ai, actor, o.destination)) {
             o.until = 0;
             return false;
         }
         navigation::write(m, cpu.gpr[26], o.destination);
         cpu.pc = 0x800dcbfc;
-        ++counters.steps;
+        if (!o.step.redirected)
+            ++counters.steps;
+        o.step.redirected = true;
         return true;
     }
     return false;
