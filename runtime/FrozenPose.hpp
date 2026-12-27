@@ -2,6 +2,9 @@
 #pragma once
 
 #include "EaglSkin.hpp"
+#include <algorithm>
+#include <array>
+#include <bitset>
 #include <cmath>
 
 namespace enhanced::eagl::frozen {
@@ -47,16 +50,63 @@ inline bool settled(const Skeleton &a, const Skeleton &b, unsigned slots) {
                 return false;
     return true;
 }
-inline bool inView(const Matrix &v, const Projection &lens, float x, float y, float z) {
+inline constexpr unsigned Capacity = 32, DrawLimit = 16;
+inline constexpr float Radius = 3.f;
+
+// Use the world pass's actual projection, including its asymmetric offsets.
+// Even a bad projection for a single frame must not authorize eviction.
+inline bool validLens(const Projection &lens) {
+    return lens[0] != 0 && lens[2] != 0 &&
+           std::all_of(lens.begin(), lens.begin() + 4, [](float f) { return std::isfinite(f); });
+}
+
+struct Sight {
+    float distance;
+    bool visible;
+};
+
+inline Sight inspect(const Matrix &v, const Projection &lens, float x, float y, float z) {
     auto row = [&](int i) { return v[i]*x + v[i+1]*y + v[i+2]*z + v[i+3]; };
-    // Conservative radius about the soldier origin, in world units.
-    const float d = -row(8);
-    if (!(d > -3 && std::isfinite(d)))
-        return false;
+    const float u = row(0), w = row(4), d = -row(8);
+    const float distance = std::sqrt(u*u + w*w + d*d);
     auto inside = [&](float value, float scale, float offset) {
-        return std::isfinite(scale) && std::isfinite(offset) &&
-               std::abs(scale*value - offset*d) <= d + 3*(1 + std::abs(scale) + std::abs(offset));
+        return std::abs(scale*value - offset*d) <= d + Radius*(1 + std::abs(scale) + std::abs(offset));
     };
-    return inside(row(0), lens[0], lens[1]) && inside(row(4), lens[2], lens[3]);
+    return {distance, std::isfinite(distance) && d > -Radius &&
+                      inside(u, lens[0], lens[1]) && inside(w, lens[2], lens[3])};
+}
+
+// Entries stay in admission order. Only a confirmed handoff at capacity
+// needs a victim. Among similarly distant copies, release the oldest.
+using Sights = std::array<Sight, Capacity>;
+inline unsigned victim(const Sights &stored, Sight incoming) {
+    float farthest = incoming.visible ? 0.f : incoming.distance;
+    for (auto s : stored)
+        if (!s.visible)
+            farthest = std::max(farthest, s.distance);
+    for (unsigned i = 0; i < Capacity; ++i)
+        if (!stored[i].visible && stored[i].distance >= farthest - Radius)
+            return i;
+    return Capacity; // Everything is in view, or the newcomer is farther away.
+}
+
+inline std::bitset<Capacity> nearest(const Sights &stored) {
+    std::array<unsigned, Capacity> order;
+    unsigned count = 0;
+    for (unsigned i = 0; i < Capacity; ++i)
+        if (stored[i].visible)
+            order[count++] = i;
+    if (count > DrawLimit) {
+        std::partial_sort(order.begin(), order.begin() + DrawLimit, order.begin() + count,
+                          [&](unsigned i, unsigned j) {
+            const float a = stored[i].distance, b = stored[j].distance;
+            return a == b ? i < j : a < b;
+        });
+        count = DrawLimit;
+    }
+    std::bitset<Capacity> selected;
+    for (unsigned i = 0; i < count; ++i)
+        selected.set(order[i]);
+    return selected;
 }
 } // namespace enhanced::eagl::frozen

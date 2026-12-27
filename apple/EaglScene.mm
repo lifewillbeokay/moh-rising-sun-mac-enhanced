@@ -310,7 +310,7 @@ struct Remains {
         }
     };
     bodies::Tracker tracker;
-    std::vector<Body> copies;
+    std::vector<Body> candidates, copies;
     Matrix view{}, inverseView{};
     unsigned tick = 0, visible = 0;
     bool camera = false, allow = false, submitted = false, repeat = false;
@@ -332,6 +332,48 @@ struct Remains {
         return true;
     }
 
+    void retire() {
+        std::erase_if(copies, [&](const Body &body) {
+            return tracker.state(body.key) != bodies::State::Frozen;
+        });
+    }
+
+    frozen::Sights sights(const Projection &lens) const {
+        frozen::Sights result{};
+        for (unsigned i = 0; i < copies.size(); ++i) {
+            const auto &k = copies[i].key;
+            result[i] = frozen::inspect(view, lens, k.x, k.y, k.z);
+        }
+        return result;
+    }
+
+    // Only make room for a stable, unlinked pose with a current world camera.
+    // Keep admission order so equally distant copies have a stable tie-break.
+    void admit(const Projection &lens) {
+        for (auto it = candidates.begin(); it != candidates.end();) {
+            if (!it->frozen) {
+                ++it;
+                continue;
+            }
+            auto body = std::move(*it);
+            it = candidates.erase(it);
+            const auto &k = body.key;
+            if (tracker.state(k) != bodies::State::Frozen)
+                continue;
+            if (copies.size() == frozen::Capacity) {
+                const auto incoming = frozen::inspect(view, lens, k.x, k.y, k.z);
+                const auto index = frozen::victim(sights(lens), incoming);
+                if (index == frozen::Capacity) {
+                    tracker.abandon(k);
+                    continue;
+                }
+                tracker.abandon(copies[index].key);
+                copies.erase(copies.begin() + index);
+            }
+            copies.push_back(std::move(body));
+        }
+    }
+
     void collect(Bytes ram, const Mesh &mesh, const Draw &draw, const Packet &packet, const Uniforms &p) {
         const auto key = tracker.capture(draw.motionOwner);
         if (!key)
@@ -340,15 +382,15 @@ struct Remains {
             tracker.abandon(key);
             return;
         }
-        auto it = std::find_if(copies.begin(), copies.end(), [&](const Body &b) { return b.key == key; });
-        if (it == copies.end()) {
-            // Bound the extra draws without evicting an earlier casualty.
-            if (copies.size() >= 8) {
+        auto it = std::find_if(candidates.begin(), candidates.end(), [&](const Body &b) { return b.key == key; });
+        if (it == candidates.end()) {
+            // Keep staging bounded separately from confirmed, unlinked copies.
+            if (candidates.size() >= 8) {
                 tracker.abandon(key);
                 return;
             }
-            copies.emplace_back().key = key;
-            it = copies.end() - 1;
+            candidates.emplace_back().key = key;
+            it = candidates.end() - 1;
         }
         if (it->failed || it->frozen)
             return;
@@ -631,7 +673,8 @@ void bodyFrame(Scene &s, play::Memory ram, unsigned tick) {
         return;
     r.tick = tick;
     r.tracker.begin(ram, tick);
-    std::erase_if(r.copies, [&](Remains::Body &body) {
+    r.retire();
+    std::erase_if(r.candidates, [&](Remains::Body &body) {
         const auto state = r.tracker.state(body.key);
         if (state == bodies::State::Invalid)
             return true;
@@ -655,10 +698,10 @@ void bodyFrame(Scene &s, play::Memory ram, unsigned tick) {
     });
     if (play::session && play::session->profiling && tick % 30 == 0) {
         auto &c = r.tracker.stats;
-        const auto frozen = std::count_if(r.copies.begin(), r.copies.end(), [](auto &b) { return b.frozen; });
         std::fprintf(stderr, "[bodies] tick=%u deaths=%u settled=%u unsupported=%u captured=%u marks=%u "
                      "unlinked=%u cached=%zu frozen=%zu visible=%u\n", tick, c.deaths, c.settled,
-                     c.missedArea, c.captures, c.marks, c.handoffs, r.copies.size(), size_t(frozen), r.visible);
+                     c.missedArea, c.captures, c.marks, c.handoffs,
+                     r.copies.size() + r.candidates.size(), r.copies.size(), r.visible);
     }
 }
 
@@ -666,15 +709,18 @@ void bodyFrame(Scene &s, play::Memory ram, unsigned tick) {
 // Indexing happens as packets are appended so all later indices stay valid.
 static void drawBodies(Scene &s, const Draw &draw, const Uniforms &p, Bytes ram) {
     auto &r = *s.remains;
-    if (r.submitted || r.copies.empty() || !r.allow || draw.orthographic ||
-        !draw.writeDepth || draw.blend || !r.world(ram))
+    if (r.submitted || (r.copies.empty() && r.candidates.empty()) || !r.allow || draw.orthographic ||
+        !draw.writeDepth || draw.blend || !frozen::validLens(draw.projection) || !r.world(ram))
         return;
     r.submitted = true;
-    for (const auto &body : r.copies) {
-        const auto &k = body.key;
-        if (!body.frozen || r.tracker.state(k) != bodies::State::Frozen ||
-            !frozen::inView(r.view, draw.projection, k.x, k.y, k.z))
+    // An area can unload between the logical update and the first world draw.
+    r.retire();
+    r.admit(draw.projection);
+    const auto selected = frozen::nearest(r.sights(draw.projection));
+    for (unsigned i = 0; i < r.copies.size(); ++i) {
+        if (!selected[i])
             continue;
+        const auto &body = r.copies[i];
         ++r.visible;
         for (const auto &strip : body.pose) {
             const unsigned index = s.frame.parameters.size();

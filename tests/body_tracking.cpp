@@ -61,14 +61,61 @@ void pose() {
     assert(world.rows[1] == identity);
 
     const Projection lens{1.5f,0,2,0,1,0};
-    assert(frozen::inView(identity, lens, 0, 0, -10));
-    assert(frozen::inView(identity, lens, 7, 0, -10)); // bounds enter the frustum
-    assert(!frozen::inView(identity, lens, 15, 0, -10));
-    assert(!frozen::inView(identity, lens, 0, -12, -10));
-    assert(!frozen::inView(identity, lens, 0, 0, 10));
-    assert(!frozen::inView(identity, lens, NAN, 0, -10));
-    assert(frozen::inView(moved, lens, 15, 0, -1)); // camera turns to face it
-    assert(frozen::inView(identity, {1,.5f,1,0,1,0}, 30, 0, -20));
+    assert(frozen::inspect(identity, lens, 0, 0, -10).visible);
+    assert(frozen::inspect(identity, lens, 7, 0, -10).visible); // bounds enter the frustum
+    assert(!frozen::inspect(identity, lens, 15, 0, -10).visible);
+    assert(!frozen::inspect(identity, lens, 0, -12, -10).visible);
+    assert(!frozen::inspect(identity, lens, 0, 0, 10).visible);
+    assert(!frozen::inspect(identity, lens, NAN, 0, -10).visible);
+    assert(frozen::inspect(moved, lens, 15, 0, -1).visible); // camera turns to face it
+    assert(frozen::inspect(identity, {1,.5f,1,0,1,0}, 30, 0, -20).visible);
+}
+
+void selection() {
+    using namespace enhanced::eagl;
+    using namespace frozen;
+    static_assert(Capacity == 32 && DrawLimit == 16);
+    const Matrix eye{1,0,0,0, 0,1,0,0, 0,0,1,0};
+    const Matrix back{-1,0,0,0, 0,1,0,0, 0,0,-1,0};
+    const Projection lens{1.5f,0,2,0,1,0};
+    assert(validLens(lens) && !validLens({}) && !validLens({1,0,1,NAN,0,0}));
+    Sights stored{};
+    assert(nearest(stored).none());
+    for (unsigned i = 0; i < Capacity; ++i) {
+        stored[i] = inspect(eye, lens, 0, 0, -float(50 - i));
+        const auto mask = nearest(stored);
+        assert(mask.count() == std::min(i + 1, DrawLimit) && mask[i]);
+        if (i >= DrawLimit)
+            assert(!mask[i - DrawLimit]);
+    }
+    // Sideways distance matters too. Equal distances preserve admission order.
+    stored.fill(inspect(eye, lens, 0, 0, -10));
+    assert(nearest(stored).to_ulong() == 0xffff);
+    stored[0] = inspect(eye, lens, 6, 0, -9);
+    assert(stored[0].visible && nearest(stored).to_ulong() == 0x1fffe);
+    for (auto view : {eye, back, eye}) {
+        for (unsigned i = 0; i < Capacity; ++i)
+            stored[i] = inspect(view, lens, 0, 0, i < 16 ? -20 : 20);
+        assert(nearest(stored).to_ulong() == (view == eye ? 0xffffUL : 0xffff0000UL));
+    }
+}
+
+void replacement() {
+    using namespace enhanced::eagl::frozen;
+    Sights stored;
+    stored.fill({50, true});
+    const Sight next{4, true};
+    // Even a visible copy outside the nearest 16 is protected.
+    assert(victim(stored, next) == Capacity);
+    stored[1] = {6, false};
+    stored[17] = {30, false};
+    stored[23] = {32, false};
+    assert(victim(stored, next) == 17);
+    assert(victim(stored, {40, false}) == Capacity);
+    stored[17].visible = true;
+    assert(victim(stored, next) == 23);
+    stored[23].visible = true;
+    assert(victim(stored, next) == 1);
 }
 
 void hooks() {
@@ -287,6 +334,8 @@ int main(int argc, char **argv) {
     assert(argc == 2);
     const std::string_view test = argv[1];
     if (test == "pose") pose();
+    else if (test == "selection") selection();
+    else if (test == "replacement") replacement();
     else if (test == "hooks") hooks();
     else if (test == "lifecycle") lifecycle();
     else if (test == "guards") guards();
