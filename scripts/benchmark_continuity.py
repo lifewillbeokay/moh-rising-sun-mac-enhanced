@@ -28,6 +28,23 @@ def p95(values):
     return sorted(values)[math.ceil(.95 * len(values)) - 1] if values else None
 
 
+def worst_second(shown):
+    """Slowest trailing second in one replay, including both endpoint updates."""
+    first = 0
+    worst = None
+    for last, (time, tick, _) in enumerate(shown):
+        if time - shown[0][0] < 1_000_000:
+            continue
+        # Include the interval crossing the left edge. Divide by its actual
+        # duration so 16,667 us intervals report ~60 FPS, never a rounded 59.
+        while time - shown[first + 1][0] >= 1_000_000:
+            first += 1
+        fps = (last - first) * 1_000_000 / (time - shown[first][0])
+        if worst is None or fps < worst["fps"]:
+            worst = dict(fps=fps, first=shown[first][1], last=tick)
+    return worst
+
+
 def presentation(log, case, pool):
     start, end = case["start"], case["end"]
 
@@ -54,16 +71,30 @@ def presentation(log, case, pool):
         raise ValueError("Unexpected or out-of-order presentation")
     queued = {r["update"]: r["enqueue"] for r in dispatch}
     leads = [(t - queued[n]) / 1000 for t, n, m in shown if not m and 0 < queued[n] <= t]
+    gaps = [(b[0] - a[0]) / 1000 for a, b in zip(shown, shown[1:])]
+    timing = bench.presentation(log, case)
+    complete = observed == expected and not timing["dropped"] and all(g > 0 for g in gaps)
+    # A zero callback may mean the display was locked. Preserve the observed
+    # rate for diagnosis, but never certify an incomplete run.
+    worst = worst_second(shown)
+    paired = {n for _, n, m in shown if m}
+    stall = eagl.longest_gap(paired, start, end) if shown else None
+    if worst:
+        pool["seconds"].append(worst["fps"])
+    if shown:
+        pool["stalls"].append(stall["updates"] if stall else 0)
+    pool["incomplete"] += not complete
     pool["leads"].extend(leads)
-    pool["gaps"].extend((b[0] - a[0]) / 1000 for a, b in zip(shown, shown[1:]))
+    pool["gaps"].extend(gaps)
     pool["paired"] += sum(bool(r["views"]) for r in frames)
     pool["missing"] += sum((expected - observed).values())
-    timing = bench.presentation(log, case)
     return dict(**eagl.view_coverage(frames, start, end),
                 composed_middle=sum(r["views"] for r in frames),
+                worst_second=worst, longest_without_shown_extra=stall,
+                gaps_over_25ms=sum(g > 25 for g in gaps),
                 lead_samples=len(leads), lead_p95_ms=p95(leads),
                 lead_median_ms=statistics.median(leads) if leads else None,
-                timestamps_complete=observed == expected and not timing["dropped"],
+                timestamps_complete=complete,
                 real_without_timestamp=sum(not observed[n, 0] for n in range(start, end)),
                 missing_timestamps=sum((expected - observed).values()),
                 **{k: timing[k] for k in ("presented", "middle", "dropped", "missing_real",
@@ -71,7 +102,7 @@ def presentation(log, case, pool):
 
 
 def new_pool():
-    return dict(cpu=[], leads=[], gaps=[], paired=0, missing=0)
+    return dict(cpu=[], leads=[], gaps=[], paired=0, missing=0, seconds=[], stalls=[], incomplete=0)
 
 
 def pooled(pool):
@@ -79,6 +110,9 @@ def pooled(pool):
     duration = sum(pool["gaps"])
     return dict(updates=len(pool["cpu"]), paired=pool["paired"], cpu_p95_ms=p95(pool["cpu"]),
                 presented_fps=1000 * len(pool["gaps"]) / duration if duration else None,
+                worst_second_fps=min(pool["seconds"], default=None),
+                longest_without_shown_extra=max(pool["stalls"], default=None),
+                incomplete_runs=pool["incomplete"], gap_max_ms=max(pool["gaps"], default=None),
                 missing_timestamps=pool["missing"], gap_p95_ms=p95(pool["gaps"]),
                 gaps_over_25ms=sum(g > 25 for g in pool["gaps"]),
                 lead_samples=len(pool["leads"]), lead_p95_ms=p95(pool["leads"]))
@@ -93,6 +127,9 @@ def measure(log, case, pool):
     motion = [r for r in eagl.counters(log, "eagl-motion") if case["start"] <= r["tick"] < case["end"]]
     renderer = dict(samples=len(motion), **{k: sum(r[k] for r in motion)
                                           for k in ("actors", "rigid", "held", "paired")})
+    raster = [r for r in eagl.counters(log, "eagl-raster") if case["start"] <= r["update"] < case["end"]]
+    if raster:
+        renderer["raster_widths"] = dict(Counter(str(r["width"]) for r in raster))
     raw = perf.measure(log, case)
     metrics = {k: raw[k] for k in METRICS}
     timing = perf.records(log, "timing", case)
@@ -120,6 +157,8 @@ def plan(args, binaries):
         raise ValueError("Choose distinct checkpoints")
     library = {c["name"]: c for c in perf.library(perf.LIBRARY, names)}
     cases = [campaign.plan(library[n], 0, None) for n in names]
+    for case in cases:
+        case["settings"]["scale"] = args.scale
     if not args.names and any(c["mission"] != i or c["input"] != "action-v1"
                               for i, c in enumerate(cases[:len(MISSIONS)], 1)):
         raise ValueError("Expected one action-v1 checkpoint for each mission")
@@ -187,12 +226,32 @@ def print_run(key, data):
         return "n/a" if value is None else f"{value:.2f}"
 
     stall = d["longest_without_extra"]
+    worst = d["worst_second"]
+    stamp = "complete" if d["timestamps_complete"] else f"incomplete (missing {d['missing_timestamps']})"
+    widths = data["renderer"].get("raster_widths", {})
+    detail = ", ".join(f"{width}px for {count} updates" for width, count in widths.items())
+    raster = f"  raster {detail}" if detail else ""
     print(f"{key}  game {m['fps']:.2f} FPS  speed {m['speed']:.2%}  CPU p95 {m['cpu_p95']:.2f} ms  "
           f"wall ≥50 ms {m['wall_gaps50']}  underruns {m['underruns']}  "
           f"paired {d['paired']}/{d['updates']}  extras {d['composed_middle']}  "
           f"longest without extras {stall['updates'] if stall else 0} updates  "
-          f"display {fmt(d['presented_fps'])} FPS  gap p95 {fmt(d['gap_p95_ms'])} ms  "
-          f"enqueue to display p95 {fmt(d['lead_p95_ms'])} ms  missing {d['missing_timestamps']}", flush=True)
+          f"display {fmt(d['presented_fps'])} FPS  worst second {fmt(worst and worst['fps'])} FPS  "
+          f"gap p95/max {fmt(d['gap_p95_ms'])}/{fmt(d['gap_max_ms'])} ms  "
+          f"enqueue to display p95 {fmt(d['lead_p95_ms'])} ms  timestamps {stamp}{raster}", flush=True)
+
+
+def display_failures(display, args):
+    longest = display["longest_without_extra"]
+    if args.max_without_extra is not None and longest and longest["updates"] > args.max_without_extra:
+        yield (f"B composed no extra views for {longest['updates']} updates "
+               f"({longest['first']}–{longest['last']}, limit {args.max_without_extra})")
+    if args.min_rolling_fps is not None:
+        worst = display["worst_second"]
+        if not display["timestamps_complete"] or not worst:
+            yield "B needs complete display timestamps spanning at least one second"
+        elif worst["fps"] < args.min_rolling_fps:
+            yield (f"B fell to {worst['fps']:.2f} displayed FPS over updates "
+                   f"{worst['first']}–{worst['last']} (minimum {args.min_rolling_fps})")
 
 
 def run(args):
@@ -242,10 +301,7 @@ def run(args):
                 pair["errors"].append(mismatch)
                 failed = True
             print(name, mismatch or "trace and controls match", flush=True)
-            longest = report["runs"][name + "-B"]["display"]["longest_without_extra"]
-            if args.max_without_extra is not None and longest and longest["updates"] > args.max_without_extra:
-                error = (f"B composed no extra views for {longest['updates']} updates "
-                         f"({longest['first']}–{longest['last']}, limit {args.max_without_extra})")
+            for error in display_failures(report["runs"][name + "-B"]["display"], args):
                 pair["errors"].append(error)
                 print(name, error, flush=True)
                 failed = True
@@ -262,8 +318,12 @@ def main(argv=None):
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("names", nargs="*", help="Defaults to the nine action-v1 campaign checkpoints")
     parser.add_argument("--stress", nargs="+", default=[], help="Append registered checkpoints")
+    parser.add_argument("--scale", type=int, choices=(1, 2, 3, 4), default=perf.SETTINGS["scale"],
+                        help="Compare both builds at this selected render scale (default 3)")
     parser.add_argument("--max-without-extra", type=int, metavar="UPDATES",
                         help="Fail if B exceeds this run of consecutive updates without an extra view")
+    parser.add_argument("--min-rolling-fps", type=float, metavar="FPS",
+                        help="Require this displayed rate in B's worst second and complete timestamps")
     parser.add_argument("--bodies", action="store_true", help="Enable frozen bodies on B only")
     parser.add_argument("--before", type=Path, help="Baseline Enhanced executable (A)")
     parser.add_argument("--after", type=Path, help="Candidate Enhanced executable (B)")
@@ -275,6 +335,8 @@ def main(argv=None):
     args = parser.parse_args(argv)
     if args.max_without_extra is not None and args.max_without_extra < 0:
         parser.error("Use a nonnegative limit for updates without an extra view")
+    if args.min_rolling_fps is not None and not 0 < args.min_rolling_fps < math.inf:
+        parser.error("Use a positive finite minimum display rate")
     if args.repeat < 1:
         parser.error("Use a positive repeat count")
     try:

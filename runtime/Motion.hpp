@@ -54,6 +54,13 @@ struct alignas(16) Presented {
 };
 inline std::atomic<Presented> lastPair{};
 
+// The producer also owns the VI layout. A cropped, stale or resized
+// picture cannot provide a lower bound on the pixels needed by a new view.
+struct Picture {
+    unsigned tick{}, epoch{}, width{}, height{};
+};
+inline thread_local Picture picture;
+
 struct RefreshDrift {
     unsigned seen = 0, low = 0, high = 0, corrected = 0, trimmed = 0;
     enum Action { Keep, Add, Trim };

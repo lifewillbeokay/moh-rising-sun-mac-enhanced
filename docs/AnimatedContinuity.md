@@ -67,6 +67,65 @@ runner checks mute in both logs, hashes both executables and the private
 states, uses temporary cards, and compares the input and gameplay trace
 throughout each interval. Use `--repeat 2` to add a second pass in reverse
 order. Use `--offscreen` for coverage checks without display timing.
+Use `--scale 4` to compare both builds with 4× selected. The default
+is 3×. The checkpoint manifests stay unchanged. For builds that log
+the active raster, each run's `renderer.raster_widths` counts updates
+by actual width. Older builds omit this field.
+
+### Check for sustained drops
+
+For a moving scene on a 60 Hz display, check a saved run against a
+minimum of 59.4 displayed FPS in the candidate's slowest second.
+
+```sh
+python3 scripts/benchmark_continuity.py --report-only --output .build/continuity/campaign --min-rolling-fps 59.4
+```
+
+The runner checks every displayed frame with at least a second of history
+in that replay. It counts intervals back to the last frame at or before
+the one-second boundary and divides by the actual elapsed time.
+`worst_second` includes the first and last game updates so a dip can be
+located in the log. Check `gap_max_ms` and `gaps_over_25ms` for short stalls.
+
+The optional limit requires a full second of complete, distinct display
+timestamps. Missing or zero timestamps, including those from a locked
+screen, make the run inconclusive. The report still shows what it observed.
+`longest_without_shown_extra` counts consecutive game updates with no
+confirmed intermediate frame. Compare with `longest_without_extra`, which
+checks composition and works offscreen with `--max-without-extra`.
+
+### Sustained fire sprint at 4×
+
+On a 60 Hz M1 MacBook Air, the muted action replays covered 2,440 updates
+per build in nine missions, baseline first in each pair. The selected
+settings were Direct, Adaptive, Performance timing, 4×, 2× MSAA, 16:9
+and 100% field width. The game occupied 1440 × 810 pixels. All nine
+control and gameplay traces matched. These checkpoints were mostly
+smooth already. See [adaptive supersampling](NativeRendering.md#adaptive-supersampling)
+for the separate stress case.
+
+| Measure | Before | With adaptive supersampling |
+| --- | ---: | ---: |
+| Display FPS | 59.94 | 59.95 |
+| Slowest second, FPS | 58.03 | 58.03 |
+| Display gaps over 25 ms | 4 | 3 |
+| Missing timestamps | 1 | 0 |
+| CPU p95, ms | 20.95 | 21.15 |
+| Queued to displayed p95, ms | 69.30 | 79.23 |
+| Audio underruns | 0 | 0 |
+
+The baseline boat replay lost one display timestamp. Treat its rate as
+an estimate. Time from enqueue to display increased in this pass. This
+interval excludes earlier input and game processing. Further repeated,
+reversed-order runs would help separate queue phase from a latency change.
+The new build used 1920 pixels for 295 deck updates and all 350 boat
+updates. The remaining 1,795 updates used 2560 pixels.
+
+Six of nine candidate windows passed the 59.4 FPS rolling threshold.
+The boat composed no extra view at updates 858–859 in both builds and
+had a 50 ms gap. Fall had one 33 ms gap between two images from update
+363. Pistol had one 33 ms gap in both builds as update 242 took about
+43 ms. Neither Fall nor Pistol omitted an intermediate image.
 
 ## Muted campaign comparison
 

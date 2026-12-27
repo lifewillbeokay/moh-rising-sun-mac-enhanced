@@ -10,6 +10,11 @@
 #include <cassert>
 #include <vector>
 
+namespace enhanced::eagl {
+void samplingPolicy();
+void fittedViews(Mesh &mesh, Draw draw, Bytes ram, unsigned samples);
+}
+
 namespace transport_tests {
 void deferredSave();
 void videoSelection();
@@ -2384,6 +2389,7 @@ void scrollPixels(unsigned samples) {
 }
 
 void viewHistory() {
+    samplingPolicy();
     Fixture fixture;
     Mesh mesh = fixture.build();
     mesh.slots = 2;
@@ -2659,25 +2665,13 @@ void pairedViews() {
 #include "fresh_look.hpp"
 
 void nativeViews(unsigned hz, unsigned samples) {
+    ViewStrip f;
+    auto &mesh = f.mesh;
+    auto &d = f.d;
     auto device = MTLCreateSystemDefaultDevice();
     auto queue = [device newCommandQueue];
     auto scene = prepareDisplay({64, 32, samples});
     assert(scene && attachQueue(*scene, (__bridge void *)queue));
-    Fixture f({3, true});
-    std::fill_n(f.ram.begin() + f.list, 64, 0);
-    f.ram[f.list] = 0x98;
-    f.ram[f.list + 2] = 4;
-    for (unsigned i = 0; i < 4; ++i)
-        f.ram[f.list + 3 + i * 2] = i;
-    Mesh mesh = f.build();
-    assert(mesh.storage && mesh.vertices == 4);
-    Draw d{};
-    d.method = immediate::MshColor;
-    d.depth = 7;
-    d.projection = {1, 0, 1, 0, 0, -.1f};
-    d.model = immediate::Identity;
-    d.model[0] = .0625f;
-    d.model[11] = -1;
     auto submit = [&](unsigned tick, float x, Blur blur = {}, bool moving = true) {
         assert(begin(*scene, tick, moving ? hz : 0, true));
         d.model[3] = x;
@@ -3069,6 +3063,8 @@ int main(int argc, char **argv) {
         if (!MTLCreateSystemDefaultDevice())
             return 77;
         freshLook();
+    } else if (action == "fitted-views") {
+        return testFittedViews();
     } else if (action == "native-views") {
         if (!MTLCreateSystemDefaultDevice())
             return 77;

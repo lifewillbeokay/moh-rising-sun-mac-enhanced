@@ -43,6 +43,9 @@ vertex Screen screenTriangle(uint i [[vertex_id]]) {
     return {float4(uv * float2(2, -2) + float2(-1, 1), 0, 1), uv};
 }
 constexpr sampler screenSampler(coord::normalized, address::clamp_to_edge, filter::linear);
+fragment float4 expandView(Screen in [[stage_in]], texture2d<float> view [[texture(0)]]) {
+    return view.sample(screenSampler, in.uv);
+}
 fragment float4 historyBlend(Screen in [[stage_in]], texture2d<float> prior [[texture(0)]],
                              constant uint4 &params [[buffer(0)]]) {
     // The history overlay is a textured game quad. Sample at the game's
@@ -268,10 +271,17 @@ vertex ParticleOut particleTransform(device const uint *vertices [[buffer(0)]],
 // miss a narrow quad even when its center lies inside.
 // On that outer edge use the covered centroid. Project sample offsets
 // onto local corners, independent of mirrored or wrapped texture UVs.
-inline float2 quadUV(constant Params &p, float2 corner, float2 center, float2 centroidUV) {
+inline float2 quadUV(constant Params &p, float2 corner, float2 center, float2 centroidUV,
+                     bool boundInterior = false) {
     if (!(p.mask & 512))
         return centroidUV;
     float2 dx = dfdx(corner), dy = dfdy(corner);
+    // Every MSAA offset is within half a pixel per axis. For the interior
+    // of large additive billboards this bound proves all samples stay in
+    // the quad. Keep the exact footprint test near edges and for the
+    // general material used to check the optimized particle pass.
+    if (boundInterior && all((abs(dx) + abs(dy)) * .5f < min(corner, 1.f - corner) - .0001f))
+        return center;
     float4 u = corner.x + dx.x * float4(p.sampleX) + dy.x * float4(p.sampleY);
     float4 v = corner.y + dx.y * float4(p.sampleX) + dy.y * float4(p.sampleY);
     bool inside = all(min(u, v) >= 0.f) && all(max(u, v) <= 1.f);
@@ -284,7 +294,7 @@ fragment float4 particleRGB(ParticleOut in [[stage_in]], constant Params &p [[bu
     // The encoder verified bounded coordinates for all four corners.
     // Preserve the 7-bit sub-texel grid, including negative fractions.
     float2 scale = 128.f * float2(image.get_width(), image.get_height());
-    float2 uv = quadUV(p, in.corner, in.centerUV, in.uv);
+    float2 uv = quadUV(p, in.corner, in.centerUV, in.uv, true);
     float2 st = trunc(uv * scale) / scale;
     ushort4 t = channel8(image.sample(s, st, bias(p.bias.x)));
     if (!t.a)

@@ -17,7 +17,6 @@ from the checkout or open `.build/Rising Sun Enhanced.app` in Finder.
 - Choose **Rising Sun Enhanced → Settings…** for controls, display and saves.
   **View → Display Settings…** jumps to the resolution row. View also has
   quick commands for FPS, the performance panel, mouse capture and full screen.
-  The selected scale stays fixed during play.
 
 ## Display
 
@@ -57,7 +56,7 @@ between sections.
 | Show FPS · ⌘F | Show the frame rate. |
 | Performance panel · F9 | Show FPS, game speed, internal width, active samples, frame interval, CPU time on the game thread and the count of gameplay intervals of at least 50 ms. Pauses and state loads can add to that count. |
 | Game timing | Enhanced is the default. Try Performance if a solo mission drops to 20 FPS. Original restores GameCube timing. |
-| Smooth Motion | Off by default. Adaptive draws extra frames to match your display up to 120 FPS. |
+| Smooth Motion | Off by default. Adaptive adds frames up to 120 FPS. With Direct on a 60 Hz screen, it can trade a little fine detail for steadier motion. |
 | Renderer | Reference by default. Direct is experimental. Quit and reopen Enhanced to apply a change. |
 
 **Direct** draws supported solo gameplay scenes in Metal without decoding
@@ -79,7 +78,7 @@ area clears its copies. Loading a save clears them all. Launch normally
 to turn the experiment off.
 
 **Performance** gives the game more time to finish CPU and graphics commands
-between video updates. It keeps the selected resolution and anti-aliasing.
+between video updates. The timing setting itself leaves resolution and anti-aliasing alone.
 It can cost more CPU time on the Mac. If a mission behaves differently, try
 **Enhanced** or **Original**. The separate **Performance panel · F9** row toggles
 the on-screen measurements.
@@ -96,6 +95,16 @@ defending the California covers the full widescreen view.
 or 120 FPS on a 60, 90 or 120 Hz screen. This feature is experimental.
 If you previously selected Independent, Enhanced uses Off. If you selected
 60 FPS or Native, Enhanced uses Adaptive.
+
+With **Direct** on a **60 Hz** screen, Adaptive treats the selected resolution
+as a ceiling. If drawing the scene twice takes too long, it can draw both
+frames at a lower internal resolution. The performance panel (**F9**) shows
+the actual width, for example `1440px*`. The asterisk means Adaptive has
+reduced the extra detail above the window's pixel count. Thin lines and
+text can look softer. The window size, aspect ratio and anti-aliasing stay
+the same. Detail returns in steps when the scene gets cheaper to draw.
+Choose **Off** for a fixed render resolution. In a large or full-screen
+window there may be no extra pixels to spare, so frame rate can still dip.
 
 With **Direct** rendering and **Adaptive**, a recent right-stick movement
 can turn the world view before the next gameplay update. This is automatic

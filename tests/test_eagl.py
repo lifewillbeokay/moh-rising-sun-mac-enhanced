@@ -23,7 +23,7 @@ class EaglTests(unittest.TestCase):
         subprocess.run(["c++", "-std=c++20", "-O2", "-fobjc-arc", "-Wall", "-Wextra", "-Werror",
                         "-I", ROOT / "runtime", "-framework", "Metal", "-framework", "Foundation",
                         ROOT / "tests/eagl.mm", ROOT / "tests/eagl_transport.mm",
-                        ROOT / "apple/Eagl.mm", ROOT / "apple/EaglScene.mm", "-o", cls.exe], check=True)
+                        ROOT / "apple/Eagl.mm", ROOT / "tests/eagl_scene.mm", "-o", cls.exe], check=True)
 
     def exercise(self, mode, **options):
         env = {k: v for k, v in os.environ.items() if not k.startswith("RISING_SUN_")}
@@ -138,6 +138,9 @@ class EaglTests(unittest.TestCase):
 
     def test_60_90_120_hz_native_views_and_unchanged_final_resolve(self):
         self.exercise("native-views")
+
+    def test_adaptive_both_poses_resolve_at_selected_size_and_keep_msaa(self):
+        self.exercise("fitted-views")
 
     def test_paired_msaa_preserves_independent_occlusion_alpha_and_depth(self):
         self.exercise("paired-views")

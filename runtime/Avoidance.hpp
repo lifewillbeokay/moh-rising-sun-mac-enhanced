@@ -70,6 +70,7 @@ struct Observation {
     float seen{}, contact = -2, stuckSince{}, dwell = -1, lastAim = -1, until{}, cooldown{};
     Point anchor{}, destination{};
     unsigned attempts{};
+    float lastBarrier = -1, doorwayUntil = -1;
     FollowSample follow{};
 };
 struct Squad {

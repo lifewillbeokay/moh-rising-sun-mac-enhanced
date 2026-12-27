@@ -66,7 +66,9 @@ Run `./scripts/run.sh --classic` to compare. Each app has its own memory card.
 - **[Adaptive Smooth Motion](docs/SmoothMotion.md)** adds intermediate frames
   at up to 120 displayed FPS when the screen and GPU allow. Gameplay still
   targets 30 updates per second. Smooth Motion works with either renderer
-  and defaults to **Off**.
+  and defaults to **Off**. With Direct on a 60 Hz screen, Adaptive can
+  temporarily reduce supersampling in busy scenes. **F9** marks the
+  actual render width with an asterisk while this happens.
 - **[Direct rendering](docs/NativeRendering.md)** draws supported solo scenes
   directly in Metal. Select **F1 → Display → Renderer → Direct** and relaunch.
   **Reference** is the default. With Direct and Adaptive together, on-foot

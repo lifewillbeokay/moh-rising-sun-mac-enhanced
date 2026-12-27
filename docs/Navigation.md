@@ -112,6 +112,17 @@ friendly soldiers with the expected behavior and a live script qualify.
   BuddyFollow event 297 only in its two retreat states (cookies 7 and 8).
   An idle soldier gets the ordinary reconsideration event 268. The game's
   path failure cooldown still applies.
+- On foot, a buddy can follow through a [nearby doorway](#doorway-replay)
+  even when straight-line distance says to stay put. Two consecutive
+  checks must find solid scenery between the two of you at both hip
+  and chest height. Enhanced checks up to 48 connected navigation cells
+  for nearby walkable floor. The original game chooses the route. While
+  rounding the corner, its usual stopping distance can take effect again
+  as soon as the obstruction clears or after two seconds.
+- A collision reported through the same obstacle can start an unnecessary
+  six-second retreat. At follow scoring, a stopped buddy within two units
+  can discard a new request less than 0.35 seconds old. Active retreats,
+  combat, mounted play, forced cover and scripted orders keep their rules.
 - While aiming on foot, an idle companion across the near part of the
   camera ray can request a step after 0.4 seconds of obstruction. A nearer
   soldier takes precedence. The original environment visibility test checks
@@ -153,3 +164,26 @@ Thomason had an occupied side and an out-of-bounds side, so no step was
 issued. Simulated repeated contact during a stalled retreat reissued Brooks'
 move after 1.25 seconds. These checks exercise the original translated logic
 and real geometry. They do not establish arrival in every doorway.
+
+### Doorway replay
+
+A muted offscreen replay used a private copy of the Guadalcanal quick
+save at update 14751, Direct, Adaptive, 1×, 2× MSAA and Performance timing.
+Gunny began outside. Both runs strafed left for 16 updates. One continued
+straight down the corridor. The other walked forward for 16 updates and
+strafed right along the wall. Timings below refer to game updates at 30 Hz.
+
+| Route | Original follow logic | Enhanced |
+| --- | --- | --- |
+| Straight, 355 updates | Gunny stayed outside for the full window. | Follow began at +15. Body-height probes cleared by +50. Gunny reached the interior cell by +60 and settled about 3.1 units away. |
+| Turn right, 305 updates | A retreat started at +42 and was still active six seconds later. | Follow began at +15. Gunny approached the doorway and settled about 4.3 units away with clear probes and no retreat. |
+
+An instrumented control disabled only the doorway restart on the second
+route. Four fresh contact reports at distances of 1.46 to 1.75 units
+were discarded before the movement script could start a retreat. These
+checks cover two approaches to one doorway. They do not establish behavior
+at every entrance or a path through a closed door.
+
+Use `RISING_SUN_ORIGINAL_FOLLOW=1` to disable both changes with the other
+follow adjustments. `RISING_SUN_ORIGINAL_BUMP=1` also disables the
+through-wall contact check but keeps doorway following.

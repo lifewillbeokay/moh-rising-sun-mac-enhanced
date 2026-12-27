@@ -88,7 +88,7 @@ constexpr unsigned ProgramCount = static_cast<unsigned>(Program::Count);
 // one device, three sample counts and fixed RGBA8/Depth32 formats. No
 // textures, draws or transient render targets survive a new scene here.
 enum Recipe : unsigned {
-    ClearDepth, ClearPair, ResolvePair, BlendHistory, CopyRGB8, CopyHistory, Materials,
+    ClearDepth, ClearPair, ResolvePair, BlendHistory, CopyRGB8, CopyHistory, ExpandView, Materials,
     RecipeCount = Materials + 2 * ProgramCount * 6
 };
 
@@ -430,6 +430,12 @@ struct Scene {
         bool attempted = false, ready = false;
     } pair;
     bool shared[3]{};
+    struct Fitted {
+        id<MTLRenderPipelineState> expand;
+        id<MTLTexture> color, depth, resolve;
+    } fitted;
+    unsigned fittedWidth[3]{};
+    Supersampling::Step step[3]{};
     Frame frame;
     ViewHistory motion;
     FreshLook look;
@@ -474,6 +480,8 @@ struct Scene {
         if (start > 0 && end > start && end - start < 1000) {
             const auto us = static_cast<unsigned>(std::round((end - start) * 1e6));
             ++completions.timed;
+            motion.sampling.completed(us, counts[i], step[i],
+                                      fittedWidth[i] ? fittedWidth[i] : size.width, size.width);
             motion.timing(us, counts[i], shared[i]);
             completions.totalUs += us;
             completions.peakUs = std::max(completions.peakUs, us);
@@ -621,9 +629,11 @@ struct Scene {
     }
 
     id<MTLTexture> target(MTLPixelFormat format, unsigned samples, MTLStorageMode storage,
-                          bool array = false) {
+                          bool array = false, Surface extent = {}) {
+        if (!extent.width)
+            extent = size;
         auto d = [MTLTextureDescriptor texture2DDescriptorWithPixelFormat:format
-                                  width:size.width height:size.height mipmapped:NO];
+                                  width:extent.width height:extent.height mipmapped:NO];
         d.storageMode = storage;
         d.usage = MTLTextureUsageRenderTarget;
         if ((samples == 1 || storage == MTLStorageModePrivate) && format == MTLPixelFormatRGBA8Unorm)
@@ -899,7 +909,10 @@ static bool passWithFreshDepth(Scene &s, MTLLoadAction action, id<MTLTexture> ou
     @autoreleasepool {
         auto pass = [MTLRenderPassDescriptor renderPassDescriptor];
         auto c = pass.colorAttachments[0];
-        c.texture = s.size.samples > 1 ? s.color : output;
+        const bool fitted = s.fittedWidth[s.next];
+        if (fitted)
+            output = s.fitted.resolve;
+        c.texture = s.size.samples > 1 ? (fitted ? s.fitted.color : s.color) : output;
         c.clearColor = MTLClearColorMake(0, 0, 0, 0);
         c.loadAction = action;
         // Metal forbids a plain store with an attached resolve texture.
@@ -908,7 +921,7 @@ static bool passWithFreshDepth(Scene &s, MTLLoadAction action, id<MTLTexture> ou
         c.storeAction = resolve ? MTLStoreActionMultisampleResolve : MTLStoreActionStore;
         if (resolve)
             c.resolveTexture = output;
-        pass.depthAttachment.texture = s.depth;
+        pass.depthAttachment.texture = fitted ? s.fitted.depth : s.depth;
         pass.depthAttachment.loadAction = MTLLoadActionClear;
         pass.depthAttachment.clearDepth = 0;
         pass.depthAttachment.storeAction = MTLStoreActionDontCare;
@@ -1028,6 +1041,11 @@ std::shared_ptr<Scene> prepareDisplay(Surface size) {
                 return {};
         }
         preparePair(*scene);
+        auto pass = [MTLRenderPipelineDescriptor new];
+        pass.vertexFunction = [scene->library newFunctionWithName:@"screenTriangle"];
+        pass.fragmentFunction = [scene->library newFunctionWithName:@"expandView"];
+        pass.colorAttachments[0].pixelFormat = scene->output.pixelFormat;
+        scene->fitted.expand = bank().compile(scene->device, ExpandView, pass, nullptr);
         scene->blendHistory = historyPipeline(*scene, true);
         scene->copyHistory = historyPipeline(*scene, false);
         if (!scene->blendHistory || !scene->copyHistory)
@@ -1361,6 +1379,30 @@ static void uploadEffects(Scene &s, unsigned &views) {
     }
 }
 
+// The VI owns full-size textures. Reuse one temporary per queue, resolving
+// and expanding each pose before encoding the next. No CPU readback.
+static bool fitScene(Scene &s) {
+    auto &target = s.fitted;
+    auto *session = play::session;
+    if (!target.expand || !session || !s.motion.panel60 || !s.depthClear || s.verifyViews ||
+        s.stats.historyCopies || s.stats.historyBlends || session->presentation != motion::Native)
+        return false;
+    const auto size = s.motion.sampling.fit(s.size, motion::picture, s.motion.tick, session->motionEpoch);
+    if (size == s.size)
+        return false;
+    if (target.resolve.width != size.width || target.resolve.height != size.height) {
+        auto depth = s.target(MTLPixelFormatDepth32Float, size.samples, MTLStorageModeMemoryless, false, size);
+        auto color = size.samples == 1 ? nil :
+            s.target(MTLPixelFormatRGBA8Unorm, size.samples, MTLStorageModeMemoryless, false, size);
+        auto resolve = s.target(MTLPixelFormatRGBA8Unorm, 1, MTLStorageModePrivate, false, size);
+        if (!resolve || !depth || (size.samples > 1 && !color))
+            return false;
+        target = {target.expand, color, depth, resolve};
+    }
+    s.fittedWidth[s.next] = size.width;
+    return true;
+}
+
 // One linear upload per scene. Never write constants in use by an
 // outstanding GPU command buffer, even when a later draw shares its mesh.
 static bool upload(Scene &s) {
@@ -1373,12 +1415,19 @@ static bool upload(Scene &s) {
     // Skip preview for framebuffer feedback, including its seed frame.
     const bool turning = s.look.sample(s.motion.history, s.motion.tick,
         !s.stats.historyCopies && !s.stats.skipped && !s.stats.immediateMisses);
-    const bool dense = !turning && s.motion.limit && !s.stats.historyCopies &&
+    s.fittedWidth[s.next] = 0;
+    const bool fitted = fitScene(s);
+    s.step[s.next] = fitted ? s.motion.sampling.step : Supersampling::Selected;
+    const bool dense = !fitted && !turning && s.motion.limit && !s.stats.historyCopies &&
                        (s.stats.fastQuads >= MaxVertices / 4 || (!s.verifyViews && s.motion.shareFog())) &&
                        preparePair(s);
     s.shared[s.next] = false;
     const bool share = dense && !s.motion.pairCooldown;
-    count = s.motion.finish(!s.stats.skipped && !s.stats.immediateMisses, s.verifyViews, dense);
+    count = s.motion.finish(!s.stats.skipped && !s.stats.immediateMisses, s.verifyViews, dense, fitted);
+    if (play::session && play::session->profiling && s.motion.limit)
+        std::fprintf(stderr, "[eagl-raster] update=%u width=%u height=%u samples=%u\n", s.motion.tick,
+                     fitted ? unsigned(s.fitted.resolve.width) : s.size.width,
+                     fitted ? unsigned(s.fitted.resolve.height) : s.size.height, s.size.samples);
     for (unsigned i = 0; i < count; ++i) {
         auto &view = s.views[s.next][i];
         if (!view)
@@ -1408,10 +1457,17 @@ static bool upload(Scene &s) {
     uploadEffects(s, count);
     auto *base = static_cast<Parameters *>(buffer.contents);
     std::memcpy(base, data.data(), bytes);
+    if (fitted) {
+        for (size_t j = 0; j < data.size(); ++j) {
+            auto &p = base[j].value;
+            p.projection[6] *= float(s.size.width) / s.fitted.resolve.width;
+            p.projection[7] *= float(s.size.height) / s.fitted.resolve.height;
+        }
+    }
     for (unsigned i = 0; i < count; ++i) {
         const float fraction = motion::phase(i, count);
         auto *poses = base + (i + 1) * data.size();
-        std::memcpy(poses, data.data(), bytes);
+        std::memcpy(poses, base, bytes);
         for (auto &move : s.motion.moves) {
             auto &p = poses[move.draw].value;
             auto &target = move.slot == ViewHistory::Model ? p.model :
@@ -1549,6 +1605,19 @@ static bool renderView(Scene &s, bool general, id<MTLTexture> output, NSUInteger
     }
     [s.encoder endEncoding];
     s.encoder = nil;
+    if (s.fittedWidth[s.next]) {
+        auto pass = [MTLRenderPassDescriptor renderPassDescriptor];
+        pass.colorAttachments[0].texture = output;
+        pass.colorAttachments[0].loadAction = MTLLoadActionDontCare;
+        pass.colorAttachments[0].storeAction = MTLStoreActionStore;
+        auto encoder = [s.command renderCommandEncoderWithDescriptor:pass];
+        if (!encoder)
+            return false;
+        [encoder setRenderPipelineState:s.fitted.expand];
+        [encoder setFragmentTexture:s.fitted.resolve atIndex:0];
+        [encoder drawPrimitives:MTLPrimitiveTypeTriangle vertexStart:0 vertexCount:3];
+        [encoder endEncoding];
+    }
     return !paired || resolvePair(s);
 }
 
@@ -1633,6 +1702,8 @@ bool finish(Scene &s, SceneStats &stats, std::span<uint32_t> pixels) {
                          s.motion.tick, s.counts[s.next], unsigned(std::round(us)));
         }
         if (pixels.empty()) {
+            if (s.kind == Output::Private && play::session)
+                play::session->fittedWidth = s.fittedWidth[s.next];
             stats.views = s.counts[s.next];
             stats.paired = s.shared[s.next];
             stats.moving = stats.views ? s.motion.moves.size() + s.stats.moving : 0;

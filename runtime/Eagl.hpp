@@ -1118,9 +1118,9 @@ template<class System> void captureBody(System *system, unsigned pc) {
         bodyEvent(*c->pausedBodies.kept, pc, lr, cpu.gpr[reg]);
 }
 
-void liveBoundary(const Session &s, play::Memory ram, unsigned context);
+void liveBoundary(Session &s, play::Memory ram, unsigned context);
 template<class System> void capture(System *system, unsigned pc) {
-    const auto *s = play::session;
+    auto *s = play::session;
     if (!s)
         return;
     const bool playing = captureGameplay(*s);

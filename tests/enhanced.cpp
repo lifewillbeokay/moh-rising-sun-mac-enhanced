@@ -776,9 +776,14 @@ void testPlayerFields() {
     put(profile + 0x31760, 0x89abcdef);
     const auto stats = m.progress();
     assert(stats.mission == 7 && stats.level == 8 && stats.shots == 0x1234 &&
-           stats.timer == 0x89abcdef);
+           stats.timer == 0x89abcdef && stats.won);
+    // All checkpoint bits and quit set without the level-won bit.
+    put(profile + 0x31664, 0x0708fdff);
+    assert(!m.progress().won);
+    put(profile + 0x31664, 0x07080200);
+    assert(m.progress().won);
     put(0x802f80c8, profile + 4);
-    assert(!m.progress().mission && !m.progress().timer);
+    assert(!m.progress().mission && !m.progress().timer && !m.progress().won);
 
     put(0x802c1b3c, 1);
     put(0x803e6d98, player + 4);

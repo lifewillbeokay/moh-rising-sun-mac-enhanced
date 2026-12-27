@@ -49,6 +49,7 @@ struct Memory {
     }
     struct Progress {
         unsigned mission, level, shots, timer;
+        bool won;
     };
     Progress progress() const {
         const auto profile = word(guest::GameSettings + offsetof(guest::SettingsPrefix, profile));
@@ -59,7 +60,8 @@ struct Memory {
         const auto save = word(profile + offsetof(guest::ProfilePrefix, save.mission));
         return {save >> 24, (save >> 16) & 255,
                 word(profile + offsetof(guest::ProfilePrefix, save.stats.shotsFired)) >> 16,
-                word(profile + offsetof(guest::ProfilePrefix, save.stats.levelTimer))};
+                word(profile + offsetof(guest::ProfilePrefix, save.stats.levelTimer)),
+                (save & guest::SavePrefix::LevelWon) != 0};
     }
     uint32_t player() const {
         const auto p = word(guest::Scene + offsetof(guest::ScenePrefix, players));

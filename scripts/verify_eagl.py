@@ -703,7 +703,7 @@ def play_sample(log, case, *, packets=False):
     """Require uninterrupted native output including the update before the window."""
     events = counters(log, "eagl-live")
     # The VI widens 1920 x 1344 to the 2389 x 1344 screenshot at 3x.
-    scale = perf.SETTINGS["scale"]
+    scale = case.get("settings", {}).get("scale", perf.SETTINGS["scale"])
     surface = (640 * scale, 448 * scale, perf.SETTINGS["samples"])
     if (len(events) != 1 or events[0]["begin"] != 1 or events[0]["checked"] < 2 or
             (events[0]["width"], events[0]["height"], events[0]["samples"]) != surface):

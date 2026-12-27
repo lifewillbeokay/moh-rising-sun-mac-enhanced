@@ -10,6 +10,29 @@ across aspect ratios, seeds and builds.
 For AI collision fixtures and muted save replays, see
 [Obstacle avoidance in Enhanced](ObstacleAvoidance.md).
 
+## Mission win and movie handoff
+
+The current slot 4 state was already in the outro. A private backup at
+update 25514 still had the mounted gun. For the muted offscreen replay,
+hold fire, pan right at 60% stick deflection for 19 updates, then reverse
+direction every 38 updates. Observe the live save flag and sample color
+from the images submitted to the display worker. The logical counter
+stops advancing during the movie, so inspect successive images at the
+same update. Readbacks are for diagnosis only.
+
+In both renderers the win flag first appeared at update 25849. Before
+the fix Direct submitted 334 gameplay frames and registered 333, with
+three errors and a solid magenta image. The original symptom reproduced
+at 1×, 2× and 4×. With the fix, Direct at 4× registered all 333 frames
+with zero errors. No solid magenta image appeared in the 676 sampled
+outputs at that update or in the 682 Reference outputs at 1×. This
+checks the flash and timing of the handoff. Pixel parity and hardware
+display timing require separate tests.
+
+The portable profile fixture distinguishes the win bit from the other
+save flags. The Metal transport fixture checks qualification, takeover,
+release and disposal of frozen bodies at that boundary.
+
 ## Reproduce a boot
 
 Run the source tests from the repository root with `python3 -m unittest discover -s tests -v`.
@@ -359,8 +382,9 @@ unrecognized layouts and the original and widescreen projections.
 ### Companion cover and pursuit
 
 Enhanced uses the mission's own follow distances. For a control, launch
-with `RISING_SUN_ORIGINAL_FOLLOW=1`. This disables the three changes below
-together. It leaves the separate bump and aim-yield fixes enabled.
+with `RISING_SUN_ORIGINAL_FOLLOW=1`. This disables the changes below and
+the [doorway and through-wall contact checks](Navigation.md#doorway-replay).
+It leaves the separate bump retry and aim-yield fixes enabled.
 
 - **Cover.** On entering combat, cover can score before BuddyFollow updates
   its player-centered zone. On Guadalcanal that left a radius of 6 instead
