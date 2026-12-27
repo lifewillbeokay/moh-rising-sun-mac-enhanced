@@ -416,13 +416,23 @@ Outstanding native transfers retain their resources until the final
 signal. A state load replaces the video state and discards the old
 scene. A failed qualification backs off for 120 frames before retrying.
 
-The mission win flag also ends Direct at the frame boundary. The game can
-call `WaitScreen` before the mission state changes. If Direct still owns
-those draws, a magenta clear can reach the screen on its own. Read the
-big-endian `levelWon` bit from the active profile before starting any
-draws. Leave the complete transition with Reference until the bit clears.
-This also prevents a fresh takeover during the outro. The game still
-decides when the mission ends and when to start the movie.
+The update loop can exit while the mission flag and logical update
+still look like gameplay. Check the live win bit and the three game-flow
+exit fields at BeginFrame. Also release Direct when the solo death timer
+starts. The game's own death fade then runs on Reference, which rebuilds
+the drawing state needed for the loading text and restart. Waiting until
+the death timer reaches zero can leave the decoder without the vertex
+format that text expects. Keep Direct off until gameplay qualifies again.
+
+On a win, the epilogue calls `WaitScreen` three times without drawing.
+Reference's embedded framebuffer (EFB) can still contain the camera view
+from before Direct took over. Clear that background to black. On the first
+two full-screen copies, [VideoFrames](../runtime/VideoFrames.hpp) supplies
+the last native image with GX copy weights of 43/64 and 21/64. Select it
+at copy time so a final queued native frame can arrive. The third copy
+shows the cleared background. A real GX draw, unexpected copy geometry,
+changed update, restore or cache reset cancels the fade. The original
+movie, loading and mission code controls the transition timing.
 
 The [FIFO overlay](../apple/Batch.cmake) advances
 the command processor by 32-byte bursts without reading the command

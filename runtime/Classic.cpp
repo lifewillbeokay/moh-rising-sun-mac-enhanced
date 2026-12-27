@@ -20,6 +20,8 @@
 #include "Performance.hpp"
 #include "Saves.hpp"
 #include "VideoCommon/FrameDumper.h"
+#include "VideoCommon/FramebufferManager.h"
+#include "VideoCommon/AbstractGfx.h"
 #include "VideoCommon/PerformanceMetrics.h"
 #include "VideoCommon/VideoEvents.h"
 #include "VideoCommon/CommandProcessor.h"
@@ -84,7 +86,8 @@ void enhanced::eagl::liveBoundary(Session &s, play::Memory ram, unsigned context
     const auto progress = game ? ram.progress() : play::Memory::Progress{};
     const auto target = liveSurface(s, g_ActiveConfig.iMultisamples, g_ActiveConfig.bForceTrueColor);
     const LiveFrame frame{tick, s.motionEpoch.load(), context, progress.mission, progress.level, target,
-        game && c.fifo.compatible(ram, context) && canScanOut(), s.activeAspect.load(), progress.won};
+        game && c.fifo.compatible(ram, context) && canScanOut(), s.activeAspect.load(),
+        progress.won, game && (ram.leavingLevel() || ram.dying(ram.player()))};
     auto &run = c.stream;
     auto &parked = c.pausedBodies;
     if (parked.kept && (parked.surface != target || parked.restore != s.restoreEpoch ||
@@ -131,6 +134,14 @@ void enhanced::eagl::liveBoundary(Session &s, play::Memory ram, unsigned context
             bodyFrame(*c.scene, ram, tick);
         return;
     case Decision::Release:
+        if (run.direct && frame.levelWon) {
+            // Direct left the reference EFB at its pre-takeover image.
+            // Clear it before the first copy-only WaitScreen.
+            if (g_framebuffer_manager && g_gfx->GetCurrentFramebuffer() == g_framebuffer_manager->GetEFBFramebuffer())
+                g_framebuffer_manager->ClearEFB({0, 0, EFB_WIDTH, EFB_HEIGHT}, true, true, false,
+                                                0xff000000, 0, bpmem.zcontrol.pixel_format);
+            videoFrames().beginFade(tick, frame.epoch);
+        }
         // Keep only the visual cache, never the previous camera history.
         if (c.scene && persistentBodies() && keepBodies(c, frame, paused)) {
             parked = {nullptr, c.target, c.live.mission, c.live.level, s.restoreEpoch.load()};

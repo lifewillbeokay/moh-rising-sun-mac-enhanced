@@ -632,6 +632,31 @@ function(enhanced_xfb)
                             GetVRAMCopyFilterCoefficients(filter_coefficients));
         enhanced::motion::copyingDisplay = false;
       }]=]
+        [=[  AbstractTexture* src_texture =
+      is_depth_copy ? g_framebuffer_manager->ResolveEFBDepthTexture(framebuffer_rect) :
+                      g_framebuffer_manager->ResolveEFBColorTexture(framebuffer_rect);]=]
+        [=[  unsigned fade_weight = 0;
+  RcTcacheEntry fade_source;
+  if (enhanced::motion::copyingDisplay && enhanced::play::session)
+  {
+    const auto& session = *enhanced::play::session;
+    using Window = enhanced::eagl::FifoWindow;
+    fade_source = enhanced::eagl::videoFrames().fadeFrame(session.logical, session.motionEpoch,
+        !is_depth_copy && !scale_by_half &&
+        src_rect == MathUtil::Rectangle<int>(0, 0, Window::Width, Window::Height), fade_weight);
+  }
+  AbstractTexture* src_texture = fade_source ? fade_source->texture.get() :
+      is_depth_copy ? g_framebuffer_manager->ResolveEFBDepthTexture(framebuffer_rect) :
+                      g_framebuffer_manager->ResolveEFBColorTexture(framebuffer_rect);]=]
+        [=[  uniforms.padding = 0;]=]
+        [=[  if (fade_source)
+  {
+    // A native image already covers the complete visible rectangle.
+    uniforms.src_left = uniforms.src_top = uniforms.clamp_top = 0.f;
+    uniforms.src_width = uniforms.src_height = uniforms.clamp_bottom = 1.f;
+    uniforms.filter_coefficients = {0, fade_weight, 0};
+  }
+  uniforms.padding = 0;]=]
         [=[      UninitializeXFBMemory(dst, dstStride, bytes_per_row, num_blocks_y);]=]
         [=[      if (enhanced::dispatch::enabled)
         enhanced::xfb::fill(dst, dstStride, bytes_per_row, num_blocks_y);

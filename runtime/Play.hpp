@@ -47,6 +47,13 @@ struct Memory {
         v = __builtin_bswap32(v);
         std::memcpy(ram + (address - 0x80000000u), &v, 4);
     }
+    // Same exit conditions as the solo update loop. startingMP is a
+    // single big-endian byte and also covers returning to the shell.
+    bool leavingLevel() const {
+        return word(guest::GameFlow + offsetof(guest::FlowPrefix, levelEnding)) ||
+               (word(guest::GameFlow + offsetof(guest::FlowPrefix, startingMP)) >> 24) ||
+               word(guest::GameFlow + offsetof(guest::FlowPrefix, reload));
+    }
     struct Progress {
         unsigned mission, level, shots, timer;
         bool won;
@@ -76,8 +83,11 @@ struct Memory {
     bool letterboxed(uint32_t p) const {
         return word(p + offsetof(PlayerPrefix, hud.letterboxState)) != 0;
     }
+    bool dying(uint32_t p) const {
+        return p && number(p + offsetof(PlayerPrefix, deathTimer)) > 0;
+    }
     bool onFoot(uint32_t p) const {
-        if (!p || letterboxed(p) || number(p + offsetof(PlayerPrefix, deathTimer)) > 0)
+        if (!p || letterboxed(p) || dying(p))
             return false;
         auto flags = word(p + offsetof(PlayerPrefix, flags));
         return (flags & 0xa0000000u) == 0x80000000u && !(pathFlags(p) & 0x8200) &&

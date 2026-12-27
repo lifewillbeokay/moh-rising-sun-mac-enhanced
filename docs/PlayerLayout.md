@@ -22,6 +22,7 @@ describe their use by Enhanced.
 | Guest data | Evidence under `include/game/` | Cross-check |
 | --- | --- | --- |
 | Pause, saving and shell | `PauseMenu.h`, `GameSettings.h` | Loads at `8016c310`, `8016c31c` and `8016c510` distinguish two pause-screen words and a game-flow word. Saving can set inMenu alone. |
+| Leaving gameplay | `GameSettings.h` | `GameFlowView` and the loop in `src/game/moh_main.cpp` test the ending word at +8, the byte at +12 and the same-level load word at +16. `src/player/PlayerDeath.cpp` starts the death timer at 180 before the ending word changes. |
 | Simulation and player list | `src/game/mainloop.cpp` and `config/GR8E69/{mainloop,PauseMenu,shell_GameSettings}.json` from the repository root | The loop state and logical frame are separate globals. The player list used in the level check differs from the scene's first player pointer. |
 | Current mission, level, shots and timer | `GameSettings.h` | The settings pointer leads to live save data at `+0x31664`. Its stats start at `+0xe0`. The baseline at `+0x31fb8` stays separate. |
 | Scene player, camera, facing, movement guards and HUD | `Scene.h`, `PlayerObject.h`, `HeadsUpDisplay.h` | HUD base `+0x1410` plus letterbox state `+0x818` gives player `+0x1c28`. The death timer and look-at gating agree with `src/player/player.cpp`. |

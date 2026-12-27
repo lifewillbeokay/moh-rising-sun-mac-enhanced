@@ -771,7 +771,19 @@ void testPlayerFields() {
     };
     constexpr uint32_t end = 0x81800000, profile = end - 0x31764, player = end - 0x1e00;
     put(0x802f80c8, profile);
+    // The update loop can end without a win. Ignore the shell field
+    // and the padding after the single-byte startingMP flag.
+    put(0x802f9ce4, 1);
+    put(0x802f9cec, 0x00ffffff);
+    assert(!m.leavingLevel());
+    for (const auto address : {0x802f9ce8, 0x802f9cec, 0x802f9cf0}) {
+        put(address, address == 0x802f9cec ? 0x01000000 : 1);
+        assert(m.leavingLevel() && !m.progress().won);
+        put(address, 0);
+    }
+    put(0x802f9ce4, 0);
     put(profile + 0x31664, 0x0708abcd);
+    assert(!m.leavingLevel());
     put(profile + 0x31744, 0x12345678);
     put(profile + 0x31760, 0x89abcdef);
     const auto stats = m.progress();
@@ -790,6 +802,11 @@ void testPlayerFields() {
     assert(!m.player());
     put(0x803e6d98, player);
     assert(m.player() == player);
+    assert(!m.dying(0) && !m.dying(m.player()));
+    put(player + 0xdc0, 0x43340000); // StartDeathSequence sets 180.0f
+    assert(m.dying(m.player()));
+    put(player + 0xdc0, 0);
+    assert(!m.dying(m.player()));
     put(player + 0xd4c, 0x80000000);
     put(player + 0x1d20, 0x3f800000);
     assert(m.onFoot(player));

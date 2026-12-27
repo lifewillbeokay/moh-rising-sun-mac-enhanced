@@ -26,10 +26,17 @@ struct PausePrefix {
 struct FlowPrefix {
     std::byte beforeShell[4];
     std::uint32_t levelIsShell; // game reads the entire word
+    std::int32_t levelEnding;
+    std::uint8_t startingMP;
+    std::byte padding[3];
+    std::int32_t reload; // GameFlowView::unknown_10, same-level load request
 };
 static_assert(PauseScreen + offsetof(PausePrefix, paused) == 0x802f8050);
 static_assert(PauseScreen + offsetof(PausePrefix, inMenu) == 0x802f8058);
 static_assert(GameFlow + offsetof(FlowPrefix, levelIsShell) == 0x802f9ce4);
+static_assert(GameFlow + offsetof(FlowPrefix, levelEnding) == 0x802f9ce8);
+static_assert(GameFlow + offsetof(FlowPrefix, startingMP) == 0x802f9cec);
+static_assert(GameFlow + offsetof(FlowPrefix, reload) == 0x802f9cf0);
 
 struct SettingsPrefix {
     std::uint32_t profile;
