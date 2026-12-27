@@ -21,8 +21,14 @@ the move point, starts the walk and handles physical collision.
 separate pauses across periods of progress. It also missed walks within
 one cell. Reset the streak when the walker closes more than 0.05 units
 toward the waypoint. At two and three consecutive misses, try opposite
-sidesteps for 350 ms each, staying within the current cell. After four
-misses call the game's path retry routine. A retry replaces the automatic
+sidesteps for 350 ms each, staying within the current cell. If neither
+works and a nearby waypoint is blocked, check a wider turn around the
+wall. The walker can start in contact with the edge of its current cell.
+Only the starting point uses the original edge tolerance, capped at
+0.05 units from the edge. Both turn points must be on the floor in that
+cell. Check all three legs for scenery, actors and reserved positions
+before requesting the first step. Re-evaluate on the next update.
+After four misses call the game's path retry routine. A retry replaces the automatic
 jump at this check. The game still owns scripted teleports, arrivals and
 failures. A permanently pinned actor can keep retrying. The fix has no
 camera visibility test and never forces an off-screen relocation.
@@ -98,6 +104,32 @@ for the corresponding intervention. For gameplay checks, bump a companion
 near Supercarrier LD06, backtrack through the Pistol Pete caves and watch
 Bromley around the River Kwai obstacles. Check both approach directions,
 a locked gate and checkpoint reloads for unexpected mission progression.
+
+### Pistol Pete ramp regression
+
+Two snapshots of the same corner cover different orders. In the first,
+Harrison is following the player. In the second, the player has already
+cleared the enemies and the script has sent Harrison to plant a charge.
+In both, the game still assigned him to the ramp cell. His feet were about
+0.022 units past its edge, so the stricter sidestep check rejected him.
+A short wall also blocked the original two-leg detours. Each retry led
+back to the same corner.
+
+In muted Direct replays, switching off the Enhanced buddy changes alone
+left the first walk pinned. Switching off only Enhanced recovery freed
+both via the game's short relocation. These captures start after contact
+with the wall, so they isolate the failure to recover.
+
+With the wider turn and neutral input, Harrison exited the cell after 34
+updates on follow and 59 on the scripted walk. He completed all three
+scripted walks, destroyed the third gun and completed the escort objective.
+No teleport was requested. Moving the player to the doorway then activated
+the bridge objective. The second replay used left stick (0.95, −0.30) on
+relative updates 799–849 and (1, 0) on 850–891. The mission script still
+waits for the player before proceeding.
+
+The synthetic ramp test mirrors the geometry and checks the floor,
+occupancy, partition, closed wall, clear approach and unchanged destination.
 
 ## Follow companions and sustained aim
 

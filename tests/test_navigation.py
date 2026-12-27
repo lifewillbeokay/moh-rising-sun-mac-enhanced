@@ -95,6 +95,9 @@ class NavigationTests(unittest.TestCase):
     def test_solid_pass_through_and_blocked_sides(self):
         subprocess.run([self.binary, "barriers"], check=True)
 
+    def test_stalled_ramp_corner_turn_and_guards(self):
+        subprocess.run([self.binary, "ramp"], check=True)
+
     def test_mirrored_swept_obstacles_at_both_rates(self):
         subprocess.run([self.binary, "mirrored"], check=True)
 
