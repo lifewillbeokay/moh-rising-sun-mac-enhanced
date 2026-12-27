@@ -82,7 +82,7 @@ struct Mesh {
         out = {sum.x / n, sum.y / n, sum.z / n};
         return out.valid();
     }
-    bool inside(Address a, Point p) const {
+    bool inside(Address a, Point p, bool allowContact = false) const {
         // A BSP leaf also covers space outside the convex walkable boundary.
         const auto n = corners(a);
         Point prev;
@@ -94,7 +94,10 @@ struct Mesh {
             if (!vertex(a, i, v))
                 return false;
             float cross = (p.y - prev.y) * (v.x - prev.x) - (p.x - prev.x) * (v.y - prev.y);
-            if (std::abs(cross) >= 0.001f) {
+            // Match ContainsPoint's 0.1 cross-product tolerance at a stuck
+            // walker's feet only. Cap the distance too for very short edges.
+            const float tolerance = allowContact ? std::clamp(0.05f * xy(prev, v), 0.001f, 0.1f) : 0.001f;
+            if (std::abs(cross) >= tolerance) {
                 int sign = cross > 0 ? 1 : -1;
                 if (side && side != sign)
                     return false;
@@ -443,7 +446,7 @@ inline bool stalled(Memory m, Address path, float squared) {
 // solution, portal and arrival checks intact. Stay inside the current convex cell.
 inline void steer(const Mesh &mesh, Address cell, Point actor, Address objective, unsigned streak,
                   Address ai = 0) {
-    if (!mesh.enabled(cell) || !mesh.inside(cell, actor))
+    if (!mesh.enabled(cell))
         return;
     const auto goal = read(mesh.m, objective);
     const float d = xy(actor, goal);
@@ -455,10 +458,13 @@ inline void steer(const Mesh &mesh, Address cell, Point actor, Address objective
         return mesh.inside(cell, p) && floorHeight(mesh, cell, p) &&
                std::abs(p.z - actor.z) <= 0.65f && mesh.locate(p, mesh.network(cell)) == cell;
     };
+    const bool inside = mesh.inside(cell, actor);
     // A free point directly beside the actor may still face a wall. Require
     // space for the first stride back toward the goal. Try a slightly wider
     // step around a corner before leaving it to the normal retry.
     for (float width : {0.65f, 1.05f}) {
+        if (!inside)
+            break;
         Point choice{};
         float best = -1;
         for (float side : {width, -width}) {
@@ -479,6 +485,35 @@ inline void steer(const Mesh &mesh, Address cell, Point actor, Address objective
         }
         if (best >= 0) {
             write(mesh.m, objective, choice);
+            return;
+        }
+    }
+
+    // A short wall can separate the walker from a nearby corner of the
+    // same cell. Allow edge contact at the source on the same BSP leaf.
+    // Both turns must still land strictly on the walkable floor.
+    if (d > 1.5f || !mesh.inside(cell, goal) ||
+        (!inside && !mesh.inside(cell, actor, true)) ||
+        mesh.locate(actor, mesh.network(cell)) != cell)
+        return;
+    Point floor = goal;
+    if (!floorHeight(mesh, cell, floor) || std::abs(floor.z - goal.z) > 0.1f ||
+        scenery::clearPath(mesh.m, actor, goal, radius))
+        return;
+
+    // Back up by one body radius, then check a wider turn past the end
+    // of the wall. Issue only the first step. Recheck on the next update.
+    const auto clear = [&](Point from, Point to) {
+        return freeSpace(mesh.m, ai, from, to, now) >= 0 &&
+               scenery::clearPath(mesh.m, from, to, radius);
+    };
+    for (float side : {1.f, -1.f}) {
+        Point step{actor.x - radius * dx - side * 0.65f * dy,
+                   actor.y - radius * dy + side * 0.65f * dx, actor.z};
+        Point turn{actor.x + 0.4f * dx - side * 0.9f * dy,
+                   actor.y + 0.4f * dy + side * 0.9f * dx, actor.z};
+        if (valid(step) && valid(turn) && clear(actor, step) && clear(step, turn) && clear(turn, goal)) {
+            write(mesh.m, objective, step);
             return;
         }
     }

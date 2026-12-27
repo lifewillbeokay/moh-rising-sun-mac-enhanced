@@ -1196,6 +1196,64 @@ void barriers() {
     assert(xy(read(m, Move + 16), goal) == 0);
 }
 
+void rampCorner() {
+    // An inclined cell with a wall across the approach to its corner.
+    // Mirror the wall and polygon so the escape cannot prefer one side.
+    for (float side : {1.f, -1.f}) {
+        Fixture f;
+        auto m = f.m;
+        const Mesh mesh{m};
+        const Point actor{0, 0, 10}, goal{0.48f, -0.63f * side, 10.18f};
+        unsigned v = Vertices;
+        for (Point p : {Point{0.92f, -1.64f * side, 10.18f}, goal,
+                        {-0.70f, 0.83f * side, 9.49f}, {-2.58f, 0.16f * side, 8.63f}}) {
+            write(m, v, p);
+            v += 12;
+        }
+        assert(!mesh.inside(A, actor) && mesh.inside(A, actor, true));
+        scenery_fixture::wall(m, -0.21f, -0.43f * side, 0.45f, -0.12f * side, 9, 12);
+        assert(!scenery::clearPath(m, actor, goal));
+        f.cpu.gpr[31] = Path;
+        write(m, Body + 16, actor);
+        write(m, Path + 0x70, {8, 1, 11});
+        m.put(Path + 0x94, 1);
+        auto attempt = [&](unsigned streak) {
+            write(m, Move + 16, goal);
+            m.putWord(Path + 0xa0, streak);
+            assert(!f.at(Walk));
+            assert(distance(read(m, Body + 16), actor) == 0 && !m.word(Move + 0x70));
+            assert(distance(read(m, Path + 0x70), {8, 1, 11}) == 0 && m.word(Path + 0x80) == B);
+            return read(m, Move + 16);
+        };
+        assert(distance(attempt(1), goal) == 0);
+        for (auto streak : {2u, 3u}) {
+            auto step = attempt(streak);
+            assert(step.x < -0.5f && mesh.inside(A, step) && scenery::clearPath(m, actor, step));
+            assert(!scenery::clearPath(m, step, goal)); // needs the wider turn
+            const auto z = step.z;
+            assert(floorHeight(mesh, A, step) && z == step.z && z < actor.z);
+        }
+        // Outside the guest edge tolerance or in a different partition.
+        write(m, Move + 16, goal);
+        write(m, Body + 16, {0.1f, 0, 10});
+        steer(mesh, A, read(m, Body + 16), Move + 16, 2);
+        assert(!mesh.inside(A, read(m, Body + 16), true) && distance(read(m, Move + 16), goal) == 0);
+        write(m, Body + 16, actor);
+        m.put(Plane + 12, 0.1f);
+        assert(distance(attempt(2), goal) == 0);
+        m.put(Plane + 12, -6);
+        // The first step is clear, but someone occupies the return leg.
+        m.putWord(0x802c344c, Enemy);
+        write(m, Enemy + 0x30, {0.48f, -1.2f * side, 10});
+        assert(distance(attempt(2), goal) == 0);
+        m.putWord(0x802c344c, 0);
+        scenery_fixture::wall(m, -2, -0.5f * side, 2, -0.5f * side, 9, 12);
+        assert(distance(attempt(3), goal) == 0);
+        m.putWord(0x803e6da8, 0);
+        assert(distance(attempt(2), goal) == 0); // don't turn on a clear approach
+    }
+}
+
 void mirroredObstacle() {
     // Match collision against the lower sphere for every attempted stride.
     // Flipping the barrier must flip the successful detour, even when the
@@ -1783,6 +1841,8 @@ int main(int argc, char **argv) {
         crowd();
     else if (test == "barriers")
         barriers();
+    else if (test == "ramp")
+        rampCorner();
     else if (test == "mirrored")
         mirroredObstacle();
     else if (test == "obstacle")
