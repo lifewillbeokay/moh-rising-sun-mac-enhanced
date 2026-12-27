@@ -321,6 +321,9 @@ void liveSequence() {
     f.eligible = false;
     assert(nextFrame(c, f) == Decision::Reference);
     f.eligible = true;
+    auto outro = f;
+    outro.levelWon = true;
+    assert(nextFrame(c, outro) == Decision::Reference);
     armLive(c, f, false);
     auto &r = c.stream;
     r.begun = r.submitted = 1;
@@ -328,6 +331,7 @@ void liveSequence() {
     assert(nextFrame(c, f) == Decision::Continue && !r.direct);
     r.begun = r.submitted = 2;
     assert(nextFrame(c, f) == Decision::TakeOver);
+    assert(nextFrame(c, outro) == Decision::Release);
     constexpr unsigned dest = Base + 0x2000;
     static_assert(transport(CopyTexture));
     r.pendingHistory = dest;
@@ -390,6 +394,10 @@ void liveSequence() {
     --gpu.completed;
     assert(liveErrors(c, gpu));
     assert(nextFrame(c, f) == Decision::Continue);
+    // Same tick, context, and mission. Only the completion bit changes.
+    outro = f;
+    outro.levelWon = true;
+    assert(nextFrame(c, outro) == Decision::Release && !keepBodies(c, outro, true));
     for (unsigned i = 0; i < 9; ++i) {
         auto changed = f;
         switch (i) {

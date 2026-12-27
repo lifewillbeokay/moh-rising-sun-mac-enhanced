@@ -68,7 +68,7 @@ unsigned enhanced::eagl::queuedBursts() {
     return fifo.CPReadWriteDistance.load(std::memory_order_relaxed) / 32;
 }
 
-void enhanced::eagl::liveBoundary(const Session &s, play::Memory ram, unsigned context) {
+void enhanced::eagl::liveBoundary(Session &s, play::Memory ram, unsigned context) {
     auto &owner = localCache();
     const auto tick = s.logical.load();
     const auto state = tick && s.single ? play::readState(ram) : play::PlayState{};
@@ -84,7 +84,7 @@ void enhanced::eagl::liveBoundary(const Session &s, play::Memory ram, unsigned c
     const auto progress = game ? ram.progress() : play::Memory::Progress{};
     const auto target = liveSurface(s, g_ActiveConfig.iMultisamples, g_ActiveConfig.bForceTrueColor);
     const LiveFrame frame{tick, s.motionEpoch.load(), context, progress.mission, progress.level, target,
-        game && c.fifo.compatible(ram, context) && canScanOut(), s.activeAspect.load()};
+        game && c.fifo.compatible(ram, context) && canScanOut(), s.activeAspect.load(), progress.won};
     auto &run = c.stream;
     auto &parked = c.pausedBodies;
     if (parked.kept && (parked.surface != target || parked.restore != s.restoreEpoch ||
@@ -140,6 +140,7 @@ void enhanced::eagl::liveBoundary(const Session &s, play::Memory ram, unsigned c
     case Decision::Retire:
         break;
     }
+    s.fittedWidth = 0;
     // A breakpoint can hold the last copy beyond this boundary. Keep
     // the scene alive for those bursts while admitting reference draws.
     if (c.fifo.active)

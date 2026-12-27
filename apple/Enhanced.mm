@@ -42,7 +42,7 @@ NSString *displayHelp(int row) {
     case Options::ShowFPS: return @"Show how many frames the game and display produce each second.";
     case Options::PerformancePanel: return @"Show game speed, frame times and a count of long frames.";
     case Options::GameTiming: return @"Give busy fights more processing time to help maintain game speed.";
-    case Options::SmoothMotion: return @"Adaptive adds frames between game updates when the graphics chip has time.";
+    case Options::SmoothMotion: return @"Adaptive adds frames for smoother movement. Busy scenes may lose some fine detail.";
     case Options::Renderer: return @"Direct draws supported scenes in Metal. Try Reference if graphics look wrong. Restart to apply.";
     default: return @"";
     }
@@ -1645,11 +1645,13 @@ Pad readPad(GCExtendedGamepad *p) {
     }
     stats.hidden = overlay || !session->panel;
     if (!stats.hidden) {
+        const auto fitted = session->fittedWidth.load();
         stats.stringValue =
-            [NSString stringWithFormat:@"  %.1f game FPS   ·   %d%% speed   ·   %upx   ·   %d× AA  \n  "
+            [NSString stringWithFormat:@"  %.1f game FPS   ·   %d%% speed   ·   %upx%@   ·   %d× AA  \n  "
                                        @"Frame %.1f ms   ·   CPU %.1f ms   ·   ≥50 ms  %u  ",
                                        session->fpsTenths.load() / 10., session->speed.load(),
-                                       session->width.load(), session->activeSamples.load(),
+                                       fitted ? fitted : session->width.load(), fitted ? @"*" : @"",
+                                       session->activeSamples.load(),
                                        session->frameTenths.load() / 10.,
                                        session->cpuTenths.load() / 10., session->hitches.load()];
         stats.frame = NSMakeRect(14, window.contentView.isFlipped ? 14 : size.height - 56,

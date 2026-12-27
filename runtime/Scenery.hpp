@@ -206,6 +206,19 @@ struct Sweep {
 };
 } // namespace detail
 
+// A stationary obstacle between two people needs positive evidence at
+// both heights. A low rail, a lintel or a missing volume is insufficient.
+template <class Point>
+bool separated(Memory m, Point a, Point b) {
+    for (float h : {1.4f, 0.6f}) {
+        detail::Sweep query{m, {a.x, a.y, a.z + h}, {b.x, b.y, b.z + h}, 0.04f};
+        query.clear();
+        if (!query.blocked)
+            return false;
+    }
+    return true;
+}
+
 template <class Point>
 bool clearAt(Memory m, Point feet, float height, float radius) {
     const detail::Vec p{feet.x, feet.y, feet.z + height};

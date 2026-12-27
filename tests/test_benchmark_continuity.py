@@ -83,6 +83,8 @@ class ContinuityTests(unittest.TestCase):
         self.assertEqual(r["pooled"]["action-v1-A"]["presented_fps"], 25)
         b = r["pooled"]["action-v1-B"]
         self.assertEqual((b["paired"], b["presented_fps"], b["lead_p95_ms"], b["gap_p95_ms"]), (300, 50, 30, 20))
+        self.assertEqual((b["worst_second_fps"], b["longest_without_shown_extra"], b["incomplete_runs"]),
+                         (50, 0, 0))
         self.assertEqual(r["runs"]["boat-1-B"]["renderer"]["actors"], 300)
         self.assertFalse(list(self.output.rglob("*.png")))
         self.assertEqual(ab.main(self.args), 0)
@@ -123,6 +125,65 @@ class ContinuityTests(unittest.TestCase):
             ab.presentation(log.replace("us=12000000", "us=11900000"), CASE, ab.new_pool())
         with self.assertRaisesRegex(ValueError, "composition"):
             ab.presentation(log.replace("update=302 source", "update=301 source"), CASE, ab.new_pool())
+
+    def test_rolling_second_uses_display_time_within_each_replay(self):
+        shown = [(i * 16667, i // 2, 0) for i in range(61)]
+        self.assertIsNone(ab.worst_second(shown[:-1]))
+        self.assertAlmostEqual(ab.worst_second(shown)["fps"], 60, places=2)
+        pool = ab.new_pool()
+        for start in (300, 400):
+            ab.presentation(fixture(1), dict(start=start, end=start+20), pool)
+        self.assertIsNone(ab.pooled(pool)["worst_second_fps"])
+
+    def test_sustained_loss_can_hide_in_average(self):
+        def replay(case, directory, binary, state, *, extra_env):
+            log = self.replay(case, directory, binary, state, extra_env=extra_env)
+            if binary == self.after:
+                for n in range(346, 376):
+                    log = log.replace(f"source={n} views=1", f"source={n} views=0")
+                    log = log.replace(f"[shown] update={n} middle=1 us={n*40000-20000}", "")
+                (directory / "boot.log").write_text(log)
+            return log
+        self.launch.side_effect = replay
+        self.assertEqual(ab.main(self.args + ["--min-rolling-fps", "40"]), 1)
+        report = self.report()
+        d = report["runs"]["boat-1-B"]["display"]
+        self.assertTrue(d["timestamps_complete"])
+        self.assertGreater(d["presented_fps"], 40)
+        self.assertEqual(d["worst_second"], dict(fps=25, first=345, last=370))
+        self.assertEqual(d["longest_without_shown_extra"], dict(first=346, last=375, updates=30))
+        self.assertEqual((d["gap_max_ms"], d["gaps_over_25ms"]), (40, 30))
+        self.assertIn("345–370", report["pairs"]["boat-1"]["errors"][0])
+        args = ["--report-only", "--output", str(self.output), "--min-rolling-fps"]
+        self.assertEqual(ab.main(args + ["25"]), 0)
+        for bad in ("0", "nan", "inf"):
+            with self.assertRaises(SystemExit):
+                ab.main(args + [bad])
+        self.assertEqual(self.launch.call_count, 2)
+
+    def test_missing_or_repeated_timestamps_cannot_certify_pacing(self):
+        log = fixture(1)
+        d = ab.presentation(log.replace("us=12020000", "us=0"), CASE, ab.new_pool())
+        self.assertFalse(d["timestamps_complete"])
+        self.assertIsNone(d["longest_without_extra"])
+        self.assertEqual(d["longest_without_shown_extra"], dict(first=301, last=301, updates=1))
+        d = ab.presentation(log.replace("us=12020000", "us=12000000"), CASE, ab.new_pool())
+        self.assertFalse(d["timestamps_complete"])
+
+        def replay(case, directory, binary, state, *, extra_env):
+            log = self.replay(case, directory, binary, state, extra_env=extra_env)
+            log = "\n".join(line.split(" us=")[0] + " us=0" if line.startswith("[shown]") else line
+                            for line in log.splitlines())
+            (directory / "boot.log").write_text(log)
+            return log
+        self.launch.side_effect = replay
+        self.assertEqual(ab.main(self.args + ["--max-without-extra", "0"]), 0)
+        pooled = self.report()["pooled"]["action-v1-B"]
+        self.assertEqual(pooled["incomplete_runs"], 1)
+        for key in ("presented_fps", "worst_second_fps", "longest_without_shown_extra", "gap_max_ms"):
+            self.assertIsNone(pooled[key])
+        self.assertEqual(ab.main(self.args + ["--min-rolling-fps", "1"]), 1)
+        self.assertIn("complete display timestamps", self.report()["pairs"]["boat-1"]["errors"][0])
 
     def test_contiguous_stall_limit_applies_to_candidate_only(self):
         # Only the three consecutive misses should exceed a limit of two.
@@ -174,6 +235,24 @@ class ContinuityTests(unittest.TestCase):
         names = self.library.call_args.args[1]
         self.assertEqual(len(names), 11)
         self.assertEqual(names[-2:], ["idle-slot3-fire", "pearl-slot2"])
+
+    def test_selected_scale_and_actual_raster_are_independent(self):
+        def replay(case, directory, binary, state, *, extra_env):
+            self.assertEqual(case["settings"]["scale"], 4)
+            log = fixture(1).replace("width=1920", "width=2560").replace("height=1344", "height=1792")
+            if binary == self.after:
+                log += "\n" + "\n".join(f"[eagl-raster] update={n} width={1920 if n < 400 else 1440}"
+                                        for n in range(299, 451))
+            (directory / "boot.log").write_text(log)
+            (directory / "enhanced-gameplay.png").write_bytes(b"capture")
+            return log
+
+        self.launch.side_effect = replay
+        self.assertEqual(ab.main(self.args + ["--scale", "4"]), 0)
+        r = self.report()["runs"]
+        self.assertNotIn("raster_widths", r["boat-1-A"]["renderer"])
+        self.assertEqual(r["boat-1-B"]["renderer"]["raster_widths"], {"1920": 100, "1440": 50})
+        self.assertEqual(ab.perf.SETTINGS["scale"], 3)
 
 
 if __name__ == "__main__":

@@ -236,7 +236,7 @@ def launch(case, directory, binary, state, discover=False, *, on_start=None, ext
             raise ValueError("Unexpected benchmark switches")
         env.update(extra_env)
     env.update(STATICRECOMP_DISPATCH_SAMPLES="1", RISING_SUN_BENCH="1", RISING_SUN_PROFILE="1",
-               RISING_SUN_SCALE=str(SETTINGS["scale"]), RISING_SUN_DECK_STATE=str(state),
+               RISING_SUN_SCALE=str(case["settings"].get("scale", SETTINGS["scale"])), RISING_SUN_DECK_STATE=str(state),
                RISING_SUN_TEST_DIR=str(directory), RISING_SUN_PROFILE_END="1" if discover else str(case["end"] + 3))
     if not discover and case["input"] in ("action-v1", "sustained-v1"):
         env["RISING_SUN_ACTION_START"] = str(case["start"])

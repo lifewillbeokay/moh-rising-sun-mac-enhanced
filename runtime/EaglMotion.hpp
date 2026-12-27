@@ -5,6 +5,58 @@
 #include "Motion.hpp"
 
 namespace enhanced::eagl {
+// Work from completed GPU time, never CPU submission time. Keep the
+// requested raster on light scenes. Under pressure, try 3x before
+// fitting to the actual screen. Do not oscillate on a single long draw.
+struct Supersampling {
+    enum Step { Selected, Three, Window } step = Selected;
+    unsigned late{}, clear{}, backoff{};
+
+    void completed(unsigned us, unsigned views, Step used, unsigned width, unsigned full) {
+        // Up to two in-flight submissions can still use the previous step.
+        if (!us || !width || !full || used != step || views > 1)
+            return;
+        const unsigned pair = views ? us : us * 2;
+        late = pair > 26500 ? late + 1 : 0;
+        if (late >= 2 && step != Window) {
+            step = step == Selected && full > 1920 ? Three : Window;
+            late = clear = 0;
+            return;
+        }
+        if (step == Selected)
+            return;
+        if (step == Window && views && us > 32000)
+            backoff = 3;
+        // Estimate the next larger raster conservatively. Demand half
+        // a second of spare time before restoring more supersampling.
+        const unsigned next = step == Window && full > 1920 ? 1920 : full;
+        const bool spare = uint64_t(pair) * next * next < uint64_t(23500) * width * width;
+        clear = spare ? clear + 1 : 0;
+        if (clear >= 15) {
+            *this = {};
+            if (next != full)
+                step = Three;
+        }
+    }
+
+    Surface fit(Surface full, motion::Picture screen, unsigned tick, unsigned epoch) const {
+        // The VI labels an image at scan-out, up to one update ahead
+        // of the draw list. Reject stale layouts after pauses or restores.
+        const auto age = int64_t(tick) - screen.tick;
+        if (step == Selected || age < -1 || age > 2 || screen.epoch != epoch ||
+            !screen.width || !screen.height || screen.width >= full.width || screen.height >= full.height ||
+            full.width * 7 != full.height * 10)
+            return full;
+        // Preserve 640:448, the sample count and at least one raster
+        // pixel per visible pixel in both dimensions. Never go below 2x.
+        const auto unit = std::max({step == Three ? 96u : 64u,
+                                    (screen.width + 19) / 20, (screen.height + 13) / 14});
+        if (unit * 20 >= full.width)
+            return full;
+        return {unit * 20, unit * 14, full.samples, full.trueColor};
+    }
+};
+
 // The game owns the final pose. Keep only the changes needed to re-render
 // the same native draw list at earlier points in this frame interval.
 struct ViewHistory {
@@ -29,6 +81,7 @@ struct ViewHistory {
     bool pairOverrun = false, panel60 = false;
     std::array<unsigned, 4> singles{};
     motion::RefreshDrift drift;
+    Supersampling sampling;
 
     void start(unsigned update, unsigned hz) {
         moves.clear();
@@ -43,6 +96,7 @@ struct ViewHistory {
             pairCooldown = 0;
             singles = {};
             drift = {};
+            sampling = {};
             pairOverrun = false;
         }
         tick = update;
@@ -135,7 +189,7 @@ struct ViewHistory {
     }
 
     // Use completed GPU intervals only. Leave room for the screen pass and
-    // audio. Do not lower resolution or multisampling to fit an extra view.
+    // audio. Account for independent views and shared passes separately.
     void timing(unsigned us, unsigned views, bool shared = false) {
         // A 30 ms target reserves headroom inside the game's 33.37 ms
         // update. Use it for one late pair. Back off after two consecutive
@@ -172,7 +226,7 @@ struct ViewHistory {
         return denseFog() && pairUs && !pairCooldown ? std::min(costUs, pairUs) : costUs;
     }
     bool shareFog() const { return denseFog() && independentUs() > 15000; }
-    unsigned finish(bool complete, bool verify = false, bool shareable = false) {
+    unsigned finish(bool complete, bool verify = false, bool shareable = false, bool fitted = false) {
         const bool waiting = pairCooldown != 0;
         if (waiting)
             --pairCooldown;
@@ -188,10 +242,14 @@ struct ViewHistory {
             history.reset();
         if (!paired || (!verify && !costUs))
             return 0;
+        if (fitted && sampling.backoff) {
+            --sampling.backoff;
+            return 0;
+        }
         // Spread this update across three fresh images when two would
         // leave a refresh empty. Keep the ordinary cadence for heavy
         // scenes, deterministic comparisons and other panel rates.
-        const bool room = shareable ? pairUs && pairUs + costUs <= 27500 && costUs <= 20000
+        const bool room = fitted ? false : shareable ? pairUs && pairUs + costUs <= 27500 && costUs <= 20000
                                     : costUs <= 8500;
         if (!verify && !waiting && panel60 && play::session && play::session->presentation == motion::Native) {
             const auto latest = motion::lastPair.load(std::memory_order_relaxed);
@@ -203,6 +261,8 @@ struct ViewHistory {
         }
         // A shared pass shades the large billboards once. Probe it when
         // a single view leaves at least a third of the GPU budget free.
+        if (fitted)
+            return 1;
         if (shareable && !verify && limit == 1)
             return !waiting && costUs <= 20000;
         unsigned count = limit;

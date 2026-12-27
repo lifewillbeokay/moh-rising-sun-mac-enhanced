@@ -6,9 +6,10 @@ overhead.
 
 The target depends on the display. A 60 Hz Mac can show one extra view per
 update. The targets on 90 Hz and 120 Hz displays are two and three extra
-views. The renderer can skip extra work during a demanding scene. Resolution,
+views. The renderer can skip extra work during a demanding scene.
+On a 60 Hz screen Direct can also [adjust supersampling](#adaptive-supersampling).
 MSAA, gameplay timing, input sampling, damage and scoring keep their own
-settings. **F9** shows the display and game rates separately.
+settings. **⌘F** shows the display and game rates separately.
 
 **F1 → Display → Renderer** selects how Enhanced draws the scene.
 **Reference** is the default. Choose **Direct · Experimental** and reopen
@@ -415,6 +416,14 @@ Outstanding native transfers retain their resources until the final
 signal. A state load replaces the video state and discards the old
 scene. A failed qualification backs off for 120 frames before retrying.
 
+The mission win flag also ends Direct at the frame boundary. The game can
+call `WaitScreen` before the mission state changes. If Direct still owns
+those draws, a magenta clear can reach the screen on its own. Read the
+big-endian `levelWon` bit from the active profile before starting any
+draws. Leave the complete transition with Reference until the bit clears.
+This also prevents a fresh takeover during the outro. The game still
+decides when the mission ends and when to start the movie.
+
 The [FIFO overlay](../apple/Batch.cmake) advances
 the command processor by 32-byte bursts without reading the command
 payload or calling the opcode decoder. It batches adjacent lines up to
@@ -650,7 +659,55 @@ camera cuts can legitimately have no extras. The check also works
 offscreen. Check on-screen timestamps separately for actual display
 cadence, and compare the input trace, game speed and audio underruns.
 
+#### Adaptive supersampling
+
+The game supplies a pose about every 33.37 ms. On a 60 Hz screen,
+Adaptive usually renders two poses in that time. A 4× game frame is
+2560 × 1792, or 16 times the original pixel count. Several hundred
+transparent layers can touch the same pixels repeatedly. A short CPU
+frame alone cannot tell us whether both images will reach the screen.
+
+The [GPU timing policy](../runtime/EaglMotion.hpp) reads completed Metal
+commands. Two consecutive estimates over 26.5 ms per pair trigger one
+step down. A single-view command counts for twice its measured cost.
+Commands with more than two poses and pending submissions from the
+previous step do not drive this decision. Starting at 4×, try 3× first.
+With continued pressure, fit the visible game rectangle, rounded up
+to a 20 × 14 grid that preserves 640:448. Keep at least 2× and never
+reduce a dimension below its visible pixel count. If the selected
+resolution is already too small to do this, keep it. After 15 consecutive
+estimates below 23.5 ms at the next larger size, restore one step.
+The estimate scales with the pixel count. A fitted pair over 32 ms at
+the last step also suppresses the next three eligible extra views.
+
+Both poses use the same temporary render size and the selected MSAA.
+Each resolves separately into its own full-sized output through a linear
+filter. The image can soften, including the HUD. Feedback, cropped or
+stale layouts, deterministic verification, other refresh rates and
+missing Metal resources keep the selected raster. The policy has no
+mission, save slot or explosion identifiers. **F9** marks a reduced
+width with an asterisk. The log records each active size in `[eagl-raster]`.
+
+The particle shader also bounds MSAA sample offsets for the interiors of
+large quads. Near edges it retains the original per-sample test. The
+[synthetic overdraw tests](../tests/eagl_objects.hpp) compare both paths
+against the general shader with fog on and off. These comparisons run at
+the same raster size. They do not establish pixel equality between scales.
+
 #### Guadalcanal sustained fire at 4×
+
+On the M1 with a 1440 × 810 game rectangle, the rebuilt app displayed
+60.00 FPS in two muted replays of updates 24485–24826. Both held the
+trigger from load, kept 2× MSAA, ran at 29.97 game FPS and reported zero
+underruns. Each had 341 of 342 updates with an extra image, complete
+display timestamps, a slowest second of 60.00 FPS rounded and no gaps
+over 25 ms. The actual widths were 2560, then 1920, then 1440 during
+the explosion. The no-fire control stayed at 2560 and displayed 60 FPS.
+The pre-change build at fixed 4× showed 46.89 FPS firing, with two
+underruns and one missing timestamp. Game and input traces matched
+between builds. This result depends on having extra pixels to spare.
+
+#### Earlier fixed-scale comparison
 
 A private slot 3 replay used the mounted gun, Direct, Adaptive, Performance
 timing, 16:9, 100% field of view, 4× resolution, 2× MSAA, 8× anisotropic
@@ -675,7 +732,7 @@ The last two runs had complete display timestamps. Revised 2 missed two
 timestamps and the others missed one each. The longest run uses composition
 logs, independent of those timestamps. The final build still spent 2.1–7.9
 seconds at a time without extra views. Every run would fail the example
-30-update limit. This scene still needs work.
+30-update limit. These runs predate Adaptive supersampling.
 
 With no trigger input, the baseline and final build both displayed 60 FPS.
 The first AI trace difference in that control run was at 24754. Enhanced

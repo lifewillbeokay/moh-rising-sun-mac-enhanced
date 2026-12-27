@@ -41,7 +41,10 @@ struct StatsPrefix {
 };
 struct SavePrefix {
     std::uint8_t mission, level;
-    std::byte beforeStats[0xe0 - 2];
+    std::uint16_t flags;
+    // SSaveData::levelWon follows the six-bit save point ID.
+    static constexpr std::uint16_t LevelWon = 0x0200;
+    std::byte beforeStats[0xe0 - 4];
     StatsPrefix stats;
 };
 struct ProfilePrefix {

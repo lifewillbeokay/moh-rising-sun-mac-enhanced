@@ -268,15 +268,15 @@ void flatFogComparison() {
 
 // Build overlapping, rotated sheets in front of the camera. A thin
 // diagonal and a screen-filling cloud have very different fill costs.
-void smokeOverdraw(bool fullSize) {
+void particleOverdraw(bool fullSize, bool fog) {
     Fixture f;
     Mesh mesh;
     constexpr unsigned layers = 48;
     const unsigned width = fullSize ? 2560 : 129, height = fullSize ? 1792 : 81;
     auto d = sparkQuads(f, mesh, width, height, layers);
-    d.fog = true;
-    d.fogStart = -15;
-    d.fogEnd = 50;
+    d.fog = fog;
+    d.fogStart = fog ? -15 : 0;
+    d.fogEnd = fog ? 50 : 0;
     d.fogRGBA = 0x507496ff;
     d.layers[0].sampler.filter = 2;
     for (unsigned i = 0; i < 64; ++i)
@@ -306,11 +306,12 @@ void smokeOverdraw(bool fullSize) {
                 // Timings vary across hardware. Gate on RGB and report
                 // GPU cost independently, with no display or game input.
                 if (fullSize && std::getenv("RISING_SUN_STRESS_4X"))
-                    std::fprintf(stderr, "overdraw %ux%u layers=%u msaa=%u blend=%u projection=%.2f "
+                    std::fprintf(stderr, "overdraw %ux%u layers=%u msaa=%u blend=%u fog=%d projection=%.2f "
                                 "optimized_us=%u reference_us=%u changed_rgb=%u\n",
-                                width, height, layers, samples, blend, projection,
+                                width, height, layers, samples, blend, int(fog), projection,
                                 stats.optimizedUs, stats.generalUs, stats.changedRGB);
-                assert(stats.flatFogQuads == layers && stats.replayDraws && !stats.changedRGB);
+                assert((fog ? stats.flatFogQuads : stats.fastQuads) == layers &&
+                       stats.replayDraws && !stats.changedRGB);
             }
         }
     }
@@ -364,10 +365,13 @@ void loadRecovery() {
 
 void stress() {
     flatFogComparison();
-    smokeOverdraw(false);
-    // The smaller grid missed a one-pixel difference in additive
-    // coverage at 2x MSAA. Keep both sizes in the ordinary suite.
-    smokeOverdraw(true);
+    // Unfogged bursts compare the fast interior bound to the general
+    // material's explicit MSAA offsets. Small grids can miss single
+    // pixel differences around the diagonals of large rotated sheets.
+    for (bool fog : {true, false}) {
+        particleOverdraw(false, fog);
+        particleOverdraw(true, fog);
+    }
     loadRecovery();
 }
 
@@ -687,4 +691,38 @@ void frozenBodies() {
     bodyEvent(*scene, BodyVolume, 0x800c571c, ff::Area);
     pan(0);
     assert(frame(++tick, false) == blank);
+}
+
+// The same moving strip for the fixed-size and adaptive resolve tests.
+struct ViewStrip : Fixture {
+    Mesh mesh;
+    Draw d{};
+    ViewStrip() : Fixture({3, true}) {
+        std::fill_n(ram.begin() + list, 64, 0);
+        ram[list] = 0x98;
+        ram[list + 2] = 4;
+        for (unsigned i = 0; i < 4; ++i)
+            ram[list + 3 + i * 2] = i;
+        mesh = build();
+        assert(mesh.storage && mesh.vertices == 4);
+        d.method = immediate::MshColor;
+        d.depth = 7;
+        d.projection = {1, 0, 1, 0, 0, -.1f};
+        d.model = immediate::Identity;
+        d.model[0] = .0625f;
+        d.model[11] = -1;
+    }
+};
+
+int testFittedViews() {
+    auto device = MTLCreateSystemDefaultDevice();
+    if (![device supportsFamily:MTLGPUFamilyApple1])
+        return 77;
+    for (unsigned samples : {1, 2, 4}) {
+        if (![device supportsTextureSampleCount:samples])
+            continue;
+        ViewStrip f;
+        fittedViews(f.mesh, f.d, f.ram, samples);
+    }
+    return 0;
 }

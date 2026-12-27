@@ -63,6 +63,11 @@ struct LiveFrame {
     Surface target;
     bool eligible;
     int aspect; // A framing change invalidates history even when the size stays the same.
+    bool levelWon = false;
+
+    // The epilogue calls WaitScreen while the game still reports an
+    // active mission. Give GX the entire frame before that first copy.
+    bool gameplay() const { return eligible && !levelWon; }
 };
 
 enum class Decision { Reference, Check, TakeOver, Continue, Release, Retire };
@@ -76,9 +81,9 @@ inline Decision nextFrame(const Cache &c, const LiveFrame &f) {
     if (c.live.stage == L::Retiring)
         return c.fifo.leaving || !c.fifo.events.empty() ? Decision::Reference : Decision::Retire;
     if (c.live.stage == L::Off)
-        return f.eligible && !c.live.cooldown && !c.pendingSaves && c.phase == Cache::Phase::Idle ?
+        return f.gameplay() && !c.live.cooldown && !c.pendingSaves && c.phase == Cache::Phase::Idle ?
                Decision::Check : Decision::Reference;
-    if (!f.eligible || c.epoch != f.epoch || f.tick < c.last || c.target != f.target || c.live.aspect != f.aspect ||
+    if (!f.gameplay() || c.epoch != f.epoch || f.tick < c.last || c.target != f.target || c.live.aspect != f.aspect ||
         c.live.context != f.context || c.live.mission != f.mission || c.live.level != f.level ||
         c.phase != Cache::Phase::Waiting || run.begun != run.submitted || !run.submitted ||
         run.pendingHistory || run.historyRequests != run.copies ||
@@ -97,7 +102,8 @@ inline Decision nextFrame(const Cache &c, const LiveFrame &f) {
 inline bool keepBodies(const Cache &c, const LiveFrame &f, bool paused) {
     if (c.live.stage != Cache::Live::Playing || c.target != f.target || f.tick < c.last)
         return false;
-    return paused || (c.pendingSaves && f.eligible && f.mission == c.live.mission && f.level == c.live.level);
+    return !f.levelWon && (paused || (c.pendingSaves && f.eligible && f.mission == c.live.mission &&
+                                    f.level == c.live.level));
 }
 
 // GPU completion totals include the qualification frames. None of

@@ -32,6 +32,15 @@ class NavigationTests(unittest.TestCase):
     def test_buddy_session_and_actor_guards(self):
         subprocess.run([self.binary, "buddy-guards"], check=True)
 
+    def test_buddy_follows_through_a_doorway_without_changing_distances(self):
+        subprocess.run([self.binary, "doorway"], check=True)
+
+    def test_buddy_requires_a_connected_route_and_respects_orders(self):
+        subprocess.run([self.binary, "doorway-guards"], check=True)
+
+    def test_buddy_ignores_fresh_contact_through_a_solid_obstacle(self):
+        subprocess.run([self.binary, "shielded-contact"], check=True)
+
     def test_companion_retreat_completion_and_follow_deceleration(self):
         subprocess.run([self.binary, "follow-arrival"], check=True)
 

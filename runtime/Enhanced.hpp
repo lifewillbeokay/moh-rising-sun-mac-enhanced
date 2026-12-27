@@ -559,6 +559,8 @@ struct Session {
     std::atomic<Timing> timing{Timing::Enhanced};
     std::atomic<bool> ready{false}, canSave{false}, filterMedia{false};
     std::atomic<bool> activity{false}, gateHint{false};
+    // Zero means the game is drawing at the configured EFB width.
+    std::atomic<unsigned> fittedWidth{0};
 };
 
 void configure(Session &session);

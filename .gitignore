@@ -47,5 +47,6 @@
 !/tests/eagl_objects.hpp
 !/tests/eagl.mm
 !/tests/eagl_transport.mm
+!/tests/eagl_scene.mm
 !/tests/renderer_options.mm
 !tests/fresh_look.hpp

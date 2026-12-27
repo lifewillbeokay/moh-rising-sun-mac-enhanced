@@ -152,6 +152,58 @@ inline bool obstructs(Memory m, Address player, Address ai) {
     return !obj;
 }
 
+inline bool ownsZone(Memory m, Address ai, Address p) {
+    return m.word(ai + offsetof(npc::Object, zoneMode)) == 1 && m.word(ai + offsetof(npc::Object, zoneNode)) == p;
+}
+
+// Ignore straight-line proximity only for idle or normally following
+// buddies. Combat, scripted travel, retreats and mounted players keep
+// their own movement rules.
+inline bool barrier(Memory m, Address ai, Address p, Point actor, Point player, bool stopped) {
+    const auto active = m.word(ai + npc::CurrentBehavior), cookie = m.word(ai + npc::Cookie);
+    const bool eligible = stopped ? !active && !cookie && !m.word(ai + npc::WalkType) :
+                                    active == ai + Offset && cookie == 2;
+    return eligible && Memory::contains(ai, sizeof(npc::SoldierAI)) &&
+           m.word(ai + npc::State) == 3 && !m.word(ai + npc::NextBehavior) &&
+           m.word(ai + npc::OnNetwork) && ownsZone(m, ai, p) && m.onFoot(p) &&
+           m.number(ai + offsetof(npc::Actor, health)) > 0 && !m.word(ai + Offset + npc::CantReach) &&
+           !m.word(ai + offsetof(npc::Object, nonAI)) && !m.word(ai + offsetof(npc::Object, targetScript)) &&
+           !m.word(ai + offsetof(npc::Object, targetAI)) && !m.word(ai + offsetof(npc::Object, visible)) &&
+           !m.word(ai + offsetof(npc::SoldierAI, cover.forced)) &&
+           !m.word(ai + offsetof(npc::SoldierAI, cover.coverScript)) &&
+           actor.valid() && player.valid() && std::abs(actor.z - player.z) <= 1.25f &&
+           xy(actor, player) <= 6 && scenery::separated(m, actor, player);
+}
+
+// Only wake an idle companion when the destination is on a nearby,
+// connected patch of walkable floor. The game still plans the route.
+inline bool nearbyRoute(Memory m, Address ai, Point actor, Point player) {
+    navigation::Mesh mesh{m};
+    const auto start = m.word(ai + offsetof(npc::Object, path.currentNode));
+    if (!mesh.valid() || !mesh.enabled(start) || !mesh.inside(start, actor))
+        return false;
+    const auto goal = mesh.locate(player, mesh.network(start));
+    auto floor = player;
+    if (!mesh.enabled(goal) || goal == start || !mesh.inside(goal, player) || !floorHeight(mesh, goal, floor) ||
+        std::abs(floor.z - player.z) > 0.75f)
+        return false;
+    std::array<Address, 48> queue{start};
+    unsigned size = 1;
+    for (unsigned i = 0; i < size; ++i) {
+        if (queue[i] == goal)
+            return true;
+        if (!mesh.neighbors(queue[i], [&](Address a) {
+                if (size == queue.size() || std::find(queue.begin(), queue.begin() + size, a) != queue.begin() + size)
+                    return;
+                Point center;
+                if (a == goal || (mesh.center(a, center) && navigation::distance(actor, center) <= 10))
+                    queue[size++] = a;
+            }))
+            return false;
+    }
+    return false;
+}
+
 template <class Guest>
 bool contact(Guest &cpu, Memory m, Address a, Observation &o, Point player, float now) {
     if (!m.word(a + npc::Enabled)) {
@@ -194,11 +246,24 @@ bool contact(Guest &cpu, Memory m, Address a, Observation &o, Point player, floa
     return true;
 }
 
-// Only change the distance seen by this one follow score. The original
-// behavior still chooses when to stop, turn, fight or follow again.
+// Collision can dispatch BumpPlayer inside a translated block, skipping
+// its entry hook. Validate the pending six-second request at the first
+// follow score, before the script starts a retreat. Leave older requests
+// and any active motion alone.
+inline bool ignoreBump(Memory m, Address a, float now, float gap, bool stopped) {
+    const float remaining = m.number(a + npc::MoveExpiry) - now;
+    if (!retryEnabled || !stopped || gap > 2 || !(remaining >= 5.65f && remaining <= 6.01f))
+        return false;
+    m.putWord(a + npc::MovingAway, 0);
+    m.put(a + npc::MoveExpiry, 0);
+    return true;
+}
+
 template <class Guest>
 void arrival(Guest &cpu, Memory m, Address a, Observation &o, Address p, Point player, float now) {
     const auto previous = o.follow;
+    const bool recentBarrier = o.lastBarrier >= 0 && now > o.lastBarrier && now - o.lastBarrier <= 0.35f;
+    o.lastBarrier = -1;
     o.follow = {};
     const auto ai = o.ai;
     if (!m.word(a + npc::Enabled) || !player.valid())
@@ -211,14 +276,33 @@ void arrival(Guest &cpu, Memory m, Address a, Observation &o, Address p, Point p
         return;
     }
     o.follow = {player, now, 0, now > previous.time && previous.nearby(player, now)};
-    if (m.word(a + offsetof(BuddyFollow, stopped)) || m.word(a + npc::CantReach) || m.word(a + npc::MovingAway) ||
-        m.word(ai + npc::State) != 3 || m.word(ai + npc::CurrentBehavior) != a || m.word(ai + npc::NextBehavior) ||
-        m.word(ai + npc::Cookie) != 2)
-        return;
     const float stop = m.number(a + offsetof(BuddyFollow, stopDistance));
     const float restart = m.number(a + offsetof(BuddyFollow, moveThreshold));
     const float gap = static_cast<float>(cpu.fpr[1]);
     if (!(stop > 0 && restart > stop && std::isfinite(restart) && gap >= 0 && std::isfinite(gap)))
+        return;
+    const bool stopped = m.word(a + offsetof(BuddyFollow, stopped));
+    const auto actor = navigation::read(m, ai + npc::Position);
+    if (gap <= restart && m.number(ai + offsetof(npc::Object, zoneRadius)) == restart &&
+        barrier(m, ai, p, actor, player, stopped)) {
+        if (m.word(a + npc::MovingAway) && !ignoreBump(m, a, now, gap, stopped))
+            return;
+        o.lastBarrier = now;
+        // Wait for two distinct blocked scores before requesting a local
+        // path. Allow a short turn past the corner while the player may
+        // be between navigation cells. No persistent radius or goal edits.
+        if (stopped && recentBarrier && now >= o.doorwayUntil && nearbyRoute(m, ai, actor, player)) {
+            o.doorwayUntil = now + 2;
+            cpu.fpr[1] = restart + 1;
+        } else if (!stopped && recentBarrier && now < o.doorwayUntil) {
+            cpu.fpr[1] = restart;
+        }
+        return;
+    }
+    o.doorwayUntil = -1;
+    if (stopped || m.word(a + npc::CantReach) || m.word(a + npc::MovingAway) ||
+        m.word(ai + npc::State) != 3 || m.word(ai + npc::CurrentBehavior) != a || m.word(ai + npc::NextBehavior) ||
+        m.word(ai + npc::Cookie) != 2)
         return;
     o.follow.gap = gap;
     // Leave the return from a retreat alone. Brake only after observing
@@ -241,10 +325,6 @@ inline bool investigating(Memory m, Address ai, Point goal) {
            !(m.word(top + offsetof(npc::ThreatSlot, threat.directed)) >> 24) &&
            Memory::contains(m.word(top + offsetof(npc::ThreatSlot, threat.source)), 48) &&
            navigation::distance(navigation::read(m, top + offsetof(npc::ThreatSlot, threat.position)), goal) < 0.01f;
-}
-
-inline bool ownsZone(Memory m, Address ai, Address p) {
-    return m.word(ai + offsetof(npc::Object, zoneMode)) == 1 && m.word(ai + offsetof(npc::Object, zoneNode)) == p;
 }
 
 inline bool usingRifle(Memory m, Address ai) {
@@ -468,6 +548,7 @@ template <class Guest> bool intercept(Guest &cpu) {
         if (cpu.lr != ScoredDistance || !Memory::contains(cpu.gpr[1], 0x18) ||
             m.word(cpu.gpr[1] + 0x14) != 0x800e52e0 || !awareness::playing(m, p)) {
             o.follow = {};
+            o.lastBarrier = o.doorwayUntil = -1;
             o.dwell = -1;
             return false;
         }

@@ -324,6 +324,123 @@ struct ArrivalFixture : BuddyFixture {
     }
 };
 
+struct DoorwayFixture : ArrivalFixture {
+    DoorwayFixture() {
+        m.putWord(Ally + 0x378, 0);
+        m.putWord(Ally + 0x594, 0);
+        m.putWord(Buddy + 0x24, 1);
+        m.putWord(Ally + 0x344, 1);
+        m.putWord(Ally + 0x360, Player);
+        m.put(Ally + 0x364, 6);
+        m.put(Ally + 0x730, 500);
+        write(m, Ally + 0x30, {5, 0, 10});
+        write(m, Player + 0x80, {9, 0, 10});
+        link(0, 1);
+        scenery_fixture::wall(m, 6, -2, 6, 2, 9, 12);
+    }
+};
+
+void doorway() {
+    DoorwayFixture f;
+    auto m = f.m;
+    assert(f.scoreGap(1, 4) == 4);
+    assert(f.scoreGap(1, 4) == 4); // repeat in the same update
+    const auto before = f.ram;
+    assert(f.scoreGap(1.2f, 4) > 6);
+    m.put(buddies::Clock, 1);
+    assert(f.ram == before); // never write a new route, position or threshold
+
+    // The guest starts the walk and the direct distance shrinks below
+    // three before the companion has rounded the corner.
+    m.putWord(Ally + 0x378, Buddy);
+    m.putWord(Ally + 0x594, 2);
+    m.putWord(Buddy + 0x24, 0);
+    write(m, Player + 0x80, {7, 0, 10});
+    assert(f.scoreGap(1.4f, 2) > 3);
+    for (int i = 8; i <= 15; ++i)
+        assert(f.scoreGap(i * 0.2f, 2) > 3);
+    assert(f.scoreGap(3.4f, 2) == 2); // no indefinite push against a wall
+    assert(f.scoreGap(3.6f, 2) == 2);
+    m.putWord(Ally + 0x378, 0);
+    m.putWord(Ally + 0x594, 0);
+    m.putWord(Buddy + 0x24, 1);
+    ++f.session.motionEpoch;
+    assert(f.scoreGap(3.8f, 2) == 2);
+    assert(f.scoreGap(4, 2) > 6);
+    m.putWord(Ally + 0x378, Buddy);
+    m.putWord(Ally + 0x594, 2);
+    m.putWord(Buddy + 0x24, 0);
+    scenery_fixture::wall(m, 6, 1, 6, 2, 9, 12); // through the opening
+    assert(f.scoreGap(4.2f, 2) == 2);
+}
+
+void doorwayGuards() {
+    DoorwayFixture f;
+    auto m = f.m;
+    auto blocked = [&] {
+        ++f.session.motionEpoch;
+        assert(f.scoreGap(1, 4) == 4 && f.scoreGap(1.2f, 4) == 4);
+    };
+    auto guard = [&](Address field, unsigned value) {
+        const auto previous = m.word(field);
+        m.putWord(field, value);
+        blocked();
+        m.putWord(field, previous);
+    };
+    guard(Ally + 16, 4); // combat
+    guard(Ally + 0xb4, Script);
+    guard(Ally + 0xb8, Script);
+    guard(Ally + 0x378, Script);
+    guard(Ally + 0x37c, Script);
+    guard(Ally + 0xd60, 1); // forced cover
+    guard(Ally + 0x360, Script);
+    guard(Ally + 0x1ec, 1);
+    guard(Ally + 0x258, 0);
+    guard(Buddy + 0x28, 1);
+    guard(Player + 0xd44, 0x8000);
+    guard(0x803e6da8, 0x817ffffc); // incomplete world
+    guard(A + 4, 0x04000100); // disconnected
+    guard(A + 12, 0x817fffff); // malformed link
+    guard(B + 4, 0x04000000); // disabled
+    guard(B + 4, 0x04000101); // different network
+    write(m, Player + 0x80, {9, 0, 11});
+    blocked(); // wrong floor
+    write(m, Player + 0x80, {9, 0, 10});
+    buddies::followEnabled = false;
+    blocked();
+    buddies::followEnabled = true;
+    scenery_fixture::wall(m, 6, -2, 6, 2, 9, 11);
+    blocked(); // low cover
+    scenery_fixture::wall(m, 6, -2, 6, 2, 9, 12, 2);
+    blocked(); // pass-through
+}
+
+void shieldedContact() {
+    DoorwayFixture f;
+    auto m = f.m;
+    write(m, Player + 0x80, {6.5f, 0, 10});
+    const auto ignored = [&](float remaining) {
+        ++f.session.motionEpoch;
+        m.putWord(Buddy + 0x40, 1);
+        m.put(Buddy + 0x44, 1 + remaining);
+        assert(f.scoreGap(1, 1.5f) == 1.5);
+        return !m.word(Buddy + 0x40) && !m.word(Buddy + 0x44);
+    };
+    assert(ignored(5.967f));
+    assert(!ignored(3)); // existing retreat
+    m.putWord(Ally + 0x594, 8);
+    assert(!ignored(6));
+    m.putWord(Ally + 0x594, 0);
+    buddies::retryEnabled = false;
+    assert(!ignored(6));
+    buddies::retryEnabled = true;
+    m.putWord(Ally + 0xb8, Script);
+    assert(!ignored(6));
+    m.putWord(Ally + 0xb8, 0);
+    scenery_fixture::wall(m, 6, 1, 6, 2, 9, 12);
+    assert(!ignored(6)); // close in open space
+}
+
 void followArrival() {
     ArrivalFixture f;
     auto m = f.m;
@@ -1644,6 +1761,12 @@ int main(int argc, char **argv) {
         advance();
     else if (test == "pursuit-guards")
         pursuitGuards();
+    else if (test == "doorway")
+        doorway();
+    else if (test == "doorway-guards")
+        doorwayGuards();
+    else if (test == "shielded-contact")
+        shieldedContact();
     else if (test == "follow-arrival")
         followArrival();
     else if (test == "follow-guards")

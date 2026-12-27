@@ -114,6 +114,7 @@ static bool compareScreen() {
 bool composeScreen(std::uint64_t serial, const ScreenLayout &layout,
                    const ImDrawData *ui, const std::function<void()> &reference) {
     @autoreleasepool {
+        picture = {};
         const auto image = display.direct.image(serial);
         if (!surface || !image || immediateDrawable)
             return false;
@@ -159,6 +160,8 @@ bool composeScreen(std::uint64_t serial, const ScreenLayout &layout,
         if (worker) {
             if (!display.compose(cmd, copy, src, dst, check, overlay))
                 return false;
+            if (mode == Native && !check && src == ScreenRect{0, 0, int(image.width), int(image.height)})
+                picture = {copy.tick, copy.epoch, unsigned(dst.width()), unsigned(dst.height())};
             display.submitted(cmd);
         } else {
             // Encode directly into the drawable, without a slot, a second
