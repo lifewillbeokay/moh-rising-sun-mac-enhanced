@@ -51,11 +51,6 @@ inline bool canScanOut() {
            !OpcodeDecoder::g_record_fifo_data && g_ActiveConfig.stereo_mode == StereoMode::Off;
 }
 
-inline auto &videoFrames() {
-    static thread_local VideoFrames<TCacheEntry> frames;
-    return frames;
-}
-
 inline RcTcacheEntry fetchFrame(unsigned address, unsigned width, unsigned height, unsigned stride,
                                MathUtil::Rectangle<int> *rect) {
     videoFrames().selected = 0;

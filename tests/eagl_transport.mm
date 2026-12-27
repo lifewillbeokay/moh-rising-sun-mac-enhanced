@@ -105,6 +105,47 @@ void videoSelection() {
     vi.offer(older, 11, 8, 25);
     vi = {};
     assert(!fetch(11, 8));
+
+    // The final native publication may arrive after BeginFrame released
+    // Direct. The VI can still have a read lock when the guest reuses it.
+    unsigned weight = 0;
+    auto flip = [&](unsigned tick = 15, unsigned epoch = 8, bool empty = true) {
+        return vi.fadeFrame(tick, epoch, empty, weight);
+    };
+    vi.offer(older, 14, 8, 26);
+    assert(!flip());
+    vi.beginFade(15, 8);
+    latest = std::make_shared<Entry>();
+    latest->locked = true;
+    vi.offer(latest, 15, 8, 27);
+    assert(flip() == latest && weight == 43);
+    weak = latest;
+    latest->invalidated = true;
+    latest.reset();
+    assert(!weak.expired());
+    assert(flip() == weak.lock() && weight == 21);
+    assert(weak.expired() && !flip()); // third flip uses cleared EFB
+    vi.offer(older, 15, 8, 28);
+    for (int i = 0; i < 3; ++i) {
+        vi.beginFade(15, 8);
+        assert(flip() == older);
+        assert(!flip(i == 0 ? 16 : 15, i == 1 ? 9 : 8, i != 2));
+        assert(!flip() && older.use_count() == 1); // tick, restore or incompatible copy
+    }
+    vi.beginFade(15, 8);
+    assert(flip() == older);
+    vi.referenceDraw();
+    assert(!flip() && older.use_count() == 1); // first movie draw wins immediately
+    vi.beginFade(17, 8);
+    assert(!flip(17)); // stale resolve
+    vi.beginFade(15, 8);
+    older->texture = std::make_unique<int>();
+    assert(!flip()); // backing replaced
+    vi.offer(older, 15, 8, 29);
+    vi.beginFade(15, 8);
+    assert(flip() == older);
+    vi = {};
+    assert(!flip() && older.use_count() == 1);
 }
 
 void scanoutRanges() {
@@ -324,6 +365,9 @@ void liveSequence() {
     auto outro = f;
     outro.levelWon = true;
     assert(nextFrame(c, outro) == Decision::Reference);
+    auto restart = f;
+    restart.leaving = true;
+    assert(!restart.levelWon && nextFrame(c, restart) == Decision::Reference);
     armLive(c, f, false);
     auto &r = c.stream;
     r.begun = r.submitted = 1;
@@ -398,6 +442,7 @@ void liveSequence() {
     outro = f;
     outro.levelWon = true;
     assert(nextFrame(c, outro) == Decision::Release && !keepBodies(c, outro, true));
+    assert(nextFrame(c, restart) == Decision::Release && !keepBodies(c, restart, true));
     for (unsigned i = 0; i < 9; ++i) {
         auto changed = f;
         switch (i) {

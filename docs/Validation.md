@@ -20,18 +20,49 @@ from the images submitted to the display worker. The logical counter
 stops advancing during the movie, so inspect successive images at the
 same update. Readbacks are for diagnosis only.
 
-In both renderers the win flag first appeared at update 25849. Before
-the fix Direct submitted 334 gameplay frames and registered 333, with
-three errors and a solid magenta image. The original symptom reproduced
-at 1×, 2× and 4×. With the fix, Direct at 4× registered all 333 frames
-with zero errors. No solid magenta image appeared in the 676 sampled
-outputs at that update or in the 682 Reference outputs at 1×. This
-checks the flash and timing of the handoff. Pixel parity and hardware
-display timing require separate tests.
+The original Direct failure presented a magenta clear at 1×, 2× and
+4×. Releasing on the win bit alone removed that clear but exposed the
+last Reference view from before takeover. Check the camera as well as
+the color. In the mounted-gun replay the player did not move at the win,
+yet three copies showed the older view while the movie loaded.
 
-The portable profile fixture distinguishes the win bit from the other
-save flags. The Metal transport fixture checks qualification, takeover,
-release and disposal of frozen bodies at that boundary.
+At 1× and 4× with 2× MSAA and Adaptive, the win still arrived at update
+25849. Direct registered all 333 gameplay frames without errors. Compare
+the two transition images against the last real image scaled by 43/64
+and 21/64. Across the central 1440 × 752 pixels the mean absolute RGB
+channel error was below 0.52 on a 0–255 scale. The third image was black
+there, then movie pixels appeared on the next image at the same update.
+At 2× with Smooth Motion off, all 333 frames registered without errors.
+That run checked the handoff counters only.
+
+## Death and restart
+
+Leave the same mounted-gun replay idle. Health reached zero and the
+game started its own fade. Before the fix, at update 26949 Direct had
+1436 submissions, 1435 registrations and three errors. One sampled
+frame showed scenery again after the screen had gone black. This run
+did not reproduce the reported magenta color. Releasing only at the
+level-ending flag also produced unknown FIFO opcodes on restart, so
+check the decoder log and the new playable scene in addition to the
+Direct totals.
+
+With the death-timer guard, Direct released at 26860 with zero errors
+at 1× and 4×. The central color samples remained black through all 85
+outputs at 26949. Direct qualified again at update 6 and gameplay
+resumed.
+
+A separate slot 3 diagnostic temporarily lowered health to 1 in a
+disposable replay at update 24990 so the next hit would trigger death.
+The original handoff again exposed one scenery frame after black, with
+635 submissions, 634 registrations and three errors. The revised run
+registered all 542 frames, kept the central samples black for all 87
+outputs at 25101 and returned to Direct after restart. The health override
+and readbacks were local diagnostics. These muted offscreen replays check
+submitted images and do not measure physical display timing.
+
+The portable player fixture checks the win bit, timer and exit fields.
+The Metal transport fixture covers release, re-entry guards, delayed
+publication, repeated addresses, expired images, movie draws and restores.
 
 ## Reproduce a boot
 

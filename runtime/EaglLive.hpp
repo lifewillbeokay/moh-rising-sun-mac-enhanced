@@ -64,10 +64,11 @@ struct LiveFrame {
     bool eligible;
     int aspect; // A framing change invalidates history even when the size stays the same.
     bool levelWon = false;
+    bool leaving = false;
 
-    // The epilogue calls WaitScreen while the game still reports an
-    // active mission. Give GX the entire frame before that first copy.
-    bool gameplay() const { return eligible && !levelWon; }
+    // Restart and the epilogue can both flip while still in a mission.
+    bool ending() const { return levelWon || leaving; }
+    bool gameplay() const { return eligible && !ending(); }
 };
 
 enum class Decision { Reference, Check, TakeOver, Continue, Release, Retire };
@@ -102,7 +103,7 @@ inline Decision nextFrame(const Cache &c, const LiveFrame &f) {
 inline bool keepBodies(const Cache &c, const LiveFrame &f, bool paused) {
     if (c.live.stage != Cache::Live::Playing || c.target != f.target || f.tick < c.last)
         return false;
-    return !f.levelWon && (paused || (c.pendingSaves && f.eligible && f.mission == c.live.mission &&
+    return !f.ending() && (paused || (c.pendingSaves && f.eligible && f.mission == c.live.mission &&
                                     f.level == c.live.level));
 }
 

@@ -2,6 +2,7 @@
 #pragma once
 #include "Batch.hpp"
 #include "Play.hpp"
+#include "VideoFrames.hpp"
 #include "VideoCommon/BPMemory.h"
 #include "VideoCommon/CPMemory.h"
 #include "VideoCommon/NativeVertexFormat.h"
@@ -33,6 +34,8 @@ inline bool eligible(const PortableVertexDeclaration &decl, unsigned components,
 // Opt-in A/B diagnostics count actual GX draw submissions. A palette with
 // only one matrix is still a single draw and contributes no saved calls.
 inline void submitted() {
+    // A real GX draw ends the copy-only epilogue, even on the same tick.
+    eagl::videoFrames().referenceDraw();
     static const bool trace = std::getenv("RISING_SUN_BATCH_STATS") != nullptr;
     if (!trace || !play::session)
         return;
