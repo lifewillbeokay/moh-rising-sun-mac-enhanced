@@ -82,7 +82,59 @@ static void backlog() {
     dispatch_release(worker);
 }
 
+static void queueTests() {
+    using Drift = RefreshDrift;
+    for (bool shorten : {false, true}) {
+        Drift drift;
+        double lead = .109;
+        unsigned trims = 0, adds = 0;
+        // After a restore, drain the excess, then compensate for 59.94 Hz
+        // drift on a 60 Hz screen. Re-reading a callback never counts twice.
+        for (unsigned i = 1; i <= 5020; ++i) {
+            const Presented sample{i, 1, lead};
+            auto action = drift.adjust(sample, i + 2, 1, true, shorten);
+            assert(drift.adjust(sample, i + 2, 1, true, shorten) == Drift::Keep);
+            if (action == Drift::Trim) {
+                assert(i == 4 + 12 * trims);
+                lead -= 1. / 60;
+                ++trims;
+            } else if (action == Drift::Add) {
+                lead += 1. / 60;
+                ++adds;
+            }
+            if (i > 32)
+                assert(lead > .049 && lead <= (shorten ? 4.25 : 5.) / 60);
+            lead -= Cadence::period - 2. / 60;
+        }
+        assert(trims == (shorten ? 3u : 2u) && adds >= 9 && adds <= 10);
+        assert(drift.earlyTrim == (shorten ? 30u : 0u));
+        for (double bound : {3. / 60, (shorten ? 4.25 : 5.) / 60}) {
+            Drift atBound;
+            for (unsigned i = 1; i <= 8; ++i)
+                assert(atBound.adjust({i, 1, bound}, i + 2, 1, true, shorten) == Drift::Keep);
+        }
+    }
+
+    // A stale, missing or cross-load timestamp interrupts a potential trim.
+    for (Presented bad : {Presented{9, 7, .075}, {15, 8, .075}, {15, 7, 0}, {15, 7, .250}}) {
+        Drift d;
+        for (unsigned i = 12; i <= 14; ++i)
+            assert(!d.adjust({i, 7, .075}, i + 2, 7, true, true));
+        assert(!d.adjust(bad, 17, 7, true, true));
+        assert(!d.adjust({16, 7, .075}, 18, 7, true, true));
+    }
+    // Neither losing headroom nor restoring it can transfer a partial
+    // vote to the normal five-refresh correction.
+    Drift pressure;
+    for (unsigned i = 1; i <= 3; ++i)
+        assert(!pressure.adjust({i, 5, .075}, i + 2, 5, true, true));
+    assert(!pressure.adjust({4, 5, .090}, 6, 5, false, false));
+    for (unsigned i = 5; i <= 8; ++i)
+        assert(pressure.adjust({i, 5, .075}, i + 2, 5, true, true) == (i == 8 ? Drift::Trim : Drift::Keep));
+}
+
 static void clockTests() {
+    queueTests();
     assert(requested() == Direct);
     Session session;
     play::session = &session;

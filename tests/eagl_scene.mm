@@ -47,6 +47,61 @@ void samplingPolicy() {
     assert(history.sampling.step == S::Selected);
 }
 
+void queuePolicy(Mesh &mesh, Draw draw, Bytes ram) {
+    Session session{};
+    auto *saved = std::exchange(play::session, &session);
+    session.motionEpoch = 5;
+    session.presentation = motion::Native;
+    Skeleton actor{};
+    actor.rows[0] = actor.rows[1] = immediate::Identity;
+    // Only the opt-in 60 Hz Adaptive path can drain at 75 ms. Compare
+    // a measured shared pass to the estimate for two independent views.
+    auto queued = [&](const char *option, unsigned cost, bool shared, unsigned pairUs,
+                      unsigned hz = 60, bool verify = false, bool backoff = false) {
+        if (option)
+            setenv("RISING_SUN_SHORT_QUEUE", option, 1);
+        ViewHistory dense;
+        unsetenv("RISING_SUN_SHORT_QUEUE");
+        auto pair = [&](unsigned tick) {
+            dense.start(tick, hz);
+            actor.rows[0][3] += .1f;
+            for (unsigned j = 0; j < 4; ++j)
+                dense.record(j, mesh, draw, &actor, ram);
+            return dense.finish(true, verify, shared);
+        };
+        dense.timing(cost, 0);
+        assert(!pair(220));
+        dense.sampling.backoff = backoff;
+        for (unsigned i = 221; i <= 224; ++i) {
+            if (shared && pairUs)
+                dense.timing(pairUs, 1, true);
+            motion::lastPair.store({i - 3, 5, .075});
+            const unsigned count = pair(i);
+            if (dense.drift.earlyTrim) {
+                assert(i == 224 && !count);
+                return true;
+            }
+            assert(count);
+        }
+        return false;
+    };
+    for (auto option : {"0", "10", "true", ""})
+        assert(!queued(option, 7000, false, 0));
+    assert(!queued(nullptr, 7000, false, 0));
+    assert(queued("1", 11999, false, 0));
+    assert(!queued("1", 12000, false, 0));
+    assert(queued("1", 16500, true, 23999));
+    assert(!queued("1", 16500, true, 24000));
+    assert(!queued("1", 7000, true, 0));
+    assert(!queued("1", 7000, false, 0, 120));
+    assert(!queued("1", 7000, false, 0, 60, true));
+    assert(!queued("1", 7000, false, 0, 60, false, true));
+    session.presentation = motion::Smooth;
+    assert(!queued("1", 7000, false, 0));
+    motion::lastPair.store({});
+    play::session = saved;
+}
+
 void fittedViews(Mesh &mesh, Draw draw, Bytes ram, unsigned samples) {
     Session session{};
     auto *saved = std::exchange(play::session, &session);

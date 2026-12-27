@@ -1439,9 +1439,13 @@ static bool upload(Scene &s) {
     const bool share = dense && !s.motion.pairCooldown;
     count = s.motion.finish(!s.stats.skipped && !s.stats.immediateMisses, s.verifyViews, dense, fitted);
     if (play::session && play::session->profiling && s.motion.limit)
-        std::fprintf(stderr, "[eagl-raster] update=%u width=%u height=%u samples=%u\n", s.motion.tick,
+        std::fprintf(stderr, "[eagl-raster] update=%u width=%u height=%u samples=%u short_queue=%u early_trim=%u\n",
+                     s.motion.tick,
                      fitted ? unsigned(s.fitted.resolve.width) : s.size.width,
-                     fitted ? unsigned(s.fitted.resolve.height) : s.size.height, s.size.samples);
+                     fitted ? unsigned(s.fitted.resolve.height) : s.size.height, s.size.samples,
+                     unsigned(s.motion.shortQueue && s.motion.panel60 && !s.verifyViews &&
+                              play::session->presentation == motion::Native),
+                     unsigned(s.motion.drift.earlyTrim == s.motion.tick));
     for (unsigned i = 0; i < count; ++i) {
         auto &view = s.views[s.next][i];
         if (!view)

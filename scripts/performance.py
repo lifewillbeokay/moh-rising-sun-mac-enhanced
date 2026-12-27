@@ -231,7 +231,8 @@ def launch(case, directory, binary, state, discover=False, *, on_start=None, ext
                    "RISING_SUN_LOOK_TEST", "RISING_SUN_NO_FRESH_LOOK", "RISING_SUN_LOOK_PROFILE",
                    "RISING_SUN_CAPTURE_UPDATE", "RISING_SUN_OFFSCREEN", "RISING_SUN_LAYOUT_TEST",
                    "RISING_SUN_MOTION_REPORT", "RISING_SUN_MATERIAL_STATS", "RISING_SUN_SKIN_STATS",
-                   "RISING_SUN_FILTER_TEST", "RISING_SUN_TEST_MUTE", "RISING_SUN_PERSISTENT_BODIES"}
+                   "RISING_SUN_FILTER_TEST", "RISING_SUN_TEST_MUTE", "RISING_SUN_PERSISTENT_BODIES",
+                   "RISING_SUN_SHORT_QUEUE"}
         if set(extra_env) - allowed:
             raise ValueError("Unexpected benchmark switches")
         env.update(extra_env)

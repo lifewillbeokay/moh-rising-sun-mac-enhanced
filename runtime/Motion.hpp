@@ -63,17 +63,20 @@ inline thread_local Picture picture;
 
 struct RefreshDrift {
     unsigned seen = 0, low = 0, high = 0, corrected = 0, trimmed = 0;
+    unsigned earlyHigh = 0, earlyTrim = 0;
     enum Action { Keep, Add, Trim };
-    Action adjust(Presented sample, unsigned tick, unsigned epoch, bool room = true) {
+    Action adjust(Presented sample, unsigned tick, unsigned epoch, bool room = true, bool shorten = false) {
         if (!sample.tick || tick - sample.tick > 5 || sample.epoch != epoch ||
             !(sample.lead > 0 && sample.lead < .250)) {
-            low = high = 0;
+            low = high = earlyHigh = 0;
             return Keep;
         }
+        if (!shorten)
+            earlyHigh = 0;
         if (seen == sample.tick)
             return Keep;
         if (sample.tick - seen > 3)
-            low = high = 0;
+            low = high = earlyHigh = 0;
         seen = sample.tick;
         // Stay between three and five refresh periods. A burst of short
         // updates after a load can leave several frames queued even once
@@ -81,11 +84,16 @@ struct RefreshDrift {
         // in-flight slots and their presentation callbacks to retire.
         low = room && sample.lead < 3. / 60 ? low + 1 : 0;
         high = sample.lead > 5. / 60 ? high + 1 : 0;
+        // Require four fresh observations with GPU headroom for an early
+        // trim. Pressure must never inherit a partial vote for a shorter queue.
+        earlyHigh = shorten && sample.lead > 4.25 / 60 ? earlyHigh + 1 : 0;
         if (trimmed && tick - trimmed < 12)
             return Keep;
-        if (high >= 4) {
+        if (high >= 4 || earlyHigh >= 4) {
+            if (high < 4)
+                earlyTrim = tick;
             trimmed = tick;
-            high = 0;
+            high = earlyHigh = 0;
             return Trim;
         }
         if (low < 4 || (corrected && tick - corrected < 180))
