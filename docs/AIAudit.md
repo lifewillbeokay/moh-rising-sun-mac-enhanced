@@ -1,14 +1,66 @@
 # Campaign AI audit
 
-US GR8E69 revision 0 at `6b320f2` · Enhanced · both discs
+US GR8E69 revision 0 · Enhanced · both discs · original baseline `6b320f2`
 
-**Start with the ownership of short moves.** A companion can accept a
-sidestep, lose the opportunity to move, and still enter cooldown. Conversely
-a delayed request can redirect a move after circumstances change. Keep
-the guest in control of attacks, movement completion and mission events.
-The changes below are proposals. This audit adds tests only.
+The five changes are in Enhanced. The [sprint results](#sprint-results)
+compare them with the pre-sprint build. The original audit below describes
+that baseline, including behaviors reproduced before the fixes.
 
-| Priority | Finding | Evidence | First change to test |
+## Sprint results
+
+| Change | What the game still controls |
+| --- | --- |
+| [Recheck a sidestep](Navigation.md) when the game asks for its destination. Cancel stale reservations on foot and at mounted weapons. | Orders, cover, targets and the original retreat if the new point is unsafe. |
+| [Count real movement](Navigation.md) before applying the cooldown. Allow one retry after another obstruction check. | When a rifle burst ends and when a follower can start walking. |
+| [Skip optional steering on a confirmed ground miss](EnemyGround.md#enhanced-walk-recovery). Check for support again at the next opportunity. | Arrival, timeout, path retry and scripted crossing. |
+| [Check lower body and torso](ObstacleAvoidance.md) on short detours and recheck delayed steps. | Collision shapes, weapon rays and authored routes. |
+| [Validate gunfire consistently](CompanionAwareness.md#validating-an-investigation-and-a-turn) before intervening in either reaction. | Hearing range, line of sight, target selection and the order of reaction events. |
+
+The 28 muted, offscreen replay pairs matched across 9,969 logical
+updates. They include one checkpoint in each of nine missions and 19
+targeted windows. The comparison covered recorded controls, player pose
+and health, shots and ammo, soldier samples, living counts, decision and
+position hashes, and mission results. A private observer also compared the
+identity and primary thread state of Flex trigger scripts and their
+validated children. All 818 observed changes after the initial samples
+matched in order and update number.
+
+- Harrison left the ramp cell after 34 updates with or without aim. The
+  third gun and `ObjectiveSequence01` changed at 32513 on both approaches.
+  The bridge trigger fired at 32780 with normal departure and 32699 with
+  early departure. Each matched the corresponding baseline.
+- An extra pair extended the overlapping slot 4 sweep through 25849.
+  `Objective__Bonzai_GroupDeath` changed at 25848. The end trigger and
+  win flag followed at 25849 in both builds.
+- In the extended mounted burst, four grants led to two distinct walks
+  and two expirations. One retry occurred. The longest camera alignment
+  stayed at 143 updates. The distant rifleman still lacked a floor.
+  The synthetic tests exercise a returning floor and a safe retry.
+
+These checkpoints cannot establish full campaign completion or detect
+every callback between samples. A sightline overlap does not prove a shot
+was blocked. Saves, game data and trace builds stay local.
+
+### Frame cost checks
+
+With the regular profiler and no private observer, run the baseline,
+the new build twice and the baseline again. These checks used 3× resolution
+and neutral input, allowing 30 updates to settle after restore. Values are
+the median of two per-run 95th percentiles. Other muted replays were
+running, so small differences should be treated as noise.
+
+| Scene | Timed intervals per run | CPU before → after | Wall time before → after |
+| --- | ---: | ---: | ---: |
+| Slot 1 ramp | 214 | 13.04 → 12.99 ms | 33.59 → 33.58 ms |
+| Slot 5 mounted | 334 | 15.92 → 16.37 ms | 33.62 → 33.67 ms |
+
+Both were within the [CPU regression threshold](../scripts/performance.py).
+The packaged app's muted 3× boot benchmark measured 68 seconds of gameplay
+at 29.97 game FPS with no intervals of 50 ms or longer.
+
+## Original audit
+
+| Priority | Finding at baseline | Evidence | First change to test |
 | ---|---|---|---|
 | 1 | A stale sidestep can compete with new orders or use invalid terrain. | Synthetic hook calls | Recheck authority and the whole step at handoff. |
 | 2 | A granted sidestep can expire while a buddy keeps firing. | Two expirations in the long mounted replay | Track actual movement and allow a bounded retry at a safe break. |
@@ -20,7 +72,7 @@ Before changing path recovery, make encounter timing a regression check.
 Slot 2 shows why. A successful rescue can change when enemies arrive and
 how much damage the player takes.
 
-## What was measured
+### What was measured
 
 70 muted, offscreen runs covered 26,568 logical updates across 28 scenarios.
 Each scenario had an Enhanced run. The 42 comparisons, including a repeat,
@@ -186,13 +238,13 @@ to authorize a follow or shooting-lane adjustment.
   Aim calls do not prove firing or damage. Keep the named event guard.
   A universal distance tolerance could complete an unrelated script early.
 
-## Reproduced edge cases
+## Reproduced edge cases before the fixes
 
 These use synthetic big-endian memory, including intentionally inconsistent
 transitions. They show which branches accept an input. They do not establish
 that the guest normally schedules that combination.
 
-| Probe | Result now |
+| Probe | Result at `6b320f2` |
 | ---|---|
 | Idle, clear view after dwell | Both on-foot aim and mounted sight reserve a step. Both decline active cover, a queued behavior and a nearer live soldier. |
 | Add a walk, movement cookie, scripted target or another zone owner individually | On foot still reserves, mounted declines. |
@@ -216,7 +268,7 @@ investigation filter. Current `playing` also recognizes a validated mounted
 camera. The early slot 5 burst logged two declined investigations. Investigating
 a sound, turning in place and selecting a target are distinct operations.
 
-## Proposed rules across missions
+## Original proposals across missions
 
 1. **Check who owns the movement twice.** At scoring and again before
    redirecting, require a live, enabled player-owned follower, a valid session,
@@ -275,8 +327,7 @@ Run from the repository root. The [behavior tests](../tests/behavior.cpp)
 exercise 2,160 combinations of listener type, projectile, volume and hearing
 range, plus all 279,936 seven-event sequences over three area IDs and their
 exits against a stack model. The [movement diagnostic](../tests/navigation.cpp)
-asserts the controls and prints disputed outcomes so the suite does not
-require known defects to persist.
+asserts the updated guards on both camera modes and prints each result.
 
 ```sh
 python3 -m unittest discover -s tests -v

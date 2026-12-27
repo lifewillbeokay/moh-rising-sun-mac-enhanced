@@ -73,6 +73,15 @@ struct Observation {
     unsigned attempts{};
     float lastBarrier = -1, doorwayUntil = -1;
     FollowSample follow{};
+    struct Step {
+        Address player{}, mountedWeapon{}, target{};
+        unsigned state{};
+        bool aimed{}, redirected{};
+        Point origin{};
+        bool started{}, moved{};
+    } step;
+    unsigned aimRequests{};
+    bool checking{};
 };
 struct Squad {
     unsigned epoch{};

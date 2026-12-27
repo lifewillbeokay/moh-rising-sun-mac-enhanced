@@ -153,7 +153,11 @@ struct BuddyFixture : Fixture {
         m.putWord(Ally + 0x598, 0x01040000);
         m.putWord(Ally + 0x244, A);
         m.putWord(Ally + 0x258, 1);
+        m.putWord(Ally + 0x344, 1);
+        m.putWord(Ally + 0x360, Player);
+        m.put(Ally + 0x730, 100);
         m.putWord(Buddy, Ally);
+        m.putWord(Buddy + 0x24, 1);
         m.putWord(Buddy + 8, 1);
         m.putWord(Buddy + 12, 0x802e7d28);
         m.putWord(Player + 0xd4c, 0x80000000);
@@ -241,6 +245,8 @@ void contact() {
     m.putWord(Ally + 0x594, 4);
     assert(!f.bump(14.75f)); // normal follow
     m.putWord(Ally + 0x378, 0);
+    assert(!f.bump(15)); // the previous order still owns the cookie
+    m.putWord(Ally + 0x594, 0);
     assert(f.bump(15) && f.cpu.gpr[4] == 268 && f.cpu.gpr[3] == Script);
     assert(!f.bump(15, buddies::Disable) && !m.word(Buddy + 0x40));
 }
@@ -306,6 +312,7 @@ struct ArrivalFixture : BuddyFixture {
         assert(buddies::followEnabled);
         m.putWord(Player + 0xd44, 0);
         m.putWord(Ally + 0x378, Buddy);
+        m.putWord(Buddy + 0x24, 0);
         m.putWord(Ally + 0x594, 2);
         m.put(Buddy + 0x14, 3);
         m.put(Buddy + 0x18, 6);
@@ -883,6 +890,163 @@ void mountedYield() {
     f.visibility(false);
     assert(m.word(Buddy + 0x40) && f.move());
     assert(!buddies::blocks({0, 0, 11.2f}, {0, 1, 0}, read(m, Result), 5.5f));
+}
+
+void mountedHandoff() {
+    using Prefix = layout::player::PlayerPrefix;
+    constexpr auto weapon = Player + offsetof(Prefix, mountedWeapon);
+    constexpr auto flags = Player + offsetof(Prefix, pathFlags);
+    for (std::string_view change : {"dismount", "switch", "pan", "order"}) {
+        TacticsFixture f;
+        auto m = f.m;
+        f.combat();
+        m.putWord(flags, 0x10008000);
+        m.putWord(weapon, Move);
+        assert(!f.aim(1) && f.aim(1.5f));
+        f.visibility(false);
+        assert(buddies::counters.yields == 1);
+        // Aim can remain active after a dismount or a switch to another gun.
+        if (change == "dismount")
+            m.putWord(flags, 0x08000000);
+        if (change == "switch")
+            m.putWord(weapon, Source);
+        if (change == "pan")
+            write(m, Player + layout::player::CameraForward, {1, 0, 0});
+        if (change == "order")
+            m.putWord(Ally + layout::ai::NextBehavior, Cover);
+        m.put(AIClock, 1.6f);
+        m.putWord(Stack + 0x44, 0x800fbd00);
+        const auto before = f.ram;
+        assert(!f.move() && f.cpu.pc == Retreat && f.ram == before);
+        // Returning to the previous gun and target cannot revive this request.
+        m.putWord(flags, 0x10008000);
+        m.putWord(weapon, Move);
+        write(m, Player + layout::player::CameraForward, {0, 1, 0});
+        m.putWord(Ally + layout::ai::NextBehavior, 0);
+        assert(!f.move() && !buddies::counters.steps);
+    }
+}
+
+void yieldProgress() {
+    TacticsFixture f;
+    auto m = f.m;
+    m.putWord(Player + 0xd44, 0x10008000);
+    m.putWord(Player + 0xe98, Move);
+    f.combat();
+    assert(!f.aim(2) && f.aim(2.5f));
+    f.visibility(false);
+    auto &o = buddies::squad.observe(Ally, 0, 2.5f, f.session.motionEpoch);
+    assert(o.cooldown == 0 && o.until == 4);
+    // The guest has queued the follow, but the rifle is still in control.
+    m.putWord(Ally + 0x37c, Buddy);
+    assert(!f.aim(3) && !f.aim(3.8f));
+    m.putWord(Buddy + 0x40, 0);
+    m.putWord(Ally + 0x37c, Rifle);
+    assert(!f.aim(4.1f) && !f.aim(4.3f));
+    assert(!o.cooldown && !o.until && buddies::counters.yieldTimeouts == 1);
+    m.putWord(Ally + 0x37c, 0);
+    assert(!f.aim(4.5f) && f.aim(5));
+    f.visibility(false);
+    assert(!o.cooldown && o.until == 6.5f && buddies::counters.yieldRetries == 1);
+    m.putWord(Buddy + 0x40, 0);
+    assert(!f.aim(6.1f) && !f.aim(6.5f) && !f.aim(8.5f));
+    assert(buddies::counters.yields == 2 && buddies::counters.yieldTimeouts == 2);
+    assert(!buddies::counters.steps && !buddies::counters.yieldMoves);
+
+    // Start a fresh obstruction. The ordinary moving transition enters
+    // BuddyFollow with stopped cleared, before the new walk gets a cookie.
+    write(m, Ally + 0x30, {1, 2, 10});
+    assert(!f.aim(9));
+    write(m, Ally + 0x30, {0, 2, 10});
+    assert(!f.aim(9.25f) && f.aim(9.75f));
+    f.visibility(false);
+    m.putWord(Ally + 0x378, Buddy);
+    m.putWord(Buddy + 0x24, 0);
+    assert(f.move() && f.move() && buddies::counters.steps == 1);
+    assert(!o.cooldown);
+    m.putWord(Buddy + 0x40, 0);
+    m.putWord(Ally + 0x1ec, 2);
+    m.putWord(Ally + 0x594, 2); // the follow walk observed after a successful handoff
+    write(m, Ally + 0x30, {0, 2.1f, 10});
+    assert(!f.aim(10) && !o.cooldown);
+    assert(!f.aim(10.1f) && buddies::counters.yieldStarts == 1);
+    write(m, Ally + 0x30, read(m, Result));
+    assert(!f.aim(10.25f) && o.cooldown == 12.25f);
+    assert(!f.aim(10.5f) && buddies::counters.yieldMoves == 1 && o.cooldown == 12.25f);
+    assert(buddies::counters.yieldClears == 2);
+}
+
+void yieldCancellation() {
+    BuddyFixture f;
+    auto m = f.m;
+    assert(!f.aim(1) && f.aim(1.5f));
+    // A new order can arrive while the guest is performing the visibility test.
+    m.putWord(Ally + 0x37c, Cover);
+    f.visibility(false);
+    assert(!m.word(Buddy + 0x40));
+    m.putWord(Ally + 0x37c, 0);
+    assert(!f.aim(2) && f.aim(2.5f));
+    f.visibility(false);
+    m.putWord(Buddy + 0x40, 0);
+    assert(!f.aim(4.1f) && f.aim(4.6f));
+    f.visibility(true);
+    assert(!f.aim(4.8f) && !f.aim(5) && !f.aim(6));
+    assert(buddies::counters.yieldRetries == 1 && buddies::counters.yields == 1);
+    assert(!m.word(Buddy + 0x40));
+}
+
+void yieldInvalidTerrain() {
+    BuddyFixture f;
+    auto m = f.m;
+    for (int grant : {1, 3}) {
+        assert(!f.aim(grant) && f.aim(grant + 0.5f));
+        f.visibility(false);
+        assert(m.word(Buddy + 0x40));
+        // The terrain changes after scoring. The guest owns its timer,
+        // but no subsequent call can reuse this reservation.
+        m.putWord(A + 4, 0x04000000);
+        assert(!f.move() && m.word(Buddy + 0x40));
+        m.putWord(A + 4, 0x04000100);
+        assert(!f.move());
+        m.putWord(Buddy + 0x40, 0);
+    }
+    // Repeated scoring in the same lane cannot generate a third grant,
+    // even if the network becomes temporarily unavailable.
+    m.putWord(Ally + 0x258, 0);
+    assert(!f.aim(4));
+    m.putWord(Ally + 0x258, 1);
+    for (int n = 0; n < 64; ++n)
+        assert(!f.aim(4.5f + n * 0.25f));
+    assert(buddies::counters.yields == 2 && buddies::counters.yieldRetries == 1);
+    assert(!buddies::counters.yieldMoves && !buddies::counters.yieldClears);
+    write(m, Ally + 0x30, {1, 2, 10});
+    assert(!f.aim(21) && buddies::counters.yieldClears == 1);
+    write(m, Ally + 0x30, {0, 2, 10});
+    assert(!f.aim(21.25f) && f.aim(21.75f));
+    f.visibility(false);
+    assert(buddies::counters.yields == 3 && buddies::counters.yieldRetries == 1);
+}
+
+void yieldContact() {
+    BuddyFixture f;
+    auto m = f.m;
+    assert(!f.aim(1) && f.aim(1.5f));
+    f.visibility(false);
+    m.putWord(Ally + 0x378, Buddy);
+    m.putWord(Buddy + 0x24, 0);
+    assert(f.move());
+    const Point destination = read(m, Result);
+    // Harrison's guest retreat refreshes its six-second bump timer
+    // while he is still brushing against the player.
+    m.put(AIClock, 1.9f);
+    m.put(Buddy + 0x44, 7.9f);
+    write(m, Ally + 0x30, {0, 1.45f, 10});
+    assert(f.move() && distance(read(m, Result), destination) == 0);
+    assert(buddies::counters.steps == 1);
+    m.putWord(Ally + 0x378, Cover);
+    assert(!f.move());
+    m.putWord(Ally + 0x378, Buddy);
+    assert(!f.move()); // the earlier reservation can't be resurrected
 }
 
 void mountedChase() {
@@ -1944,8 +2108,7 @@ void moduleReturns(const char *file) {
     dlclose(lib);
 }
 #endif
-// Optional observations for docs/AIAudit.md. Assert the controls, print the
-// disputed cases so a future fix need not preserve today's discrepancies.
+// Assert the audit's movement guards and print the individual observations.
 void auditMovement() {
     using namespace enhanced::layout;
     constexpr auto hp = offsetof(ai::Actor, health);
@@ -1989,14 +2152,15 @@ void auditMovement() {
             const auto reserved = m.word(Buddy + ai::MovingAway);
             if (tag == "free")
                 assert(reserved);
-            if (tag == "cover" || tag == "queued" || tag == "live-front")
+            if (tag != "free" && tag != "dead-front")
                 assert(!reserved);
             std::printf("%s %s reserved=%u\n", mounted ? "mounted" : "foot", condition, reserved);
         }
     }
 
     for (auto condition : {"free", "disabled-cell", "off-network", "cover", "script", "queued", "reload",
-                           "occupied", "wall", "floor", "expired", "recycled", "disabled", "dead"}) {
+                           "occupied", "wall", "floor", "expired", "recycled", "disabled", "dead",
+                           "order", "off-aim", "new-target", "death-camera", "bump", "forced", "claimed"}) {
         BuddyFixture f;
         const std::string_view tag(condition);
         auto m = f.m;
@@ -2023,6 +2187,20 @@ void auditMovement() {
             m.putWord(Buddy + ai::Enabled, 0);
         if (tag == "dead")
             m.put(Ally + hp, 0);
+        if (tag == "order")
+            m.putWord(Ally + ai::Cookie, 2);
+        if (tag == "off-aim")
+            m.putWord(Player + 0xd44, 0);
+        if (tag == "new-target")
+            m.putWord(Ally + offsetof(ai::Object, targetAI), Enemy);
+        if (tag == "death-camera")
+            m.put(Player + offsetof(player::PlayerPrefix, deathTimer), 1);
+        if (tag == "bump")
+            m.put(Buddy + ai::MoveExpiry, 7.6f);
+        if (tag == "forced")
+            m.putWord(Cover + offsetof(ai::Cover, forced), 1);
+        if (tag == "claimed")
+            m.putWord(Cover + offsetof(ai::Cover, coverScript), Enemy);
         if (tag == "occupied") {
             m.putWord(Ally + ai::NextGlobal, Enemy);
             write(m, Enemy + ai::Position, {-1.35f, 2.3f, 10});
@@ -2031,12 +2209,17 @@ void auditMovement() {
             scenery_fixture::wall(m, -0.6f, 0, -0.6f, 4, 9, 12);
         if (tag == "floor")
             f.polygon(0, 14);
+        if (tag == "free") {
+            // StartBehavior clears stopped before asking the script for the point.
+            m.putWord(Ally + ai::CurrentBehavior, Buddy);
+            m.putWord(Buddy + offsetof(ai::BuddyFollow, stopped), 0);
+        }
         const bool used = f.move();
-        if (tag == "free")
-            assert(used);
-        if (tag == "wall" || tag == "occupied" || tag == "reload" || tag == "recycled" || tag == "expired")
-            assert(!used);
-        std::printf("delayed %s redirected=%d repeated=%d\n", condition, used, used && f.move());
+        assert(used == (tag == "free"));
+        const bool repeated = f.move();
+        assert(repeated == used && buddies::counters.steps == unsigned(used));
+        assert(m.word(Buddy + ai::MovingAway)); // the original script still owns the request
+        std::printf("delayed %s redirected=%d repeated=%d\n", condition, used, repeated);
     }
     for (unsigned value : {0u, 1u, 2u, 0x01000000u}) {
         TacticsFixture f;
@@ -2116,7 +2299,14 @@ int main(int argc, char **argv) {
         pursuit();
     else if (test == "mounted-yield")
         mountedYield();
-    else if (test == "mounted-chase")
+    else if (test == "mounted-handoff")
+        mountedHandoff();
+    else if (test == "yield-progress") {
+        yieldProgress();
+        yieldCancellation();
+        yieldInvalidTerrain();
+        yieldContact();
+    } else if (test == "mounted-chase")
         mountedChase();
     else if (test == "advance")
         advance();

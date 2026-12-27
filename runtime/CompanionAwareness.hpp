@@ -25,18 +25,27 @@ inline bool playing(Memory m, Address p) {
     return Memory::contains(m.word(p + offsetof(Player, mountedWeapon)), sizeof(layout::player::FiringWeaponPrefix));
 }
 
-inline bool idle(Memory m, Address ai, Address p) {
+// During a guest retreat the current behavior and stopped flag change,
+// but authority to move must still belong to this player's follower.
+inline bool follower(Memory m, Address ai, Address p) {
     const auto follow = ai + offsetof(npc::SoldierAI, follow);
-    return m.word(follow + npc::Enabled) && m.word(follow + offsetof(npc::BuddyFollow, stopped)) &&
-           !m.word(follow + npc::MovingAway) && !m.word(follow + npc::CantReach) &&
+    return Memory::contains(ai, sizeof(npc::SoldierAI)) &&
+           m.word(follow + npc::Enabled) && !m.word(follow + npc::CantReach) &&
            m.word(ai + offsetof(npc::Object, zoneMode)) == 1 && m.word(ai + offsetof(npc::Object, zoneNode)) == p &&
-           m.number(ai + offsetof(npc::Actor, health)) > 0 && m.word(ai + npc::State) == 3 &&
-           m.word(ai + npc::OnNetwork) && !m.word(ai + npc::WalkType) && !m.word(ai + npc::CurrentBehavior) &&
-           !m.word(ai + npc::NextBehavior) && !m.word(ai + npc::Cookie) && !m.word(ai + offsetof(npc::Object, nonAI)) &&
-           !m.word(ai + offsetof(npc::Object, targetAI)) && !m.word(ai + offsetof(npc::Object, targetScript)) &&
-           !m.word(ai + offsetof(npc::Object, visible)) && !m.word(ai + offsetof(npc::Object, lastSeenSet)) &&
+           m.number(ai + offsetof(npc::Actor, health)) > 0 && m.word(ai + npc::OnNetwork) &&
+           !m.word(ai + offsetof(npc::Object, nonAI)) && !m.word(ai + offsetof(npc::Object, targetScript)) &&
            !m.word(ai + offsetof(npc::SoldierAI, cover.forced)) &&
            !m.word(ai + offsetof(npc::SoldierAI, cover.coverScript));
+}
+
+inline bool idle(Memory m, Address ai, Address p) {
+    const auto follow = ai + offsetof(npc::SoldierAI, follow);
+    return follower(m, ai, p) && m.word(follow + offsetof(npc::BuddyFollow, stopped)) &&
+           !m.word(follow + npc::MovingAway) && m.word(ai + npc::State) == 3 &&
+           !m.word(ai + npc::WalkType) && !m.word(ai + npc::CurrentBehavior) &&
+           !m.word(ai + npc::NextBehavior) && !m.word(ai + npc::Cookie) &&
+           !m.word(ai + offsetof(npc::Object, targetAI)) &&
+           !m.word(ai + offsetof(npc::Object, visible)) && !m.word(ai + offsetof(npc::Object, lastSeenSet));
 }
 
 inline bool activeReport(Memory m, Address slot) {
