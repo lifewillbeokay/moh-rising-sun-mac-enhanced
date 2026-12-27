@@ -9,11 +9,72 @@
 </p>
 
 **Play Medal of Honor: Rising Sun on an Apple silicon Mac, built from your own GameCube discs.**
-Enhanced adds widescreen gameplay, higher render resolutions, remappable
-keyboard, mouse and controller input, quick saves and fixes for campaign AI
-and hit scoring.
 
-[Build your own app](docs/BUILD_YOUR_OWN.md) · [Controls and settings](docs/Playing.md) · [Report a problem](#report-a-problem)
+[Quick start](#get-rising-sun-enhanced) · [Build guide](docs/BUILD_YOUR_OWN.md) · [Controls and settings](docs/Playing.md) · [Report a problem](#report-a-problem)
+
+## What Enhanced adds over Classic
+
+Enhanced is the default Mac app. [Classic](docs/Playing.md#classic-proof-of-concept)
+keeps the original gameplay, 1× resolution and fixed keyboard layout.
+Run `./scripts/run.sh --classic` to compare. Each app has its own memory card.
+
+### Graphics, controls and saves
+
+- **Sharper graphics.** Enhanced starts at 3× resolution (1,920 pixels wide) in 4:3.
+  [F1 → Display](docs/Playing.md#display) offers up to 4× resolution,
+  4× MSAA for smoother edges, 16× anisotropic filtering for clearer
+  roads and floors, and bicubic upscaling for movies and loading art.
+- **Widescreen campaign.** Choose 16:10, 16:9 or 21:9 to see more at the
+  sides. Adjust the field of view and pause without losing the wider view.
+  The main menu and split screen keep the default 4:3 framing.
+- **HUD and subtitles.** The compass and ammo counter stay near the screen
+  edges in widescreen. Dialogue and objective backgrounds fit the visible
+  lines of text.
+- **[Remappable controls](docs/Playing.md#controls).** Play with WASD and a
+  mouse or a gamepad. Choose direct mouse aim, adjust stick sensitivity
+  and set hold or toggle crouch separately for each device. Input hints
+  show your bindings.
+- **[Quick saves](docs/Playing.md#quick-saves-and-slots).** Press **F5** to
+  save or **F8** to load. Keep five additional checkpoints in numbered
+  slots. Enhanced backs up replaced states and memory card saves.
+- **Performance.** Enhanced [prepares shaders at launch](docs/Architecture.md#metal-and-scheduling)
+  and speeds up [common CPU routines](docs/Architecture.md#campaign-cpu-profiles).
+  Try **Game timing → Performance** in heavy battles without lowering
+  resolution or anti-aliasing. Press **F9** to check frame times and game speed.
+
+### Single-player fixes
+
+- **Squadmates.** [Companions](docs/Navigation.md) can step out of doorways
+  and your line of fire, stay closer when choosing cover and
+  [turn toward incoming fire](docs/CompanionAwareness.md) while idle.
+- **Enemy awareness.** Enemies can [hear nearby unsuppressed shots](docs/Behavior.md#nearby-gunfire).
+  Mounted gunners now measure how close you are to the gun.
+  The [hotel tank](docs/Behavior.md#7-hotel-tank-in-fall-of-the-philippines)
+  can aim at its scripted target even if it stops just short of its marker.
+- **Movement and cover.** Soldiers can [sidestep obstacles](docs/ObstacleAvoidance.md),
+  retry stalled routes and avoid cover where scenery blocks their position.
+- **[Mission progression](docs/Behavior.md#mission-progression).** Fixes
+  cover the kitchen fires in *Day of Infamy*, town square gates and the
+  tank escort in *Fall of the Philippines*, and stuck kitchen doors after
+  loading a checkpoint in *Singapore Sling*.
+- **Accuracy and medals.** [Scoring](docs/Scoring.md) credits overlapping
+  shots separately and counts each shotgun shell once per enemy hit.
+  Damage, medal thresholds and earned medals stay the same.
+
+### Optional experiments
+
+- **[Adaptive Smooth Motion](docs/SmoothMotion.md)** adds intermediate frames
+  at up to 120 displayed FPS when the screen and GPU allow. Gameplay still
+  targets 30 updates per second. Smooth Motion works with either renderer
+  and defaults to **Off**.
+- **[Direct rendering](docs/NativeRendering.md)** draws supported solo scenes
+  directly in Metal. Select **F1 → Display → Renderer → Direct** and relaunch.
+  **Reference** is the default. With Direct and Adaptive together, on-foot
+  aiming can show mouse or right-stick movement before the next game update.
+- **[Persistent bodies](docs/PersistentBodies.md)** can keep up to 32 fallen
+  soldiers across loaded areas and draw the nearest 16 in view. These
+  visual copies have no collision or AI. Select Direct, quit and launch
+  with `RISING_SUN_PERSISTENT_BODIES=1 ./scripts/run.sh`.
 
 ## Get Rising Sun Enhanced
 
@@ -62,25 +123,9 @@ Enhanced targets **30 FPS** at normal game speed. A fresh build reached
 across all nine solo missions measured 29.96–29.98 FPS. Longer sessions,
 mission transitions and multiplayer still need more testing.
 
-- **Display.** The default is 3× resolution at 4:3. Choose **F1 → Display**
-  for a wider solo view, up to 4× resolution and 4× MSAA. The front end
-  and split screen stay in 4:3. Try **Game timing → Performance** for
-  demanding battles or **Movies & loading art → Bicubic** for smoother
-  upscaling. Both are optional.
-- **Renderer.** Reference is the default. To try the experimental Metal
-  path for solo gameplay, choose **F1 → Display → Renderer → Direct** and
-  reopen Enhanced. Some [image differences and frame pacing issues](docs/NativeRenderingValidation.md#integrated-direct-renderer-on-apple-m1)
-  remain. This choice works independently of Smooth Motion.
-- **Smooth Motion.** Leave it **Off** (default) or choose
-  [Adaptive](docs/NativeRendering.md) for smoother camera movement at up to
-  120 FPS, depending on your display and GPU. Solo gameplay still targets
-  29.97 updates per second.
-- **Campaign.** [Companions can step out of doorways](docs/Navigation.md).
-  [AI fixes](docs/Behavior.md) also cover delayed sounds, mounted guns
-  and backtracking through companion zones.
-- **Accuracy and medals.** [Hit credit](docs/Scoring.md) now separates
-  overlapping shots and counts a shotgun shell once per enemy hit.
-  Damage, medal thresholds and previously earned medals stay the same.
+The Direct renderer still has [known image differences and frame pacing
+issues](docs/NativeRenderingValidation.md#integrated-direct-renderer-on-apple-m1).
+If you see missing geometry, switch back to **Reference** and relaunch.
 
 ## Frequently asked questions
 
@@ -102,12 +147,6 @@ Select both images at setup. Choose **Disc → Insert Disc 2** when prompted.
 Create an in-game profile for long-term saves. [Memory cards and quick saves](docs/Playing.md#discs-settings-and-saves)
 live under `~/Library/Application Support/Rising Sun Enhanced/` and survive
 rebuilding the app.
-
-**What is Classic?**
-
-It’s the original boot proof of concept with a separate memory card.
-`./scripts/run.sh` starts Enhanced. [Classic](docs/Playing.md#classic-proof-of-concept)
-remains available for comparisons.
 
 ## Report a problem
 
