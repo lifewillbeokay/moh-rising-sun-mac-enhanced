@@ -5,6 +5,7 @@
 #include "../runtime/Companions.hpp"
 #include "SceneryFixture.hpp"
 #include <cassert>
+#include <cstdio>
 #include <string_view>
 #ifdef CHECK_GAME_MODULE
 #include "StaticRecompABI.h"
@@ -1763,6 +1764,125 @@ void moduleReturns(const char *file) {
     dlclose(lib);
 }
 #endif
+// Optional observations for docs/AIAudit.md. Assert the controls, print the
+// disputed cases so a future fix need not preserve today's discrepancies.
+void auditMovement() {
+    using namespace enhanced::layout;
+    constexpr auto hp = offsetof(ai::Actor, health);
+    for (bool mounted : {false, true}) {
+        for (auto condition : {"free", "walking", "cookie", "forced", "claim", "script", "other-zone",
+                               "dead-self", "dead-front", "live-front", "cover", "queued"}) {
+            TacticsFixture f;
+            const std::string_view tag(condition);
+            auto m = f.m;
+            m.put(Ally + hp, tag == "dead-self" ? 0 : 100);
+            m.putWord(Player + 0xd44, mounted ? 0x10008000 : 0x08000000);
+            if (mounted)
+                m.putWord(Player + 0xe98, Move);
+            if (tag == "walking")
+                m.putWord(Ally + ai::WalkType, 2);
+            if (tag == "cookie")
+                m.putWord(Ally + ai::Cookie, 2);
+            if (tag == "forced")
+                m.putWord(Cover + offsetof(ai::Cover, forced), 1);
+            if (tag == "claim")
+                m.putWord(Cover + offsetof(ai::Cover, coverScript), Enemy);
+            if (tag == "script") {
+                m.putWord(Ally + offsetof(ai::Object, targetScript), Enemy);
+                m.putWord(Ally + offsetof(ai::Object, nonAI), 1);
+            }
+            if (tag == "other-zone")
+                m.putWord(Ally + offsetof(ai::Object, zoneNode), Enemy);
+            if (tag == "dead-front" || tag == "live-front") {
+                m.putWord(Ally + ai::NextGlobal, Enemy);
+                m.putWord(Enemy + ai::Team, 0x02040000);
+                m.put(Enemy + hp, tag == "live-front" ? 15 : 0);
+                write(m, Enemy + ai::Position, {0, 1, 10});
+            }
+            if (tag == "cover")
+                m.putWord(Ally + ai::CurrentBehavior, Cover);
+            if (tag == "queued")
+                m.putWord(Ally + ai::NextBehavior, Cover);
+            assert(!f.aim(3));
+            if (f.aim(3.5f))
+                f.visibility(false);
+            const auto reserved = m.word(Buddy + ai::MovingAway);
+            if (tag == "free")
+                assert(reserved);
+            if (tag == "cover" || tag == "queued" || tag == "live-front")
+                assert(!reserved);
+            std::printf("%s %s reserved=%u\n", mounted ? "mounted" : "foot", condition, reserved);
+        }
+    }
+
+    for (auto condition : {"free", "disabled-cell", "off-network", "cover", "script", "queued", "reload",
+                           "occupied", "wall", "floor", "expired", "recycled", "disabled", "dead"}) {
+        BuddyFixture f;
+        const std::string_view tag(condition);
+        auto m = f.m;
+        m.put(Ally + hp, 100);
+        assert(!f.aim(1) && f.aim(1.5f));
+        f.visibility(false);
+        assert(m.word(Buddy + ai::MovingAway));
+        m.put(AIClock, tag == "expired" ? 3.1f : 1.6f);
+        if (tag == "disabled-cell")
+            m.putWord(Cells + 4, 0x04000000);
+        if (tag == "off-network")
+            m.putWord(Ally + ai::OnNetwork, 0);
+        if (tag == "cover")
+            m.putWord(Ally + ai::CurrentBehavior, Cover);
+        if (tag == "script")
+            m.putWord(Ally + offsetof(ai::Object, targetScript), Enemy);
+        if (tag == "queued")
+            m.putWord(Ally + ai::NextBehavior, Cover);
+        if (tag == "reload")
+            ++f.session.motionEpoch;
+        if (tag == "recycled")
+            m.putWord(Script + script::Identity, 12);
+        if (tag == "disabled")
+            m.putWord(Buddy + ai::Enabled, 0);
+        if (tag == "dead")
+            m.put(Ally + hp, 0);
+        if (tag == "occupied") {
+            m.putWord(Ally + ai::NextGlobal, Enemy);
+            write(m, Enemy + ai::Position, {-1.35f, 2.3f, 10});
+        }
+        if (tag == "wall")
+            scenery_fixture::wall(m, -0.6f, 0, -0.6f, 4, 9, 12);
+        if (tag == "floor")
+            f.polygon(0, 14);
+        const bool used = f.move();
+        if (tag == "free")
+            assert(used);
+        if (tag == "wall" || tag == "occupied" || tag == "reload" || tag == "recycled" || tag == "expired")
+            assert(!used);
+        std::printf("delayed %s redirected=%d repeated=%d\n", condition, used, used && f.move());
+    }
+    for (unsigned value : {0u, 1u, 2u, 0x01000000u}) {
+        TacticsFixture f;
+        f.m.putWord(Threat + offsetof(ai::ThreatSlot, threat.directed), value);
+        std::printf("gunfire flag=%08x investigation_rejected=%d\n", value, f.declined());
+    }
+
+    for (auto condition : {"suspended", "wall", "lintel", "empty"}) {
+        Fixture f;
+        const std::string_view tag(condition);
+        if (tag == "suspended")
+            scenery_fixture::wall(f.m, 1, -2, 1, 2, 10.75f, 11.5f);
+        if (tag == "wall")
+            scenery_fixture::wall(f.m, 1, -2, 1, 2, 9, 12);
+        if (tag == "lintel")
+            scenery_fixture::wall(f.m, 1, -2, 1, 2, 11.8f, 12.2f);
+        const bool lower = scenery::clearPath(f.m, Point{0, 0, 10}, Point{3, 0, 10});
+        const bool torso = scenery::detail::Sweep{f.m, {0, 0, 10.95f}, {3, 0, 10.95f}, .25f}.clear();
+        if (tag == "wall")
+            assert(!lower && !torso);
+        if (tag == "empty" || tag == "lintel")
+            assert(lower && torso);
+        std::printf("clear %s lower=%d torso=%d\n", condition, lower, torso);
+    }
+}
+
 } // namespace
 
 void triggerLayouts() {
@@ -1789,7 +1909,9 @@ void triggerLayouts() {
 int main(int argc, char **argv) {
     assert(argc == 2);
     std::string_view test(argv[1]);
-    if (test == "trigger-layouts")
+    if (test == "ai-audit")
+        auditMovement();
+    else if (test == "trigger-layouts")
         triggerLayouts();
     else if (test == "layout-bounds")
         layoutBounds();

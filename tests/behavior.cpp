@@ -1,6 +1,7 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 #include "../runtime/Behavior.hpp"
 #include "../runtime/Dispatch.hpp"
+#include <algorithm>
 #include <cassert>
 #include <string_view>
 #include <vector>
@@ -484,6 +485,78 @@ void zones() {
     change(-14, ~0u);
 }
 
+// Recheck hearing at both sides of the range and volume boundaries for
+// enemies, friendlies, the player and non-soldiers. Use an independent
+// sample of loud, suppressed, utility and unknown projectile IDs.
+void hearingMatrix() {
+    Fixture f;
+    auto &cpu = f.cpu;
+    cpu.pc = cpu.lr = HearingRange;
+    cpu.gpr[3] = Soldier;
+    cpu.gpr[26] = Soldier + 0x7b0;
+    cpu.gpr[27] = Shooter;
+    cpu.gpr[31] = 1;
+    for (unsigned kind : {0x0204, 0x0104, 0x0105, 0x0207, 0x0304, 0}) {
+        for (unsigned bullet : {0, 5, 6, 14, 19, 20, 27, 32, 35, 99}) {
+            const bool loud = bullet == 0 || bullet == 5 || bullet == 20 || bullet == 32 || bullet == 35;
+            for (float volume : {2.99f, 3.f, 4.f, 5.f, 6.f, 6.01f}) {
+                shot(f, bullet, volume);
+                f.m.putWord(Soldier + 0x598, kind << 16);
+                for (float base : {-1.f, 0.f, 0.1f, 3.99f / volume, 4.f / volume, 5.f}) {
+                    cpu.fpr[1] = base;
+                    cpu.fpr[31] = volume;
+                    const bool eligible = kind == 0x0204 && loud && volume >= 3 && volume <= 6 && base > 0;
+                    const float expected = eligible && base * volume < 4 ? 4.f / volume : base;
+                    assert(!intercept(cpu));
+                    assert(cpu.pc == HearingRange && cpu.fpr[1] == expected && cpu.fpr[31] == volume);
+                }
+            }
+        }
+    }
+}
+
+// Compare all short combinations of overlapping zones, including duplicate
+// entry, out-of-order exit and exit from a zone that was never entered.
+void zoneSequences() {
+    Fixture f;
+    auto m = f.m;
+    constexpr int events[] = {1, 2, 15, -1, -2, -15};
+    unsigned combinations = 1;
+    for (int i = 0; i < 7; ++i)
+        combinations *= 6;
+    std::vector<unsigned> stack;
+    for (unsigned sequence = 0; sequence < combinations; ++sequence) {
+        stack.clear();
+        m.putWord(Buddy + 0x38, ~0u);
+        m.putWord(Buddy + 0x3c, 0);
+        unsigned code = sequence;
+        for (int i = 0; i < 7; ++i, code /= 6) {
+            const int event = events[code % 6];
+            const unsigned id = std::abs(event);
+            if (event > 0) {
+                stack.push_back(id);
+            } else {
+                const auto pos = std::find(stack.rbegin(), stack.rend(), id);
+                if (pos != stack.rend())
+                    stack.erase(pos.base() - 1);
+            }
+            // Model the guest's single-zone fallback exactly as in zones().
+            if (!area(m, Buddy, id, event > 0)) {
+                auto depth = m.word(Buddy + 0x3c);
+                if (event > 0) {
+                    m.putWord(Buddy + 0x38, id);
+                    ++depth;
+                } else if (depth && !--depth) {
+                    m.putWord(Buddy + 0x38, ~0u);
+                }
+                m.putWord(Buddy + 0x3c, depth);
+            }
+            assert(m.word(Buddy + 0x38) == (stack.empty() ? ~0u : stack.back()));
+            assert((m.word(Buddy + 0x3c) & 15) == stack.size());
+        }
+    }
+}
+
 void guards() {
     Fixture f;
     auto &cpu = f.cpu;
@@ -883,17 +956,19 @@ int main(int argc, char **argv) {
         hearing();
     else if (test == "events")
         eventFields();
-    else if (test == "gunfire")
+    else if (test == "gunfire") {
         gunfireRange();
-    else if (test == "gunner")
+        hearingMatrix();
+    } else if (test == "gunner")
         gunnerDistance();
     else if (test == "arrival")
         tankArrivalRange();
     else if (test == "tank")
         tankAim();
-    else if (test == "zones")
+    else if (test == "zones") {
         zones();
-    else if (test == "guards")
+        zoneSequences();
+    } else if (test == "guards")
         guards();
 #ifdef CHECK_GAME_MODULE
     else
