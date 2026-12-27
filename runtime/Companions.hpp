@@ -317,14 +317,10 @@ void arrival(Guest &cpu, Memory m, Address a, Observation &o, Address p, Point p
 // A generic vector move can also be a mission order. Only recognize
 // the position of the current, non-directed enemy gunfire report.
 inline bool investigating(Memory m, Address ai, Point goal) {
-    const auto top = m.word(ai + offsetof(npc::SoldierAI, threats.mostImportant));
-    const Address offset = top - (ai + offsetof(npc::SoldierAI, threats.slots));
-    return !m.word(ai + npc::CurrentBehavior) && offset < sizeof(npc::ThreatEvaluation::slots) &&
-           offset % sizeof(npc::ThreatSlot) == 0 && m.word(top + offsetof(npc::ThreatSlot, used)) &&
-           m.word(top + offsetof(npc::ThreatSlot, threat.type)) == 6 &&
-           !(m.word(top + offsetof(npc::ThreatSlot, threat.directed)) >> 24) &&
-           Memory::contains(m.word(top + offsetof(npc::ThreatSlot, threat.source)), 48) &&
-           navigation::distance(navigation::read(m, top + offsetof(npc::ThreatSlot, threat.position)), goal) < 0.01f;
+    const auto top = awareness::topReport(m, ai);
+    return top && !m.word(ai + npc::CurrentBehavior) &&
+           navigation::distance(navigation::read(m, top + offsetof(npc::ThreatSlot, threat.position)), goal) < 0.01f &&
+           awareness::gunfireSource(m, ai, top);
 }
 
 inline bool usingRifle(Memory m, Address ai) {

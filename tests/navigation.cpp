@@ -528,7 +528,15 @@ struct TacticsFixture : ArrivalFixture {
         m.putWord(Ally + 0x1e0, 11);
         m.put(Ally + 0x1e4, 1.25f);
         m.putWord(Ally + 0x1e8, Move);
+        m.putWord(Ally, Enemy);
+        m.putWord(Enemy + 12, Script + 64);
+        m.putWord(Enemy + 0x598, 0x02040000);
+        m.put(Enemy + 0x730, 15);
+        write(m, Enemy + 0x30, {29, 0, 10});
+        m.putWord(Ally + 0x7b4, Ally);
+        m.putWord(Ally + 0x7bc, Script);
         m.putWord(Ally + 0xb84, Threat);
+        m.put(Threat + 0x3c, 2.f);
         m.putWord(Threat, 1);
         m.putWord(Threat + 32, 6);
         m.putWord(Threat + 36, Script + 64);
@@ -749,7 +757,7 @@ void investigation() {
     f.pass(Ally + 0x1e0, 3);
     f.pass(Ally + 0x378, Rifle);
     f.pass(Ally + 0xb0, 1);
-    f.pass(Ally + 0xb4, Enemy);
+    f.pass(Ally + 0xb4, Ally); // a remembered friendly is not a gunfire target
     f.pass(Ally + 0xb8, Script);
     f.pass(Ally + 0xb84, Threat + 4);
     f.pass(Ally + 0xb84, Threat + 64);
@@ -757,13 +765,28 @@ void investigation() {
     f.pass(Threat, 0);
     f.pass(Threat + 32, 5);
     f.pass(Threat + 36, 0);
-    f.pass(Threat + 40, 0x01000000); // directed
+    f.pass(Threat + 40, 0x01000000); // malformed network flag
+    f.pass(Threat + 40, 2);
+    f.pass(Threat + 0x3c, 0x7fc00000);
+    f.pass(Threat + 0x3c, 0x3f800000); // expired
+    f.pass(Threat + 16, 0x7f800000);
+    f.pass(Ally + 0x7b4, Enemy);
+    f.pass(Ally + 0x7bc, Script + 64);
+    f.pass(Script + 64 + 36, ~0u);
+    f.pass(Enemy + 12, Script); // source detached
+    f.pass(Enemy + 0x730, 0);
+    f.pass(Enemy + 0x598, 0x01040000);
     f.pass(Threat + 16, 0); // different scripted vector
     f.cpu.gpr[30] = 1;
     assert(!f.declined());
     f.cpu.gpr[30] = 0;
     f.goal(7.75f); // arrival overlaps the six-unit zone
     assert(!f.declined());
+    // A fresh on-network shot can trigger the walk before the reacted
+    // flag is set, even with no visible target or incoming attack.
+    f.m.putWord(Threat + 40, 1);
+    f.m.put(Threat + 0x3c, 6.f);
+    f.pass(Threat + 40, 2); // plausible score must not rescue a malformed flag
     f.goal(7.76f);
     assert(f.declined() && buddies::counters.investigations == 2);
     assert(!buddies::counters.advances);
@@ -1861,6 +1884,7 @@ void auditMovement() {
     for (unsigned value : {0u, 1u, 2u, 0x01000000u}) {
         TacticsFixture f;
         f.m.putWord(Threat + offsetof(ai::ThreatSlot, threat.directed), value);
+        f.m.put(Threat + 0x3c, value == 1 ? 6.f : 2.f);
         std::printf("gunfire flag=%08x investigation_rejected=%d\n", value, f.declined());
     }
 

@@ -29,10 +29,9 @@ entire soldier object there would change fallback behavior.
 `XYZ` covers only three floats. The fourth word of a guest vector remains
 untouched. A mesh link may be aligned to two bytes, so the existing
 halfword extraction stays in place. The name `kind` describes the observed
-values at `+0x599`. The original name is unknown. The investigation filter
-still checks just the high byte of the threat's directed word. The game
-stores a word at `0x800f38d8`. Changing that predicate would need a separate
-gameplay test. Stack locations, call sites, vtable values and script queues
+values at `+0x599`. The original name is unknown. The game stores a full
+network flag at `0x800f38d8`. Both [gunfire reactions](CompanionAwareness.md)
+validate that word as zero or one. Stack locations, call sites, vtable values and script queues
 remain outside these object descriptions.
 
 [NetworkLayout.hpp](../runtime/NetworkLayout.hpp) describes the live GR8E69
