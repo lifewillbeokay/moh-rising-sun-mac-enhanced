@@ -48,10 +48,30 @@ Only the renderer keeps a pose. Copies never enter cards or save states.
    validation fails. No compaction runs on live actors.
 5. Apply the current camera and projection to visible copies, before
    transparent effects and the weapon viewport. Use the prior camera for
-   the extra Adaptive poses. The cache admits up to eight bodies with at
-   most 96 strips and 4 MiB of mesh and texture allocations per pose.
-   A candidate may hold two poses during the stability check. Resources
-   in flight are retained by their own command buffers.
+   the extra Adaptive poses. In-flight command buffers keep their own
+   resources alive.
+
+## Which bodies stay
+
+The [renderer](../apple/EaglScene.mm) keeps **32 confirmed copies** across
+all loaded compartments. Up to eight captures can be in progress separately.
+Each may hold two poses during the stability check. Each pose is limited
+to 96 strips and 4 MiB of mesh and texture allocations. Failed captures
+never displace confirmed copies.
+
+At capacity the [selection code](../runtime/FrozenPose.hpp) waits for a
+valid world camera. It protects every copy whose bounds intersect the
+view, including copies outside the draw limit. Among off-screen copies
+within three world units of the farthest distance, it replaces the oldest.
+The incoming copy counts in that distance comparison if it is off screen.
+If no stored copy qualifies, Enhanced discards the incoming copy. Either
+way the discarded pose releases its tracking slot.
+
+Each frame, Enhanced draws at most **16** copies whose bounds intersect
+the view. It selects the nearest soldier origins in 3D, breaking ties by
+admission order, and keeps the original submission order. Changing the
+camera can bring previously skipped copies back. Walls can still hide
+submitted copies. This test uses the camera without a GPU depth readback.
 
 ## What counts as leaving an area
 
@@ -84,7 +104,9 @@ Use a [registered local campaign library](Performance.md#build-a-local-library)
 and a single Enhanced executable with the observer available. This runner
 mutes both sides, requests the observer on B only, and checks for its
 presence in the log. The report separates death, capture, unlink and
-visible-copy counters. These are samples every 30 updates. A positive
+visible-copy counters. In the log, `cached` includes captures in progress,
+`frozen` counts retained copies and `visible` counts submissions on the
+previous frame. These are samples every 30 updates. A positive
 visibility count indicates a submission inside the camera frustum,
 which can still be occluded. Zero samples do not rule out a shorter
 appearance.
@@ -122,7 +144,42 @@ FPS off and 60.00 on. CPU p95 was 17.68 ms off and 17.54 ms on. Mean
 CPU time was 16.03 ms off and 16.26 ms on. These observations cover one
 body.
 
-### Choosing a limit
+### 32 stored, 16 drawn
+
+The Metal test in [eagl_objects.hpp](../tests/eagl_objects.hpp) reuses
+one synthetic soldier slot with new serials to fill two groups of 16. It
+pans between them, rejects 33 consecutive handoffs while both groups are
+in view, rejects a capture with only one pose, admits a replacement when
+only one group is in view, then unloads the area. Each copy has two
+draws. The test checks the draw count throughout and the empty image
+after unloading.
+
+In the muted Disc 1 walk above, both views at update 939 matched the
+previous eight-copy build pixel for pixel with one fallen soldier. For
+load testing, a private build placed copies of that pose on a grid
+**before** selection. These share meshes, textures and a tracker key.
+This measures selection and submission cost. It cannot predict memory
+use for 32 different outfits or performance during simultaneous deaths.
+
+On an M1 at 1920 px with 2× MSAA and Adaptive, the final build repeated
+the same walk in the order below. Each run measured 290 intervals
+between updates 910 and 1200. The input and gameplay traces matched from
+534 through 1200. All runs held 29.97 game FPS with zero audio underruns
+in the measured window.
+
+| Stored / submitted | Mean CPU ms | CPU p95 ms | Extra poses | Display FPS |
+| --- | ---: | ---: | ---: | ---: |
+| 8 / 8 | 15.44 | 16.16 | 290 | 60.00 |
+| 32 / 16 | 15.58 | 16.46 | 290 | 60.00 |
+| Off | 15.07 | 15.77 | 290 | 60.00 |
+| 32 / 16 | 15.14 | 15.76 | 290 | 60.00 |
+
+All four runs had complete display timestamps and no gaps over 25 ms. An
+earlier version of the selection code recorded one such gap in each of
+two full-cache runs at about 59.9 displayed FPS. The short trials show
+timing variation and do not guarantee the same result in other scenes.
+
+### Earlier draw tests
 
 For a synthetic draw stress test, a private build replayed the same
 settled pose at several positions in a grid. This exercises submission
@@ -145,9 +202,7 @@ matched the gameplay trace and held 29.97 game FPS with no underruns.
 The earlier uncombined 16-copy pass took 16.91 ms mean CPU with a
 20.19 ms p95 versus 15.69 and 16.64 ms disabled. One compacted 16-copy
 pass still missed a pose. Eight copies preserved every intermediate pose
-in both trials. At that limit the renderer declines additional candidates
-until capacity returns. No already retained body is replaced to admit a new
-one. These measurements cannot guarantee identical timing in every scene.
+in both trials. These results informed the original eight-copy limit.
 
 ### Campaign cost
 

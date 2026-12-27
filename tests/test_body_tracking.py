@@ -21,6 +21,12 @@ class BodyTrackingTests(unittest.TestCase):
     def test_world_pose_stability_reprojection_and_culling(self):
         subprocess.run([self.exe, "pose"], check=True)
 
+    def test_nearest_sixteen_reselect_when_camera_turns(self):
+        subprocess.run([self.exe, "selection"], check=True)
+
+    def test_full_cache_protects_visible_and_prefers_old_distant_copies(self):
+        subprocess.run([self.exe, "replacement"], check=True)
+
     def test_routed_callers_registers_and_direct_play_gates(self):
         subprocess.run([self.exe, "hooks"], check=True)
 

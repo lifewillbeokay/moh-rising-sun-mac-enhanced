@@ -451,7 +451,7 @@ void frozenBodies() {
     d.projection = {1, 0, 1, 0, 0, -.1f};
     d.layers[0].image = {2048, 2080, 4, 4, 8, 1, 1, 1};
     d.layers[0].sampler.filter = 2;
-    const auto frame = [&](unsigned tick, bool original) {
+    const auto frame = [&](unsigned tick, bool original, unsigned expected = 0) {
         bodyFrame(*scene, ram, tick);
         assert(begin(*scene, tick));
         Skeleton actor{};
@@ -472,7 +472,7 @@ void frozenBodies() {
         }
         SceneStats stats{};
         assert(finish(*scene, stats, {}));
-        assert(stats.frozenDraws == (tick >= 13 && tick < 16 ? 2 : 0));
+        assert(stats.frozenDraws == 2 * expected);
         drain(*scene);
         std::array<uint32_t, 1024> pixels{};
         assert(copyResolved(*scene, pixels, 0));
@@ -491,17 +491,60 @@ void frozenBodies() {
     bodyEvent(*scene, BodyUnlink, 0, ff::Actor);
     ram.putWord(ff::Record + 8, 0);
     ram.putWord(Base + 2080, 0xff00ff00);
-    assert(frame(13, false) == prior);
+    assert(frame(13, false, 1) == prior);
     std::shared_ptr<Remains> paused;
     swapBodies(*scene, paused);
     scene = prepareDisplay({32, 32, 1});
     assert(paused && scene && attachQueue(*scene, (__bridge void *)queue));
     swapBodies(*scene, paused);
-    assert(!paused && frame(13, false) == prior);
-    assert(frame(14, false) == prior);
+    assert(!paused && frame(13, false, 1) == prior);
+    assert(frame(14, false, 1) == prior);
     ram.put(guest::GlobalView + guest::viewCell(0, 3), -.5f);
-    const auto moved = frame(15, false);
+    const auto moved = frame(15, false, 1);
     assert(moved[16 * 32 + 16] == texture::rgba(255, 0, 0) && moved[16 * 32 + 24] == 0);
     bodyEvent(*scene, BodyVolume, 0x800c571c, ff::Area);
     assert(frame(16, false) == blank);
+
+    // Reuse one pool slot for distinct deaths. Two groups on opposite
+    // sides of the camera test that all 32 survive the 16-copy draw cap.
+    const auto pan = [&](float x) { ram.put(guest::GlobalView + guest::viewCell(0, 3), x); };
+    unsigned tick = 16;
+    const auto casualty = [&](float x, unsigned before, unsigned after, float camera, unsigned frames = 9) {
+        pan(0);
+        ram.putWord(ff::Record + 8, 100 + tick);
+        ram.putWord(ff::AI + 0x618, 0);
+        ram.put(ff::AI + 0x730, 8);
+        ram.put(ff::Actor + 0x100, x);
+        frame(++tick, true, before);
+        world.death();
+        for (unsigned j = 0; j < frames; ++j)
+            frame(++tick, true, before);
+        bodyEvent(*scene, BodyRemove, 0x800a55f0, ff::Actor);
+        bodyEvent(*scene, BodyUnlink, 0, ff::Actor);
+        ram.putWord(ff::Record + 8, 0);
+        pan(camera);
+        frame(++tick, false, after);
+    };
+    for (unsigned i = 0; i < 32; ++i)
+        casualty(i < 16 ? -.25f : .25f, std::min(i, 16u), std::min(i + 1, 16u), 0);
+    // More rejected handoffs than the tracker has spare slots. They must
+    // release their keys and leave the two existing groups intact.
+    for (unsigned i = 0; i < 33; ++i)
+        casualty(-.25f, 16, 16, 0);
+    pan(6);
+    frame(++tick, false, 16);
+    pan(-6);
+    frame(++tick, false, 16);
+    // A single pose at unlink cannot displace even an off-screen body.
+    casualty(-.25f, 16, 16, 6, 7);
+    pan(-6);
+    frame(++tick, false, 16);
+    // The camera changes after capture. Only the group at positive X
+    // is now outside the conservative projection bounds.
+    casualty(-.25f, 16, 16, 6);
+    pan(-6);
+    frame(++tick, false, 15);
+    bodyEvent(*scene, BodyVolume, 0x800c571c, ff::Area);
+    pan(0);
+    assert(frame(++tick, false) == blank);
 }

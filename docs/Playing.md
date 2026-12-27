@@ -66,9 +66,13 @@ other visual issues, switch back to **Reference** and relaunch.
 **Persistent bodies** is a [Direct renderer experiment](PersistentBodies.md).
 After choosing Direct and quitting the game, run
 `RISING_SUN_PERSISTENT_BODIES=1 ./scripts/run.sh` from the project folder.
-The renderer can keep up to eight fallen soldiers visible until their
-areas unload. It skips new copies at the limit. The copy has no collision, items or AI. Loading a save clears
-old copies. Launch normally to turn the experiment off.
+Enhanced remembers up to 32 fallen soldiers across loaded areas and
+draws up to 16 at once, closest first. Turn around and earlier bodies
+can come back into view. At capacity, a new copy can replace an older,
+distant one outside the camera view. If all 32 are in view, Enhanced
+skips the new copy. Copies have no collision, items or AI. Unloading an
+area clears its copies. Loading a save clears them all. Launch normally
+to turn the experiment off.
 
 **Performance** gives the game more time to finish CPU and graphics commands
 between video updates. It keeps the selected resolution and anti-aliasing.
