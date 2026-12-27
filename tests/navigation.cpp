@@ -892,6 +892,41 @@ void mountedYield() {
     assert(!buddies::blocks({0, 0, 11.2f}, {0, 1, 0}, read(m, Result), 5.5f));
 }
 
+void mountedHandoff() {
+    using Prefix = layout::player::PlayerPrefix;
+    constexpr auto weapon = Player + offsetof(Prefix, mountedWeapon);
+    constexpr auto flags = Player + offsetof(Prefix, pathFlags);
+    for (std::string_view change : {"dismount", "switch", "pan", "order"}) {
+        TacticsFixture f;
+        auto m = f.m;
+        f.combat();
+        m.putWord(flags, 0x10008000);
+        m.putWord(weapon, Move);
+        assert(!f.aim(1) && f.aim(1.5f));
+        f.visibility(false);
+        assert(buddies::counters.yields == 1);
+        // Aim can remain active after a dismount or a switch to another gun.
+        if (change == "dismount")
+            m.putWord(flags, 0x08000000);
+        if (change == "switch")
+            m.putWord(weapon, Source);
+        if (change == "pan")
+            write(m, Player + layout::player::CameraForward, {1, 0, 0});
+        if (change == "order")
+            m.putWord(Ally + layout::ai::NextBehavior, Cover);
+        m.put(AIClock, 1.6f);
+        m.putWord(Stack + 0x44, 0x800fbd00);
+        const auto before = f.ram;
+        assert(!f.move() && f.cpu.pc == Retreat && f.ram == before);
+        // Returning to the previous gun and target cannot revive this request.
+        m.putWord(flags, 0x10008000);
+        m.putWord(weapon, Move);
+        write(m, Player + layout::player::CameraForward, {0, 1, 0});
+        m.putWord(Ally + layout::ai::NextBehavior, 0);
+        assert(!f.move() && !buddies::counters.steps);
+    }
+}
+
 void yieldProgress() {
     TacticsFixture f;
     auto m = f.m;
@@ -2073,8 +2108,7 @@ void moduleReturns(const char *file) {
     dlclose(lib);
 }
 #endif
-// Optional observations for docs/AIAudit.md. Assert the controls, print the
-// disputed cases so a future fix need not preserve today's discrepancies.
+// Assert the audit's movement guards and print the individual observations.
 void auditMovement() {
     using namespace enhanced::layout;
     constexpr auto hp = offsetof(ai::Actor, health);
@@ -2265,6 +2299,8 @@ int main(int argc, char **argv) {
         pursuit();
     else if (test == "mounted-yield")
         mountedYield();
+    else if (test == "mounted-handoff")
+        mountedHandoff();
     else if (test == "yield-progress") {
         yieldProgress();
         yieldCancellation();
