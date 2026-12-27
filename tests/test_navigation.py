@@ -56,6 +56,12 @@ class NavigationTests(unittest.TestCase):
     def test_unreachable_last_seen_pursuit_preserves_live_tracking(self):
         subprocess.run([self.binary, "pursuit"], check=True)
 
+    def test_mounted_sightline_yield_preserves_cover_and_script_orders(self):
+        subprocess.run([self.binary, "mounted-yield"], check=True)
+
+    def test_mounted_buddy_declines_distant_rifle_chase_without_changing_target(self):
+        subprocess.run([self.binary, "mounted-chase"], check=True)
+
     def test_rifle_advances_respect_arrival_range(self):
         subprocess.run([self.binary, "advance"], check=True)
 

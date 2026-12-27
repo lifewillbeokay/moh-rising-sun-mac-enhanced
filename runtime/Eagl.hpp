@@ -340,7 +340,7 @@ struct SceneStats {
     unsigned quads = 0, actors = 0, clears = 0, draws = 0, skipped = 0, triangles = 0, meshes = 0, reused = 0;
     unsigned uploads = 0, hits = 0, levels = 0, differences = 0, streamed = 0;
     unsigned colors = 0, arrays = 0, hud = 0, glyphs = 0, immediateMisses = 0;
-    unsigned fastQuads = 0, replayDraws = 0, changedRGB = 0;
+    unsigned fastQuads = 0, flatFogQuads = 0, replayDraws = 0, changedRGB = 0;
     unsigned generalUs = 0, optimizedUs = 0;
     unsigned historyCopies = 0, historyBlends = 0, comparisons = 0;
     unsigned views = 0, moving = 0, paired = 0, frozenDraws = 0;
@@ -1087,7 +1087,7 @@ constexpr unsigned BodyVolume = 0x80072954, BodyDestroy = 0x80070774;
 inline bool persistentBodies() {
     static const bool enabled = [] {
         const auto *v = std::getenv("RISING_SUN_PERSISTENT_BODIES");
-        return v && std::string_view(v) == "1";
+        return v ? std::string_view(v) == "1" : play::session && play::session->persistentBodies;
     }();
     return enabled;
 }

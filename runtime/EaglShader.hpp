@@ -371,6 +371,20 @@ fragment float4 fogParticle(Vertex in [[stage_in]], constant Params &p [[buffer(
     return finishColor(in, p, scale8(tint * weight(base), true));
 }
 
+// Identity texture coordinates, bounded UVs, no depth writes. Keep
+// centroid sampling and coverage even on fully transparent quads.
+// Clipping them in the vertex shader changed additive MSAA edges.
+fragment float4 flatFog(Vertex in [[stage_in]], constant Params &p [[buffer(0)]],
+                        texture2d<float> image [[texture(0)]], sampler s [[sampler(0)]]) {
+    float2 scale = 128.f * float2(image.get_width(), image.get_height());
+    float2 st = trunc(in.uv0.xy * scale) / scale;
+    ushort4 t = channel8(image.sample(s, st, bias(p.bias.x)));
+    ushort4 c = scale8(channel8(in.color) * weight(t), true);
+    if (c.a <= 1)
+        return float4(0.f);
+    return finishColor(in, p, c);
+}
+
 fragment float4 shade(Vertex in [[stage_in]], constant Params &p [[buffer(0)]],
                       texture2d<float> t0 [[texture(0)]], texture2d<float> t1 [[texture(1)]],
                       texture2d<float> t2 [[texture(2)]], sampler s0 [[sampler(0)]],

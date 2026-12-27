@@ -126,6 +126,10 @@ class EaglTests(unittest.TestCase):
     def test_frozen_skin_survives_unlink_until_stream_eviction(self):
         self.exercise("bodies", RISING_SUN_PERSISTENT_BODIES="1")
 
+    def test_synthetic_overdraw_and_adaptive_recovery(self):
+        options = {"RISING_SUN_STRESS_4X": "1"} if os.getenv("RISING_SUN_STRESS_4X") == "1" else {}
+        self.exercise("stress", **options)
+
     def test_actor_slots_lens_orthographic_discontinuities_and_gpu_budget(self):
         self.exercise("view-history")
 

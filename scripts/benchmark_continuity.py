@@ -186,9 +186,11 @@ def print_run(key, data):
     def fmt(value):
         return "n/a" if value is None else f"{value:.2f}"
 
+    stall = d["longest_without_extra"]
     print(f"{key}  game {m['fps']:.2f} FPS  speed {m['speed']:.2%}  CPU p95 {m['cpu_p95']:.2f} ms  "
           f"wall ≥50 ms {m['wall_gaps50']}  underruns {m['underruns']}  "
           f"paired {d['paired']}/{d['updates']}  extras {d['composed_middle']}  "
+          f"longest without extras {stall['updates'] if stall else 0} updates  "
           f"display {fmt(d['presented_fps'])} FPS  gap p95 {fmt(d['gap_p95_ms'])} ms  "
           f"enqueue to display p95 {fmt(d['lead_p95_ms'])} ms  missing {d['missing_timestamps']}", flush=True)
 
@@ -240,6 +242,13 @@ def run(args):
                 pair["errors"].append(mismatch)
                 failed = True
             print(name, mismatch or "trace and controls match", flush=True)
+            longest = report["runs"][name + "-B"]["display"]["longest_without_extra"]
+            if args.max_without_extra is not None and longest and longest["updates"] > args.max_without_extra:
+                error = (f"B composed no extra views for {longest['updates']} updates "
+                         f"({longest['first']}–{longest['last']}, limit {args.max_without_extra})")
+                pair["errors"].append(error)
+                print(name, error, flush=True)
+                failed = True
             save()
     if not failed:
         report["pooled"] = {key: pooled(pool) for key, pool in pools.items()}
@@ -253,6 +262,8 @@ def main(argv=None):
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("names", nargs="*", help="Defaults to the nine action-v1 campaign checkpoints")
     parser.add_argument("--stress", nargs="+", default=[], help="Append registered checkpoints")
+    parser.add_argument("--max-without-extra", type=int, metavar="UPDATES",
+                        help="Fail if B exceeds this run of consecutive updates without an extra view")
     parser.add_argument("--bodies", action="store_true", help="Enable frozen bodies on B only")
     parser.add_argument("--before", type=Path, help="Baseline Enhanced executable (A)")
     parser.add_argument("--after", type=Path, help="Candidate Enhanced executable (B)")
@@ -262,6 +273,8 @@ def main(argv=None):
     parser.add_argument("--output", type=Path, required=True, help="Run or resume below .build")
     parser.add_argument("--report-only", action="store_true", help="Verify and measure saved logs without launching")
     args = parser.parse_args(argv)
+    if args.max_without_extra is not None and args.max_without_extra < 0:
+        parser.error("Use a nonnegative limit for updates without an extra view")
     if args.repeat < 1:
         parser.error("Use a positive repeat count")
     try:

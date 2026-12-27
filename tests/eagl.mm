@@ -3050,6 +3050,8 @@ int main(int argc, char **argv) {
         sharedActorPalette();
     else if (action == "bodies")
         frozenBodies();
+    else if (action == "stress")
+        stress();
     else if (action == "view-history")
         viewHistory();
     else if (action == "rounding") {

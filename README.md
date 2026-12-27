@@ -73,8 +73,8 @@ Run `./scripts/run.sh --classic` to compare. Each app has its own memory card.
   aiming can show mouse or right-stick movement before the next game update.
 - **[Persistent bodies](docs/PersistentBodies.md)** can keep up to 32 fallen
   soldiers across loaded areas and draw the nearest 16 in view. These
-  visual copies have no collision or AI. Select Direct, quit and launch
-  with `RISING_SUN_PERSISTENT_BODIES=1 ./scripts/run.sh`.
+  visual copies have no collision or AI. In **F1 → Display**, choose
+  **Direct**, turn on **Persistent bodies**, then quit and reopen Enhanced.
 
 ## Get Rising Sun Enhanced
 

@@ -13,6 +13,7 @@ using npc::BuddyFollow;
 
 // GR8E69 rev 0, CBuddyFollowBehavior. Only the six missions with BuddyFollow.
 constexpr Address Enable = 0x800e5230, Disable = 0x800e5278, Bump = 0x800e5698,
+                  Chase = 0x800fb320, ChaseResult = 0x800fb330,
                   CoverScore = 0x800f11fc, MovePoint = 0x800fb630, WalkResult = 0x800fb63c,
                   ScoredDistance = 0x800e55f4, Vision = 0x800d88a4, Follow = 0x802c3458,
                   Clock = navigation::AIClock, FirstAI = navigation::FirstActor;
@@ -20,7 +21,8 @@ constexpr Address Offset = offsetof(npc::SoldierAI, follow), Rifle = offsetof(np
                   Cover = offsetof(npc::SoldierAI, cover);
 constexpr bool boundary(Address pc) {
     return pc == Enable || pc == Disable || pc == Bump || pc == ScoredDistance ||
-           pc == CoverScore || pc == MovePoint || pc == navigation::Retreat || pc == awareness::UpdateAnimation;
+           pc == CoverScore || pc == Chase || pc == MovePoint ||
+           pc == navigation::Retreat || pc == awareness::UpdateAnimation;
 }
 inline bool retryEnabled = true, yieldEnabled = true, followEnabled = true;
 struct Counters {
@@ -195,12 +197,19 @@ bool contact(Guest &cpu, Memory m, Address a, Observation &o, Point player, floa
 // Only change the distance seen by this one follow score. The original
 // behavior still chooses when to stop, turn, fight or follow again.
 template <class Guest>
-void arrival(Guest &cpu, Memory m, Address a, Observation &o, Point player, float now) {
+void arrival(Guest &cpu, Memory m, Address a, Observation &o, Address p, Point player, float now) {
     const auto previous = o.follow;
     o.follow = {};
     const auto ai = o.ai;
     if (!m.word(a + npc::Enabled) || !player.valid())
         return;
+    // A combat transition may score the same mounted player twice
+    // during one update. Preserve an established stationary sample
+    // without counting the duplicate as another closing stride.
+    if ((m.pathFlags(p) & 0x8000) && now == previous.time && previous.nearby(player, now)) {
+        o.follow = previous;
+        return;
+    }
     o.follow = {player, now, 0, now > previous.time && previous.nearby(player, now)};
     if (m.word(a + offsetof(BuddyFollow, stopped)) || m.word(a + npc::CantReach) || m.word(a + npc::MovingAway) ||
         m.word(ai + npc::State) != 3 || m.word(ai + npc::CurrentBehavior) != a || m.word(ai + npc::NextBehavior) ||
@@ -234,12 +243,20 @@ inline bool investigating(Memory m, Address ai, Point goal) {
            navigation::distance(navigation::read(m, top + offsetof(npc::ThreatSlot, threat.position)), goal) < 0.01f;
 }
 
+inline bool ownsZone(Memory m, Address ai, Address p) {
+    return m.word(ai + offsetof(npc::Object, zoneMode)) == 1 && m.word(ai + offsetof(npc::Object, zoneNode)) == p;
+}
+
+inline bool usingRifle(Memory m, Address ai) {
+    return m.word(ai + npc::State) == 4 && m.word(ai + npc::CurrentBehavior) == ai + Rifle &&
+           m.word(ai + Rifle + npc::Owner) == ai && m.word(ai + Rifle + npc::Table) == 0x802e7ea0;
+}
+
 template <class Guest>
 bool tactics(Guest &cpu, Memory m, const Observation &o, Address p, Point player, float now) {
     const auto ai = o.ai, a = ai + Offset;
     // Only the enabled BuddyFollow moving zone owned by the live player.
-    if (!m.word(a + npc::Enabled) || !m.onFoot(p) || !player.valid() ||
-        m.word(ai + offsetof(npc::Object, zoneMode)) != 1 || m.word(ai + offsetof(npc::Object, zoneNode)) != p)
+    if (!m.word(a + npc::Enabled) || !awareness::playing(m, p) || !player.valid() || !ownsZone(m, ai, p))
         return false;
     const auto state = m.word(ai + npc::State);
     const float stop = m.number(a + offsetof(BuddyFollow, stopDistance));
@@ -263,23 +280,18 @@ bool tactics(Guest &cpu, Memory m, const Observation &o, Address p, Point player
         return false;
     }
 
-    // AIStartAStarPathWalkToMovePoint, before starting a fresh walk.
+    // Both bindings just resolved the owner. A chase supplies a target
+    // object instead of the arbitrary walk's move-point vector.
     const auto sp = cpu.gpr[1], dest = m.word(ai + offsetof(npc::Object, move.scriptPosition));
-    if (cpu.lr != MovePoint || !Memory::contains(sp, 40) || m.word(sp + 36) != 0x800f6590 ||
-        !Memory::contains(dest, sizeof(npc::XYZ)) || !m.word(ai + npc::OnNetwork) || m.word(ai + npc::WalkType) ||
+    if (cpu.lr != cpu.pc || !Memory::contains(sp, 40) || m.word(sp + 36) != 0x800f6590 ||
+        !m.word(ai + npc::OnNetwork) || m.word(ai + npc::WalkType) ||
         m.word(ai + npc::Cookie) || m.word(ai + npc::NextBehavior) || !m.word(a + offsetof(BuddyFollow, stopped)) ||
         m.word(a + npc::CantReach) || m.word(a + npc::MovingAway) || !o.follow.stationary ||
         !o.follow.nearby(player, now) || radius != (state == 4 ? attack : start))
         return false;
-    const auto goal = navigation::read(m, dest), actor = navigation::read(m, ai + npc::Position);
-    const float arrival = m.number(ai + offsetof(npc::Object, move.arrivalDistance));
-    // PathWalkStep can finish within arrival + 0.5. Decline only if even
-    // the nearest successful endpoint is beyond the follow recall line.
-    if (!goal.valid() || !actor.valid() || xy(actor, player) > radius ||
-        !(arrival > 0 && xy(goal, player) > radius + arrival + 0.5f))
+    const auto actor = navigation::read(m, ai + npc::Position);
+    if (!actor.valid() || xy(actor, player) > radius)
         return false;
-
-    const auto type = m.word(ai + offsetof(npc::Object, move.movePointType));
     const auto target = m.word(ai + offsetof(npc::Object, targetAI));
     // A soldier can remember the last enemy after leaving combat.
     // Preserve scripted targets and other actors. A visible enemy
@@ -287,6 +299,40 @@ bool tactics(Guest &cpu, Memory m, const Observation &o, Address p, Point player
     if (m.word(ai + offsetof(npc::Object, nonAI)) || m.word(ai + offsetof(npc::Object, targetScript)) ||
         (target && (!Memory::contains(target, npc::IdentityEnd) || m.word(target + npc::Team) >> 16 != 0x0204)))
         return false;
+    const bool rifle = target && usingRifle(m, ai);
+    if (cpu.pc == Chase) {
+        // Mounted support only. Match the rifle's own enemy
+        // and allow a full extra combat radius for closing or stopping
+        // short. Do not redirect a script order or drop the target.
+        if (!(m.pathFlags(p) & 0x8000) || !rifle || cpu.gpr[29] != 1 ||
+            !Memory::contains(cpu.gpr[30], sizeof(vm::Object)) ||
+            m.word(target + npc::ScriptObject) != cpu.gpr[30] || m.word(cpu.gpr[30] + vm::Identity) == ~0u ||
+            !Memory::contains(target, sizeof(npc::Actor)) || !(m.number(target + offsetof(npc::Actor, health)) > 0))
+            return false;
+        // The rifle can retry a chase after losing sight. Use only
+        // what the follower knows about an obscured enemy.
+        const bool visible = m.word(ai + offsetof(npc::Object, visible));
+        if (!visible && !m.word(ai + offsetof(npc::Object, lastSeenSet)))
+            return false;
+        const auto enemy = navigation::read(m, visible ? target + npc::Position :
+                                                      ai + offsetof(npc::Object, lastSeenPosition));
+        if (!enemy.valid() || xy(enemy, player) <= radius * 2)
+            return false;
+        ++counters.advances;
+        cpu.gpr[3] = 0;
+        cpu.pc = cpu.lr = ChaseResult;
+        return true;
+    }
+    if (!Memory::contains(dest, sizeof(npc::XYZ)))
+        return false;
+    const auto goal = navigation::read(m, dest);
+    const float arrival = m.number(ai + offsetof(npc::Object, move.arrivalDistance));
+    // PathWalkStep can finish within arrival + 0.5. Decline only if even
+    // the nearest successful endpoint is beyond the follow recall line.
+    if (!goal.valid() || !(arrival > 0 && xy(goal, player) > radius + arrival + 0.5f))
+        return false;
+
+    const auto type = m.word(ai + offsetof(npc::Object, move.movePointType));
     if (state == 3 && type == 11 && !cpu.gpr[30] && (!target || !m.word(ai + offsetof(npc::Object, visible))) &&
         investigating(m, ai, goal)) {
         ++counters.investigations;
@@ -296,9 +342,7 @@ bool tactics(Guest &cpu, Memory m, const Observation &o, Address p, Point player
         // UpdateArbitraryPoint follows a live target or its last seen
         // position. Only the latter is a fixed destination we can reject.
         ++counters.pursuits;
-    } else if (state == 4 && type == 3 && cpu.gpr[30] == 1 && target &&
-               m.word(ai + npc::CurrentBehavior) == ai + Rifle &&
-               m.word(ai + Rifle + npc::Owner) == ai && m.word(ai + Rifle + npc::Table) == 0x802e7ea0) {
+    } else if (rifle && type == 3 && cpu.gpr[30] == 1) {
         ++counters.advances;
     } else {
         return false;
@@ -314,12 +358,24 @@ bool tactics(Guest &cpu, Memory m, const Observation &o, Address p, Point player
 // r28, r29 and f30 before reading them. Use the saved registers to make one
 // additional guest visibility call, then resume at that very same return.
 constexpr unsigned Checking = 0x52535649;
+inline bool canYield(Memory m, Address ai, Address p) {
+    const bool idle = m.word(ai + npc::State) == 3 && !m.word(ai + npc::CurrentBehavior);
+    if (!(m.pathFlags(p) & 0x8000))
+        return idle && (m.pathFlags(p) & 0x08000000);
+    // A validated mounted camera is already sighted. A stationary
+    // rifleman can yield, but never interrupt cover, travel or a script.
+    return (idle || usingRifle(m, ai)) && ownsZone(m, ai, p) &&
+           m.word(ai + Offset + offsetof(BuddyFollow, stopped)) && !m.word(ai + npc::WalkType) &&
+           !m.word(ai + npc::Cookie) && !m.word(ai + offsetof(npc::Object, nonAI)) &&
+           !m.word(ai + offsetof(npc::Object, targetScript));
+}
+
 template <class Guest>
 bool aim(Guest &cpu, Memory m, Address a, Observation &o, Address p, float now) {
     const auto ai = o.ai, soldier = m.word(ai + npc::SceneNode);
-    if (!(m.pathFlags(p) & 0x08000000) ||
+    if (!canYield(m, ai, p) ||
         !m.word(a + npc::Enabled) || m.word(a + npc::CantReach) || m.word(a + npc::MovingAway) ||
-        m.word(ai + npc::State) != 3 || m.word(ai + npc::CurrentBehavior) || m.word(ai + npc::NextBehavior) ||
+        m.word(ai + npc::NextBehavior) ||
         !Memory::contains(soldier, npc::SphereEnd) || !Memory::contains(m.word(layout::player::Scene), 4)) {
         o.dwell = -1;
         return false;
@@ -383,11 +439,11 @@ template <class Guest> bool intercept(Guest &cpu) {
         }
         return false;
     }
-    const bool tactical = cpu.pc == CoverScore || cpu.pc == MovePoint;
+    const bool tactical = cpu.pc == CoverScore || cpu.pc == Chase || cpu.pc == MovePoint;
     if (tactical && !followEnabled)
         return false;
     const auto a = cpu.pc == CoverScore ? cpu.gpr[3] - Cover + Offset :
-                   cpu.pc == MovePoint ? cpu.gpr[3] + Offset :
+                   (cpu.pc == MovePoint || cpu.pc == Chase) ? cpu.gpr[3] + Offset :
                    cpu.pc == ScoredDistance ? cpu.gpr[31] :
                    cpu.pc == navigation::Retreat ? cpu.gpr[3] - navigation::AreaPath + Offset : cpu.gpr[3];
     const auto ai = a - Offset;
@@ -410,13 +466,13 @@ template <class Guest> bool intercept(Guest &cpu) {
         return contact(cpu, m, a, o, player, now);
     } else if (cpu.pc == ScoredDistance && !visionResult) {
         if (cpu.lr != ScoredDistance || !Memory::contains(cpu.gpr[1], 0x18) ||
-            m.word(cpu.gpr[1] + 0x14) != 0x800e52e0 || !m.onFoot(p)) {
+            m.word(cpu.gpr[1] + 0x14) != 0x800e52e0 || !awareness::playing(m, p)) {
             o.follow = {};
             o.dwell = -1;
             return false;
         }
         if (followEnabled)
-            arrival(cpu, m, a, o, player, now);
+            arrival(cpu, m, a, o, p, player, now);
         return yieldEnabled && aim(cpu, m, a, o, p, now);
     } else if (visionResult && yieldEnabled) {
         if (!cpu.gpr[3] && sidestep(m, o, player, now)) {

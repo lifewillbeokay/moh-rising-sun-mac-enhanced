@@ -35,8 +35,10 @@ when the GPU has time. Bicubic filtering can soften movies and loading art.
 The wider camera already adds horizontal coverage. The performance panel
 shows 1× AA when multisampling is off.
 
-Open **F1 → Display** and choose **Screen**, **Quality**, **Interface**
-or **Timing** to jump to that section. You can also scroll through every row.
+Open **F1 → Display** and scroll through **Screen**, **Quality**,
+**Interface** and **Timing**. Hover over a setting or select it with the
+keyboard or controller to see what it does. Page Up and Page Down jump
+between sections.
 
 | Setting | Effect |
 | --- | --- |
@@ -48,6 +50,7 @@ or **Timing** to jump to that section. You can also scroll through every row.
 | Anti-aliasing | Off, 2× or 4× Metal MSAA. Switching can briefly stall the game as Metal builds pipelines. Higher settings cost GPU time and memory. |
 | Anisotropic filtering | Original, 2×, 4×, 8× or 16×. Try 8× for angled surfaces such as floors and roads. Direct applies the override to filtered textures with mipmaps. Reference uses the backend setting. |
 | Movies & loading art | Choose Bicubic to smooth supported movie frames and loading art at the selected scale. Original keeps the standard filter. |
+| Persistent bodies | Off by default. Keep fallen enemies visible with Direct after they leave play. Restart to apply. |
 | Ammo and compass | Hide after four seconds of inactivity. Button presses, changes in ammunition, low ammo or damage bring them back. |
 | Input hints | Briefly show the current keyboard, mouse or controller bindings in menus and on foot. Show the matching binding for ACTION, JUMP, CROUCH, AIM and FIRE tutorial messages. |
 | Pause on focus loss | Pause while another app has focus. Settings always pause play. |
@@ -64,8 +67,9 @@ and **Adaptive**. If you see missing geometry or
 other visual issues, switch back to **Reference** and relaunch.
 
 **Persistent bodies** is a [Direct renderer experiment](PersistentBodies.md).
-After choosing Direct and quitting the game, run
-`RISING_SUN_PERSISTENT_BODIES=1 ./scripts/run.sh` from the project folder.
+Under **Timing**, choose **Renderer → Direct**. Under **Quality**, turn
+on **Persistent bodies**, then quit and reopen Enhanced. The game remembers
+this choice. Switching back to Reference disables the effect.
 Enhanced remembers up to 32 fallen soldiers across loaded areas and
 draws up to 16 at once, closest first. Turn around and earlier bodies
 can come back into view. At capacity, a new copy can replace an older,
@@ -156,7 +160,7 @@ Closing settings resumes a game paused by the overlay. Click to recapture.
 | Settings action | Keyboard | Controller |
 | --- | --- | --- |
 | Switch tabs | Left / Right or Tab | D-pad left / right or bumpers |
-| Jump to a section | Page Down / Page Up or click a section name | North for next section |
+| Jump to a section | Page Down / Page Up | North for next section |
 | Select a row | Up / Down | D-pad up / down |
 | Change a setting | Return or Space | South |
 | Clear a binding before capture | Delete | West |
