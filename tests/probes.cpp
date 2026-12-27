@@ -1,6 +1,7 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 #include "../runtime/CollisionProbes.hpp"
 #include "../runtime/Dispatch.hpp"
+#include "SceneryFixture.hpp"
 #include <cassert>
 #include <limits>
 #include <vector>
@@ -25,8 +26,84 @@ struct Fixture {
         m.putWord(0x802c1b3c, 1);
         m.putWord(0x803e6d98, Player);
         counters = {};
+        flights = {};
     }
     ~Fixture() { play::session = nullptr; }
+};
+
+// A type-3 shot by an ordinary enemy. Use raw GR8E69 offsets so an
+// incorrect runtime layout cannot also move the fixture's fields.
+constexpr Address Gun = 0x80830000, Props = Gun + 0x800, Shooter = 0x80840000,
+                  EnemyAI = 0x80850000, Factory = 0x803e6c60, Origin = Stack + 0x48,
+                  Direction = Stack + 0x58, Bullet = 0x81400010;
+constexpr Address Positions[] = {Bullet + 0x50, Bullet + 0x60, Bullet + 0xa0,
+                                 Bullet + 0x170, Bullet + 0x180};
+struct Shot : Fixture {
+    Shot() {
+        m.putWord(0x803e7568, Factory);
+        m.putWord(Stack + 0x11c, 0x8014bea4);
+        m.putWord(Gun + 0x300, Props);
+        m.putWord(Props + 12, 0x00010001); // bullet index and projectile flag
+        m.putWord(Gun + 0x31c, 4);
+        m.putWord(Gun + 0x320, 2);
+        m.putWord(Gun + 0x370, Shooter);
+        m.putWord(0x803e6bc0, 1); // single live soldier pool record
+        m.putWord(0x803e6bcc, 0x1600);
+        m.putWord(0x803e6bd0, Shooter - 16);
+        m.putWord(Shooter - 16, 0x803e6bc0);
+        m.putWord(Shooter - 8, 1);
+        m.putWord(Shooter + 0xb84, Gun);
+        m.putWord(Shooter + 0x15a8, EnemyAI);
+        m.putWord(EnemyAI + 8, Shooter);
+        m.putWord(EnemyAI + 0x598, 0x02040000);
+        m.putWord(EnemyAI + 0x10, 4);
+        m.put(EnemyAI + 0x730, 17);
+        m.put(EnemyAI + 0x38, 10);
+        m.put(Shooter + 0x108, 10);
+        m.put(Shooter + 0xffc, .3f);
+        m.put(Shooter + 0x1008, 10.3f);
+        m.put(Shooter + 0x1048, 10.9f);
+        for (auto pos : {Origin, Gun + 0x340}) {
+            m.put(pos, .85f);
+            m.put(pos + 8, 11.4f);
+            m.put(pos + 12, 1);
+        }
+        m.put(Direction, 1);
+        m.put(Gun + 0x330, 1);
+        scenery_fixture::wall(m, .5f, 2, .5f, -2, 9, 12);
+    }
+
+    // Simulate the static factory helper's successful allocation.
+    void allocate(unsigned id) {
+        constexpr Address Pool = Factory + 0x20;
+        m.putWord(Pool, 64);
+        m.putWord(Pool + 12, 448);
+        m.putWord(Pool + 16, Bullet - 16);
+        m.putWord(Bullet - 16, Pool);
+        m.putWord(Bullet - 12, Bullet + 0x38);
+        m.putWord(Bullet - 8, 123);
+        m.putWord(Bullet + 0x38, Bullet - 16);
+        m.putWord(Bullet + 0x40, id);
+        m.putWord(Bullet + 0x44, 1);
+        m.putWord(Bullet + 0xc4, 1);
+        m.putWord(Bullet + 0xe0, Shooter);
+        for (unsigned i : {0u, 4u, 8u}) {
+            for (auto p : Positions)
+                m.putWord(p + i, m.word(Origin + i));
+            m.putWord(Bullet + 0x80 + i, m.word(Direction + i));
+        }
+        assert(scoring::Projectiles::read(m).live(Bullet));
+    }
+
+    void checkOrigin(bool corrected) const {
+        const float x = m.number(Positions[0]);
+        assert(corrected ? x >= 0 && x < .5f : x == .85f);
+        for (auto p : Positions) {
+            assert(m.number(p) == x && m.number(p + 4) == 0 && m.number(p + 8) == 11.4f);
+        }
+        assert(m.number(Origin) == .85f && m.number(Gun + 0x340) == .85f);
+        assert(m.number(Direction) == 1 && m.number(Bullet + 0x80) == 1);
+    }
 };
 
 #ifndef CHECK_GAME_MODULE
@@ -101,8 +178,174 @@ void mixed() {
     assert(counters.mixed == 3);
 }
 
+void muzzle() {
+    Shot shot;
+    auto m = shot.m;
+    Guest cpu(shot);
+    cpu.pc = cpu.lr = scoring::Created;
+    cpu.gpr[1] = Stack - 8;
+    m.putWord(cpu.gpr[1] + 12, 0x8014c8a4);
+    cpu.gpr[3] = Bullet;
+    cpu.gpr[31] = Gun;
+    for (unsigned id : {4u, 30u}) {
+        shot.allocate(id);
+        const auto before = shot.ram;
+        assert(!intercept(cpu) && cpu.pc == scoring::Created && cpu.lr == scoring::Created);
+        shot.checkOrigin(true);
+        for (auto p : Positions)
+            m.put(p, .85f);
+        assert(shot.ram == before); // only the five projectile positions changed
+    }
+    assert(counters.muzzles == 2);
+    shot.allocate(4);
+    const auto before = shot.ram;
+    auto check = [&](Guest c) {
+        assert(!intercept(c));
+        assert(counters.muzzles == 2);
+    };
+    for (auto reg : {1, 3, 31}) {
+        auto wrong = cpu;
+        wrong.gpr[reg] = 0;
+        check(wrong);
+    }
+    auto wrong = cpu;
+    wrong.lr += 4;
+    check(wrong);
+    wrong = cpu;
+    wrong.pc += 4;
+    check(wrong);
+    wrong = cpu;
+    wrong.exception = 1;
+    check(wrong);
+    const auto reject = [&](Address field, unsigned value) {
+        const auto original = m.word(field);
+        m.putWord(field, value);
+        check(cpu);
+        m.putWord(field, original);
+    };
+    reject(Stack + 4, 0x8014c8a8); // wrong CreateBullet caller
+    reject(Stack + 0x11c, 0x8014bf1c); // different shoot type
+    reject(0x803e7568, Factory + 4);
+    reject(Bullet - 8, 0); // released pool slot
+    reject(Bullet + 0x40, 3); // mounted
+    reject(Bullet + 0x44, 0);
+    reject(Bullet + 0xe0, Player);
+    for (auto p : Positions)
+        reject(p + 4, 0x3f800000); // inconsistent start position
+    reject(Origin, 0);
+    reject(Bullet + 0x80, 0xbf800000); // reversed unit vector
+    reject(0x802c1b30, 1); // multiplayer
+    reject(0x802c1b2c, 1); // co-op
+    reject(0x803e6d98, Shooter);
+    reject(Gun + 0x370, Player);
+    reject(Shooter - 8, 0); // released pool slot
+    reject(Shooter + 0x15a8, 0x817ffffc);
+    reject(EnemyAI + 8, Player);
+    reject(EnemyAI + 0x598, 0x01040000); // friendly
+    reject(EnemyAI + 0x730, 0); // dead
+    reject(Shooter + 0x1040, 0xc0800000); // unrelated muzzle four units away
+    reject(Shooter + 0x1048, 0);
+    reject(Direction, 0);
+    reject(Direction, 0x7fc00000);
+    enabled = false;
+    check(cpu);
+    enabled = true;
+    play::session = nullptr; // Classic
+    check(cpu);
+    assert(shot.ram == before && counters.muzzles == 2);
+}
+
+void playerImpact() {
+    Shot shot;
+    Guest cpu(shot);
+    auto m = shot.m;
+    constexpr Address Pair = 0x81510000, Contact = Pair + 0x100;
+    auto surface = [&](float x, unsigned flags = 0) {
+        scenery_fixture::wall(m, x, 2, x, -2, 9, 12, flags);
+    };
+    surface(4);
+    auto fire = [&](unsigned id) {
+        shot.allocate(id);
+        cpu.pc = cpu.lr = scoring::Created;
+        cpu.gpr[1] = Stack - 8;
+        m.putWord(Stack + 4, 0x8014c8a4);
+        cpu.gpr[3] = Bullet;
+        cpu.gpr[31] = Gun;
+        assert(!intercept(cpu));
+        shot.checkOrigin(false);
+        m.put(Bullet + 0x50, 8); // already beyond the wall this tick
+        cpu.pc = PlayerHit;
+        cpu.lr = 0x8014ddcc;
+        cpu.gpr[3] = Player;
+        cpu.gpr[4] = cpu.gpr[31] = Bullet;
+        cpu.gpr[5] = cpu.gpr[30] = Pair;
+    };
+    auto hit = [&](Guest copy, bool blocked) {
+        assert(intercept(copy) == blocked);
+        assert(copy.pc == (blocked ? copy.lr : PlayerHit));
+    };
+
+    m.putWord(Pair, Player);
+    m.putWord(Pair + 4, Bullet);
+    m.putWord(Pair + 28, Contact);
+    m.putWord(Pair + 32, 1);
+    m.put(Contact + 16, 10);
+    m.put(Contact + 24, 11.4f);
+    fire(4);
+    const auto before = shot.ram;
+    hit(cpu, true);
+    assert(shot.ram == before); // guest OnCollision finishes the bullet
+    m.putWord(Pair, Bullet);
+    m.putWord(Pair + 4, Player);
+    hit(cpu, true);
+    for (auto reg : {3, 4, 5, 30, 31}) {
+        auto wrong = cpu;
+        wrong.gpr[reg] = 0;
+        hit(wrong, false);
+    }
+    auto wrong = cpu;
+    wrong.lr += 4;
+    hit(wrong, false);
+    const auto reject = [&](Address field, unsigned value) {
+        const auto original = m.word(field);
+        m.putWord(field, value);
+        hit(cpu, false);
+        m.putWord(field, original);
+    };
+    reject(Bullet - 8, 999); // recycled projectile
+    reject(Shooter - 8, 999); // recycled actor
+    reject(Bullet + 0xe0, Player);
+    reject(Pair, Shooter);
+    reject(Pair + 28, 0x817ffffc);
+    reject(Contact + 16, 0); // behind the launch
+    reject(Contact + 20, 0x3f800000); // off the original ray
+    reject(Contact + 16, 0x7fc00000);
+    reject(0x802c1b2c, 1);
+    reject(0x802c1b30, 1);
+    // Player and owner motion after the shot must not change the ray.
+    m.put(Player + 0x11d0, -5);
+    m.put(Shooter + 0x1040, 9);
+    hit(cpu, true);
+    m.put(Shooter + 0x1040, 0);
+    for (float x : {-1.f, 10.f, 11.f}) {
+        surface(x);
+        hit(cpu, false);
+    }
+    surface(4, 1);
+    hit(cpu, false);
+    surface(4);
+    hit(cpu, true);
+    ++shot.session.restoreEpoch;
+    hit(cpu, false);
+    fire(30);
+    hit(cpu, true);
+    fire(3); // reuse the same projectile record for an unrelated shot
+    hit(cpu, false);
+    assert(counters.blockedHits == 5);
+}
+
 void guards() {
-    for (auto pc : {Query, Visited}) {
+    for (auto pc : {Query, Visited, scoring::Created, 0x800b2d80u}) {
         assert(boundary(pc) && !dispatch::routed(pc));
         assert(dispatch::NeedsYieldCheck.at((pc - dispatch::FirstChunk) >> 12));
     }
@@ -130,6 +373,190 @@ void guards() {
     assert(counters.lower == 0);
 }
 #else
+// TestCollisionWithTriGroup uses a negative triangle count for a group
+// being visited. Feed it a unit ray from the initialized projectile.
+template <class Module> void translatedImpact(const Module *module, CPUState &cpu, bool expected) {
+    constexpr Address Line = 0x81500000, Hit = Line + 0x100, Contact = Line + 0x200, End = Line + 0x300;
+    Memory m{cpu.ram};
+    m.put(0x8029ae3c, 1);
+    m.put(0x8029af54, .00001f);
+    m.put(0x8029af58, 1);
+    m.putWord(scenery_fixture::Group + 16, 0u - 2);
+    for (unsigned i : {0u, 4u, 8u}) {
+        const float start = m.number(Bullet + 0x50 + i), step = m.number(Bullet + 0x80 + i);
+        m.put(Line + i, start);
+        m.put(Line + 16 + i, start + step);
+        m.put(Line + 32 + i, step);
+    }
+    m.put(Line + 48, 1);
+    m.put(Line + 52, 1);
+    m.putWord(Line + 56, 1);
+    m.putWord(Line + 60, 1);
+    m.put(Hit + 8, 1);
+    m.put(Hit + 12, 1);
+    m.putWord(Hit + 16, 0x80000000);
+    m.putWord(0x80330b04, Contact); // single contact buffer
+    m.putWord(0x80330b08, 1);
+    cpu.gpr[3] = scenery_fixture::Group;
+    cpu.gpr[4] = Line;
+    cpu.gpr[5] = Hit;
+    cpu.gpr[6] = 1;
+    cpu.pc = 0x80072e0c;
+    cpu.lr = End;
+    for (int i = 0; cpu.pc != End && i < 100; ++i)
+        assert(module->dispatch(&cpu, cpu.pc) && !cpu.exception);
+    assert(cpu.pc == End && cpu.gpr[3] == (expected ? 2u : 1u));
+    assert(m.word(Hit + 32) == unsigned(expected));
+    if (expected) {
+        assert(std::abs(m.number(Contact + 16) - .5f) < .0001f);
+        assert(std::abs(m.number(Hit + 12) - (.5f - m.number(Line))) < .0001f);
+    }
+}
+
+// Run the translated tail of CWeapon::FireBullet and the CreateBullet
+// prologue. Only the static helper return reliably dispatches on ARM64.
+template <class Module> void translatedShot(const Module *module) {
+    struct Case { bool classic; unsigned flags; };
+    for (auto [classic, flags] : {Case{true, 0}, Case{false, 1}, Case{false, 0}}) {
+        Shot shot;
+        play::session = classic ? nullptr : &shot.session;
+        shot.m.putWord(scenery_fixture::Materials + 116, flags << 16);
+        CPUState cpu{};
+        cpu.ram = shot.ram.data();
+        cpu.ram_size = shot.ram.size();
+        cpu.msr = 0x2000;
+        cpu.downcount = 10000;
+        cpu.gpr[1] = Stack;
+        // Confirm the guest's IsShootThru result for the same surface
+        // before requesting a shot from behind it.
+        cpu.pc = 0x8005cd8c;
+        cpu.lr = 0x81500000;
+        assert(module->dispatch(&cpu, cpu.pc) && cpu.pc == cpu.lr && !cpu.exception);
+        assert(cpu.gpr[3] == flags);
+        const bool corrected = !classic && !cpu.gpr[3];
+        cpu.gpr[3] = 0;
+        cpu.gpr[31] = Gun;
+        cpu.pc = 0x8014c854;
+        assert(module->dispatch(&cpu, cpu.pc) && !cpu.exception);
+        assert(cpu.pc == 0x80150154 && cpu.lr == 0x8014c8a4 && !boundary(cpu.pc));
+        assert(cpu.gpr[3] == Factory && cpu.gpr[4] == 1 && cpu.gpr[5] == 1 &&
+               cpu.gpr[6] == Origin && cpu.gpr[7] == Direction && cpu.gpr[8] == 4 &&
+               cpu.gpr[9] == Shooter);
+        assert(module->dispatch(&cpu, cpu.pc) && !cpu.exception);
+        assert(cpu.pc == 0x8028b418 && cpu.gpr[3] == Factory + 0x10 &&
+               cpu.gpr[5] == Origin && cpu.gpr[6] == Direction &&
+               cpu.gpr[7] == 4 && cpu.gpr[8] == Shooter);
+        assert(cpu.lr == 0x801501a4 && cpu.gpr[1] == Stack - 8 && cpu.gpr[31] == Gun);
+        assert(shot.m.word(cpu.gpr[1] + 12) == 0x8014c8a4);
+        shot.allocate(cpu.gpr[7]);
+        cpu.gpr[3] = Bullet;
+        cpu.pc = cpu.lr;
+        assert(cpu.pc == scoring::Created && boundary(cpu.pc));
+        assert(!intercept(cpu));
+        shot.checkOrigin(corrected);
+        translatedImpact(module, cpu, corrected);
+    }
+}
+
+// Two guest fibers [1,5] and [5,9] both miss the plane at x=5. The player
+// contact occurs a tick later, after the per-frame projectile origin moved.
+template <class Module> void translatedEndpoint(const Module *module) {
+    Shot shot;
+    const auto m = shot.m;
+    constexpr Address Hit = Bullet + 0x8000, Contact = Hit + 0x100, End = Hit + 0x200,
+                      Fiber = Bullet + 0x170;
+    scenery_fixture::wall(m, 5, 2, 5, -2, 9, 12);
+    m.putWord(scenery_fixture::Group + 16, 0u - 2);
+    m.put(0x802a8db8, -1); // no pending penetration
+    for (auto addr : {0x802a8dbcu, 0x802a8dccu, 0x802a8dd8u})
+        m.put(addr, 1);
+    for (auto addr : {0x802a8dc0u, 0x802a8dc8u})
+        m.put(addr, std::numeric_limits<float>::max());
+    m.put(0x8029af54, .00001f);
+    m.put(0x8029af58, 1);
+    m.putWord(0x80330b04, Contact);
+    m.putWord(0x80330b08, 1);
+    m.put(Origin, 1);
+    m.put(Gun + 0x340, 1);
+    shot.allocate(4); // includes the initial fiber endpoints
+    for (unsigned i = 0; i < 4; ++i)
+        m.putWord(Bullet + 0x20 + 4 * i, End + 0x100 + 16 * i);
+    m.put(Bullet + 0x74, -1);
+    m.put(Bullet + 0x80, 1);
+    m.put(Bullet + 0x98, 1);
+    m.put(Bullet + 0xb0, 5);
+    m.put(Bullet + 0xfc, 120);
+    m.put(Bullet + 0x104, 5);
+    m.put(Bullet + 0x108, -1);
+    CPUState cpu{};
+    cpu.ram = shot.ram.data();
+    cpu.ram_size = shot.ram.size();
+    cpu.msr = 0x2000;
+    cpu.downcount = 200000;
+    auto &r = cpu.gpr;
+    cpu.pc = cpu.lr = 0x801501a4;
+    r[1] = Stack - 8;
+    r[3] = Bullet;
+    r[31] = Gun;
+    m.putWord(r[1] + 12, 0x8014c8a4);
+    assert(!probes::intercept(cpu));
+    r[1] = Stack;
+    bool playerHit = false;
+    auto run = [&](Address pc, Address self, Address arg = 0) {
+        cpu.pc = pc;
+        cpu.lr = End;
+        r[3] = self;
+        r[4] = arg;
+        cpu.fpr[1] = 1.f / 30;
+        for (int n = 0; cpu.pc != End && n < 100; ++n) {
+            if (cpu.pc == 0x800b2d80) {
+                assert(cpu.lr == 0x8014ddcc && r[3] == Player && r[4] == Bullet && r[5] == Hit);
+                playerHit = true;
+                assert(probes::intercept(cpu) && cpu.pc == cpu.lr);
+            } else {
+                assert(module->dispatch(&cpu, cpu.pc) && !cpu.exception);
+            }
+        }
+        assert(cpu.pc == End);
+    };
+    auto wallTest = [&] {
+        r[5] = Hit;
+        r[6] = 1;
+        m.put(Hit + 12, 1);
+        m.putWord(Hit + 16, 0x80000000);
+        run(0x80072e0c, scenery_fixture::Group, Fiber);
+    };
+    // Positive control. One continuous fiber [1,9] hits at x=5.
+    m.put(Bullet + 0xfc, 240);
+    run(0x8014df18, Bullet);
+    wallTest();
+    assert(r[3] == 2 && m.word(Hit + 32) == 1 && std::abs(m.number(Contact + 16) - 5) < .0001f);
+    std::memset(cpu.ram + (Hit - 0x80000000u), 0, 36);
+    m.put(Bullet + 0xa0, 1);
+    m.put(Bullet + 0xfc, 120);
+    for (unsigned i = 0; i < 3; ++i) {
+        run(0x8014de04, Bullet); // BeginUpdate
+        run(0x8014df18, Bullet); // AttemptUpdate
+        assert(m.number(Fiber) == 1 + 4 * i && m.number(Fiber + 16) == 5 + 4 * i);
+        wallTest();
+        assert(r[3] == 1 && !m.word(Hit + 32));
+        if (i == 2) {
+            m.putWord(Player, 0x802e4d28);
+            m.putWord(0x802e4d28 + 0x10c, 0x800b2d80);
+            m.putWord(Hit, Bullet);
+            m.putWord(Hit + 4, Player);
+            m.putWord(Hit + 28, Contact);
+            m.putWord(Hit + 32, 1);
+            m.put(Contact + 16, 13);
+            m.put(Contact + 24, 11.4f);
+            run(0x8014dd6c, Bullet, Hit); // OnCollision dispatches the player callback
+            assert(m.word(Bullet + 0x10c) == 0x40000000);
+        }
+        run(0x8014e0a8, Bullet); // CommitUpdate
+    }
+    assert(playerHit && m.word(Bullet + 0x10c) == 0xc0000000);
+}
+
 // Drive the real PerformCollisionTest, line query, static-object visitor,
 // FixTeleportLocation and DetectGround. Only the scene, volume hits and
 // constants are synthetic. No instruction bytes or assets are included.
@@ -143,6 +570,8 @@ void translated(const char *file) {
     assert(module->cpu_abi_version == GXRUNTIME_CPU_ABI_VERSION && module->cpu_state_size == sizeof(CPUState));
     assert(!std::strcmp(module->game_id, "GR8E69"));
 
+    translatedShot(module);
+    translatedEndpoint(module);
     Fixture f;
     auto m = f.m;
     constexpr Address World = 0x81000000, Prop = World + 0x100, Volume = World + 0x200,
@@ -278,6 +707,10 @@ int main(int argc, char **argv) {
         rays();
     else if (test == "mixed")
         mixed();
+    else if (test == "muzzle")
+        muzzle();
+    else if (test == "player-impact")
+        playerImpact();
     else if (test == "guards")
         guards();
     else

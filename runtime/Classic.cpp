@@ -1040,6 +1040,7 @@ int run(const std::vector<fs::path> &discs, const Options &options) {
         enhanced::progression::doorsEnabled = !std::getenv("RISING_SUN_ORIGINAL_KITCHEN");
         enhanced::progression::fireEnabled = !std::getenv("RISING_SUN_ORIGINAL_COOK");
         enhanced::probes::counters = {};
+        enhanced::probes::flights = {};
         enhanced::probes::enabled = !std::getenv("RISING_SUN_ORIGINAL_PROBES");
         enhanced::cover::counters = {};
         enhanced::cover::enabled = !std::getenv("RISING_SUN_ORIGINAL_COVER_CLEARANCE");
@@ -1327,10 +1328,13 @@ int run(const std::vector<fs::path> &discs, const Options &options) {
                          squad.expired, squad.retries, squad.checks, squad.yields, squad.steps, mission.hazards,
                          squad.braked, squad.coverZones, squad.investigations, squad.pursuits, squad.advances,
                          squad.yieldStarts, squad.yieldMoves, squad.yieldClears, squad.yieldTimeouts, squad.yieldRetries);
-            std::fprintf(stderr, "[collision] lower=%u mixed=%u coverChecks=%u coverRejected=%u coverAlternatives=%u laneHolds=%u\n",
+            std::fprintf(stderr, "[collision] lower=%u mixed=%u coverChecks=%u coverRejected=%u coverAlternatives=%u laneHolds=%u "
+                                 "muzzleChecks=%u muzzles=%u hitChecks=%u blockedHits=%u\n",
                          enhanced::probes::counters.lower, enhanced::probes::counters.mixed,
                          enhanced::cover::counters.checked, enhanced::cover::counters.rejected,
-                         enhanced::cover::counters.alternatives, enhanced::cover::counters.laneHolds);
+                         enhanced::cover::counters.alternatives, enhanced::cover::counters.laneHolds,
+                         enhanced::probes::counters.muzzleChecks, enhanced::probes::counters.muzzles,
+                         enhanced::probes::counters.hitChecks, enhanced::probes::counters.blockedHits);
             const auto &ai = enhanced::navigation::counters;
             std::fprintf(stderr, "[navigation] walks=%u retreats=%u retries=%u crossings=%u groundSkips=%u\n",
                          ai.walks, ai.retreats, ai.retries, ai.crossings, ai.groundSkips);

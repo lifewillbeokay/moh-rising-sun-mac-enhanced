@@ -237,13 +237,17 @@ struct AnimFactoryPrefix {
 struct Projectile {
     std::byte beforeRecord[0x38];
     std::uint32_t record;
-    std::byte beforeKind[8];
-    std::int32_t kind;
-    std::byte beforeType[0xc4 - 0x48];
+    std::byte gap3c[4];
+    std::int32_t collisionId, kind;
+    std::byte gap48[8];
+    MatrixRow position, previous, right, front, up, translation;
+    std::byte beforeType[0xc4 - 0xb0];
     std::int32_t type;
     std::byte beforeOwner[0xe0 - 0xc8];
     std::uint32_t owner;
-    std::byte beforeTrail[0x1b0 - 0xe4];
+    std::byte beforeFiber[0x170 - 0xe4];
+    MatrixRow fiberStart, fiberEnd;
+    std::byte beforeTrail[0x1b0 - 0x190];
     std::uint32_t trail;
     // Enhanced uses the last twelve bytes of this pool allocation.
     std::uint32_t shot, targets[2];
@@ -272,6 +276,10 @@ static_assert(std::is_standard_layout_v<AnimFactoryPrefix> && sizeof(AnimFactory
 static_assert(offsetof(AnimFactoryPrefix, soldiers) == 0x10);
 static_assert(std::is_standard_layout_v<Projectile> && sizeof(Projectile) == 448);
 static_assert(offsetof(Projectile, record) == 0x38 && offsetof(Projectile, kind) == 0x44);
+static_assert(offsetof(Projectile, collisionId) == 0x40 && offsetof(Projectile, position) == 0x50);
+static_assert(offsetof(Projectile, previous) == 0x60 && offsetof(Projectile, front) == 0x80);
+static_assert(offsetof(Projectile, translation) == 0xa0 && offsetof(Projectile, fiberStart) == 0x170);
+static_assert(offsetof(Projectile, fiberEnd) == 0x180);
 static_assert(offsetof(Projectile, type) == 0xc4 && offsetof(Projectile, owner) == 0xe0);
 static_assert(offsetof(Projectile, trail) == 0x1b0 && offsetof(Projectile, shot) == 0x1b4);
 static_assert(offsetof(Projectile, targets) == 0x1b8);

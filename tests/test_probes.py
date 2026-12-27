@@ -24,6 +24,12 @@ class CollisionProbeTests(unittest.TestCase):
     def test_nearest_hit_across_world_and_prop(self):
         subprocess.run([self.binary, "mixed"], check=True)
 
+    def test_enemy_muzzle_recovery_and_ownership_guards(self):
+        subprocess.run([self.binary, "muzzle"], check=True)
+
+    def test_player_impacts_follow_launch_ray_and_ignore_stale_shots(self):
+        subprocess.run([self.binary, "player-impact"], check=True)
+
     def test_dispatch_and_session_guards(self):
         subprocess.run([self.binary, "guards"], check=True)
 
