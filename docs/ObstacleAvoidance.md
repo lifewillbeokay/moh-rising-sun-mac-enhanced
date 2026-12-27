@@ -88,3 +88,14 @@ data. Of 109 previous sidesteps that intersected a solid, 57 found a
 clear detour and 52 retained the original movement objective. These
 counts describe candidate choices in the stress test. They do not
 measure how often soldiers get stuck during play.
+
+## Campaign checks for ground and torso clearance
+
+Ten muted, offscreen comparisons used the [audit inputs](AIAudit.md) for
+Pistol Pete, the quick save, both ramp runs, both charge runs, bulldozer
+fire, the pre-outro sweep and the short and extended mounted bursts.
+The 4,794 paired updates matched the pre-sprint build on sampled script
+transitions, player and soldier state, and decision and position hashes.
+The mounted runs logged 88 and 165 skipped turns respectively. Path retries
+stayed at three and seven. The raised panel and returning floor are synthetic
+tests. The mounted replay does not show the missing floor returning.
