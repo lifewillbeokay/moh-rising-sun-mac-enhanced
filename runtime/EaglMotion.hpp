@@ -58,6 +58,57 @@ struct Supersampling {
     }
 };
 
+// A real 60 Hz update has no optional view to drop. The immediate display
+// path has no worker layout either. Adjust only the private scene raster,
+// keeping the requested dimensions for scan-out and framebuffer feedback.
+struct Native60Raster {
+    struct Sample {
+        unsigned generation{}, width{};
+    };
+    unsigned tick{}, epoch{}, generation{}, width{}, late{}, clear{};
+
+    void start(unsigned update, unsigned motionEpoch, unsigned selected) {
+        if (update && (!tick || update != tick + 1 || motionEpoch != epoch)) {
+            // Discard measurements still in flight before a restore or a
+            // timing change, even if the new scene uses the same width.
+            ++generation;
+            width = selected;
+            late = clear = 0;
+        }
+        tick = update;
+        epoch = motionEpoch;
+    }
+
+    Surface fit(Surface full) const {
+        if (!tick || width < 1280 || width >= full.width || full.width * 7 != full.height * 10)
+            return full;
+        return {width, width * 7 / 10, full.samples, full.trueColor};
+    }
+
+    void completed(unsigned us, Sample used, unsigned selected) {
+        if (!tick || used.generation != generation || !us || used.width != width || selected <= 1280)
+            return;
+        // Leave time for final composition inside 16.68 ms. Ignore a
+        // single spike. Under sustained heavy load skip the 3x trial.
+        late = us > 13000 ? late + 1 : 0;
+        if (late >= 2 && width > 1280) {
+            width = width > 1920 && us < 22000 ? 1920 : 1280;
+            late = clear = 0;
+            return;
+        }
+        if (width >= selected)
+            return;
+        // Require half a second of spare time at the *next* pixel count.
+        const auto next = std::min(selected, width + 640);
+        const bool spare = uint64_t(us) * next * next < uint64_t(11500) * width * width;
+        clear = spare ? clear + 1 : 0;
+        if (clear >= 30) {
+            width = next;
+            late = clear = 0;
+        }
+    }
+};
+
 // The game owns the final pose. Keep only the changes needed to re-render
 // the same native draw list at earlier points in this frame interval.
 struct ViewHistory {
