@@ -534,6 +534,10 @@ struct Session {
     bool pausedView = false; // CPU thread, guest Start menu only
     bool testing = false, benchmark = false, replay = false;
     bool profiling = false;
+    std::string_view fieldReplay;
+    std::atomic<unsigned> testField{0};
+    bool native60 = false;
+    std::atomic<bool> native60Active{false};
     bool sustainedFire = false;
     unsigned actionStart = 0, campaignSeed = 0;
     bool campaignTrace = false;

@@ -64,6 +64,10 @@ function(classic_idle)
             enhanced::movie::correct(m_guest);
           if (!(!lockstep_enabled && !m_has_rel_modules &&
                 !m_direct_boundary_enabled && enhanced::interrupts::handle(m_guest)) &&
+              !(enhanced::native60::boundary(linked_dispatch_address) && !lockstep_enabled &&
+                !m_has_rel_modules && !m_direct_boundary_enabled && !IsDebuggingEnabled() &&
+                !ppc.m_enable_dcache && !ppc.Exceptions && !m_guest.host_call &&
+                enhanced::native60::intercept(m_guest)) &&
               !(enhanced::native::candidate(linked_dispatch_address) && !lockstep_enabled &&
                 !m_has_rel_modules && !m_direct_boundary_enabled && !IsDebuggingEnabled() &&
                 !ppc.m_enable_dcache && !ppc.Exceptions && enhanced::native::handle(m_guest)) &&
@@ -104,7 +108,7 @@ function(classic_idle)
     endif()
     include("${CMAKE_CURRENT_FUNCTION_LIST_DIR}/Dispatch.cmake")
     set(overlay "${CMAKE_BINARY_DIR}/classic_run.cpp")
-    file(CONFIGURE OUTPUT "${overlay}" CONTENT "#include \"Worker.hpp\"\n#include \"Dispatch.hpp\"\n#include \"Interrupts.hpp\"\n#include \"Native.hpp\"\n#include \"Navigation.hpp\"\n#include \"Behavior.hpp\"\n#include \"Progression.hpp\"\n#include \"Companions.hpp\"\n#include \"CollisionProbes.hpp\"\n#include \"CoverClearance.hpp\"\n#include \"Scoring.hpp\"\n#include \"MovieClock.hpp\"\n#include \"Eagl.hpp\"\n@hooked@" @ONLY)
+    file(CONFIGURE OUTPUT "${overlay}" CONTENT "#include \"Worker.hpp\"\n#include \"Dispatch.hpp\"\n#include \"Interrupts.hpp\"\n#include \"Native60.hpp\"\n#include \"Native.hpp\"\n#include \"Navigation.hpp\"\n#include \"Behavior.hpp\"\n#include \"Progression.hpp\"\n#include \"Companions.hpp\"\n#include \"CollisionProbes.hpp\"\n#include \"CoverClearance.hpp\"\n#include \"Scoring.hpp\"\n#include \"MovieClock.hpp\"\n#include \"Eagl.hpp\"\n@hooked@" @ONLY)
     set_source_files_properties("${src}" TARGET_DIRECTORY core PROPERTIES HEADER_FILE_ONLY TRUE)
     set_source_files_properties("${overlay}" TARGET_DIRECTORY core PROPERTIES
         INCLUDE_DIRECTORIES "${CMAKE_CURRENT_FUNCTION_LIST_DIR}/../runtime")

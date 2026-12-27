@@ -6,6 +6,9 @@
 #include "Common/Image.h"
 #include "VideoCommon/TextureDecoder.h"
 #include "Native.hpp"
+#include "Native60.hpp"
+#include "Native60Replay.hpp"
+#include "Native60Weapons.hpp"
 #include "Presentation.hpp"
 #include "UILayout.hpp"
 #include "Worker.hpp"
@@ -395,7 +398,9 @@ static void connect_input(enhanced::Session &session) {
                 auto &in = session.input;
                 pad = in.poll(std::chrono::duration<double>(now).count(), session.onFoot, session.logical);
                 enhanced::menuInput(session.menus, pad);
-                if (session.profiling)
+                if (!session.fieldReplay.empty())
+                    pad = enhanced::native60::controls(session.fieldReplay, session.testField);
+                else if (session.profiling)
                     pad = enhanced::campaign::controls(session.logical, session.actionStart,
                                                        session.campaignSeed, session.sustainedFire);
                 // Cross the topside trigger in the private first-person
@@ -563,7 +568,9 @@ struct Probe {
                 const auto sec = std::chrono::duration_cast<std::chrono::seconds>(elapsed).count();
                 const auto ms =
                     std::chrono::duration_cast<std::chrono::milliseconds>(elapsed).count();
-                if (sec >= duration || (target && desktop->logical.load() > target)) {
+                const bool fieldReplay = desktop && !desktop->fieldReplay.empty();
+                if (sec >= duration || (fieldReplay ? desktop->testField >= 450 :
+                                        target && desktop->logical.load() > target)) {
                     if (desktop && bench) {
                         // One-shot PNG dumping can wait for the encoder on
                         // the graphics thread. Request the final capture only
@@ -1002,10 +1009,14 @@ int run(const std::vector<fs::path> &discs, const Options &options) {
         desktop.profiling =
             desktop.replay && !desktop.featureTest && std::getenv("RISING_SUN_PROFILE");
         if (desktop.profiling) {
+            if (const auto *track = std::getenv("RISING_SUN_FIELD_REPLAY"))
+                desktop.fieldReplay = track;
+            if (const auto *mode = std::getenv("RISING_SUN_NATIVE60"))
+                desktop.native60 = std::string_view(mode) == "1";
             if (const auto *start = std::getenv("RISING_SUN_ACTION_START"))
                 desktop.actionStart = std::strtoul(start, nullptr, 10);
             desktop.sustainedFire = desktop.actionStart && std::getenv("RISING_SUN_HOLD_FIRE");
-            desktop.campaignTrace = desktop.sustainedFire;
+            desktop.campaignTrace = desktop.sustainedFire || !desktop.fieldReplay.empty();
         }
         desktop.states = options.support / "StateSaves";
         fs::create_directories(desktop.states);
@@ -1140,6 +1151,7 @@ int run(const std::vector<fs::path> &discs, const Options &options) {
         // outside single-player missions, including the front end and movies.
         {
             field = GetVideoEvents().vi_end_field_event.Register([&desktop, aspect = 0, menuFields = 0u,
+                    weapons = enhanced::native60::WeaponClock{},
                     prime = enhanced::eagl::directPlay(), current = enhanced::Budget{1, 1}]() mutable {
                 // Start on the CPU thread during boot. The first eligible
                 // BeginFrame still checks the target and qualifies two scenes.
@@ -1190,6 +1202,15 @@ int run(const std::vector<fs::path> &discs, const Options &options) {
                 }
                 current = target;
                 desktop.single = play.mission && player;
+                desktop.native60Active = desktop.native60 && enhanced::dispatch::active &&
+                    enhanced::native60::eligible(desktop, mem, player, enhanced::eagl::directPlay());
+                if (desktop.native60Active)
+                    weapons.update(mem, player, play.logical, desktop.restoreEpoch);
+                else
+                    weapons = {};
+                if (!desktop.fieldReplay.empty() && desktop.single)
+                    enhanced::native60::record(desktop, mem, play.logical,
+                                                clock_gettime_nsec_np(CLOCK_UPTIME_RAW) / 1000);
                 enhanced::presentation::panel = desktop.single ? enhanced::presentation::popup(mem)
                                                                : enhanced::presentation::Panel{};
                 enhanced::presentation::dialogue = desktop.single && view
