@@ -87,6 +87,9 @@ class NavigationTests(unittest.TestCase):
     def test_progress_steering_and_retry(self):
         subprocess.run([self.binary, "recovery"], check=True)
 
+    def test_missing_ground_preserves_deadlines_and_resumes_steering(self):
+        subprocess.run([self.binary, "ground-recovery"], check=True)
+
     def test_owner_retreat_and_linked_cell_clearance(self):
         subprocess.run([self.binary, "path-clearance"], check=True)
 

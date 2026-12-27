@@ -15,8 +15,9 @@ using npc::AreaWalk;
 
 // GR8E69 rev 0. No retained guest pointers or host timers across checkpoint loads.
 inline bool retreatEnabled = true, recoveryEnabled = true, routesEnabled = true;
+inline bool groundRecoveryEnabled = true;
 struct Counters {
-    unsigned walks = 0, retreats = 0, retries = 0, crossings = 0;
+    unsigned walks = 0, retreats = 0, retries = 0, crossings = 0, groundSkips = 0;
 };
 inline Counters counters; // CPU thread only, reported after profiling stops
 
@@ -519,6 +520,24 @@ inline void steer(const Mesh &mesh, Address cell, Point actor, Address objective
     }
 }
 
+// A navigation cell can remain enabled after its world collision unloads.
+// DetectGround clears hurtlingBlocked on each check and sets it only on a
+// world miss. Require that result from this walker's live soldier node.
+inline bool missingGround(Memory m, Address ai, Address body, Address move) {
+    using Soldier = npc::SoldierObject;
+    if (!Memory::contains(ai, sizeof(npc::Actor)) || body != ai + offsetof(npc::Object, physics) ||
+        move != ai + offsetof(npc::Object, move) || !(m.number(ai + offsetof(npc::Actor, health)) > 0))
+        return false;
+    const auto team = m.word(ai + npc::Team) >> 16;
+    const auto node = m.word(ai + npc::SceneNode);
+    return (team == 0x0104 || team == 0x0204) && Memory::contains(node, sizeof(Soldier)) &&
+           m.word(node + offsetof(Soldier, aiObject)) == ai &&
+           m.word(node + offsetof(Soldier, hurtlingBlocked)) == 1 &&
+           m.word(node + offsetof(Soldier, gravity)) == 1 && m.word(node + offsetof(Soldier, groundCheck)) == 1 &&
+           !m.word(node + offsetof(Soldier, onGround)) && !m.word(node + offsetof(Soldier, hurtling)) &&
+           !m.word(node + offsetof(Soldier, attached));
+}
+
 template <class Guest> bool recover(Guest &cpu, Memory m) {
     const auto path = cpu.gpr[31];
     if (!Memory::contains(path, sizeof(AreaWalk)) || m.word(path + offsetof(AreaWalk, walkPhase)) != 1 ||
@@ -572,6 +591,12 @@ template <class Guest> bool recover(Guest &cpu, Memory m) {
     const auto remaining = m.number(path + offsetof(AreaWalk, commitTime)) - now;
     if ((streak == 2 || streak == 3) && m.word(path + offsetof(AreaWalk, onNetwork)) &&
         remaining > 0.65f && remaining <= 1.001f) {
+        // Suppress only the optional offset. The next eligible step reads
+        // support again. The normal deadlines and RetryPath still run.
+        if (groundRecoveryEnabled && missingGround(m, path - AreaPath, body, move)) {
+            ++counters.groundSkips;
+            return false;
+        }
         Mesh mesh{m};
         if (mesh.valid())
             steer(mesh, m.word(path + offsetof(AreaWalk, currentNode)), actor,
