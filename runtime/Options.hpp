@@ -69,22 +69,22 @@ struct Options {
     }
     int section() const { return sectionFor(row); }
 
-    // Display headers take space but never receive focus. Repeat the first
+    // Section headers take space but never receive focus. Repeat the first
     // visible section name when the list scrolls partway through a group.
     static constexpr int RowHeight = 31, HeaderHeight = 22;
-    int displayHeight(int begin, int end) const {
+    int groupedHeight(int begin, int end) const {
         return (end - begin) * RowHeight + (sectionFor(end - 1) - sectionFor(begin) + 1) * HeaderHeight;
     }
-    int displayRows(int room) {
+    int groupedRows(int room) {
         room = std::max(room, RowHeight + HeaderHeight);
         first = std::min(first, row);
-        while (displayHeight(first, row + 1) > room)
+        while (groupedHeight(first, row + 1) > room)
             ++first;
         int end = row + 1;
-        while (end < rows() && displayHeight(first, end + 1) <= room)
+        while (end < rows() && groupedHeight(first, end + 1) <= room)
             ++end;
         if (end == rows())
-            while (first && displayHeight(first - 1, end) <= room)
+            while (first && groupedHeight(first - 1, end) <= room)
                 --first;
         return end - first;
     }

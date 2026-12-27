@@ -196,15 +196,18 @@ void testOptions() {
     // Headers repeat if the first visible row is mid-section. No header
     // can leave the selected item below the viewport.
     assert(menu.sectionFor(Options::PersistentBodies) == 1);
-    for (int room = 53; room < 700; ++room) {
-        for (int step : {-1, 1}) {
-            for (int i = 0; i < menu.rows(); ++i) {
-                menu.move(step);
-                int count = menu.displayRows(room);
-                int end = menu.first + count;
-                assert(menu.first <= menu.row && menu.row < end && end <= menu.rows());
-                assert(menu.displayHeight(menu.first, end) <= room);
-                assert(end == menu.rows() || menu.displayHeight(menu.first, end + 1) > room);
+    for (auto page : {KeyboardMouse, Controller, Display}) {
+        menu.select(page);
+        for (int room = 53; room < 700; ++room) {
+            for (int step : {-1, 1}) {
+                for (int i = 0; i < menu.rows(); ++i) {
+                    menu.move(step);
+                    int count = menu.groupedRows(room);
+                    int end = menu.first + count;
+                    assert(menu.first <= menu.row && menu.row < end && end <= menu.rows());
+                    assert(menu.groupedHeight(menu.first, end) <= room);
+                    assert(end == menu.rows() || menu.groupedHeight(menu.first, end + 1) > room);
+                }
             }
         }
     }
