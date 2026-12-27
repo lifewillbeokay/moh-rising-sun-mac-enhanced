@@ -107,7 +107,44 @@ renderer keeps the current pose whenever the blend fails validation.
 The instrumented offscreen replay accepted all 289 samples together
 at 15463, 15509, 15694 and 15839 on the movement route and at 15519,
 15664 and 15749 on the neutral route. The renderer generated an extra
-view at each event. Physical display timing requires a separate test.
+view at each event.
+
+In an initial comparison, adaptive supersampling changed the raster
+size under load. To isolate pose changes, a diagnostic build held the
+raster at 4× for both routes. All 776 original frame checksums agreed
+across the baseline, the candidate and Adaptive Off. Of 764 intermediate
+images, only the four movement and three neutral events above changed.
+At presentation 15511 (pose 15509), all 12,964 changed pixels fell
+within Gunny’s region. The surrounding original frames were identical.
+
+A separate on-screen movement replay with readback disabled recorded
+display timestamps for all four corrected views. Across 381 timed scene
+command buffers per build, GPU p95 was 15.19 ms before and 15.24 ms
+after. The observed display rates were 60.00 and 59.92 FPS respectively.
+Neither build reduced the raster size during this sample.
+
+### Campaign check for bounded turns
+
+The comparison against `86eed08` used the nine muted action checkpoints
+with Direct, Adaptive, 4× selected, 2× MSAA, 16:9 and Performance timing.
+Each checkpoint ran once per build, baseline first, without pixel capture.
+Controls and gameplay traces agreed on all nine pairs.
+
+| Across 2,440 updates per build | Before | With bounded turns |
+| --- | ---: | ---: |
+| Updates with at least one extra view | 2,435 | 2,438 |
+| Moving actor groups, summed over updates | 5,267 | 5,270 |
+| Held groups, including rigid objects | 866 | 863 |
+| CPU p95 | 22.07 ms | 21.14 ms |
+| Game intervals of 50 ms or longer | 1 | 0 |
+| Audio underruns | 1 | 0 |
+| Observed display rate | 59.91 FPS | 59.95 FPS |
+
+One baseline boat presentation lacked a timestamp. The candidate had
+complete display timestamps. Adaptive used 3× for 885 baseline and 645
+candidate updates and 4× for the rest. The difference was the Kwai
+checkpoint. This single pass tests continuity and gameplay parity.
+It cannot establish a throughput gain or cover every encounter.
 
 ## Reproducing the comparison
 
