@@ -39,6 +39,9 @@
 !/tests/batch.cpp
 !/tests/dispatch.cpp
 !/tests/native.cpp
+!/tests/native60.cpp
+!/tests/native60_systems.cpp
+!/tests/native60_weapons.cpp
 !/tests/motion.mm
 !/tests/geometry.mm
 !/tests/materials.mm
