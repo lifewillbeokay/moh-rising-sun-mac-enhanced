@@ -120,6 +120,9 @@ class NavigationTests(unittest.TestCase):
     def test_stalled_ramp_corner_turn_and_guards(self):
         subprocess.run([self.binary, "ramp"], check=True)
 
+    def test_stalled_enemy_passes_narrow_post_without_reversing_at_both_rates(self):
+        subprocess.run([self.binary, "narrow-post"], check=True)
+
     def test_mirrored_swept_obstacles_at_both_rates(self):
         subprocess.run([self.binary, "mirrored"], check=True)
 

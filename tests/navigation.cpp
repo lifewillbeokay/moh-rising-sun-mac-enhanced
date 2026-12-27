@@ -1651,6 +1651,93 @@ void rampCorner() {
     }
 }
 
+void narrowObstacle(float speed, float aisleHalfWidth, float postWidth) {
+    // A thin post in a walkable cell too small for
+    // either standard sidestep. Exercise both sides and a centered aisle.
+    constexpr Address path = Ally + 0x230, move = Ally + 0x1b0, body = Ally + 0x20;
+    const Point goal{4, 0, 10};
+    for (int hz : {30, 60}) {
+        for (float side : {1.f, -1.f, 0.f}) {
+            BuddyFixture f;
+            auto m = f.m;
+            m.putWord(Ally + 0x598, 0x02040000);
+            m.putWord(Ally + 0x1ec, 2);
+            m.putWord(Soldier + 0x15a8, Ally);
+            f.cpu.gpr[31] = path;
+            m.putWord(path + 8, A);
+            m.putWord(path + 0x1c, body);
+            m.putWord(path + 0x20, move);
+            m.putWord(path + 0x80, A);
+            m.putWord(path + 0xb4, 1);
+            m.put(path + 0x94, 1);
+            m.put(path + 0x9c, 16);
+            write(m, path + 0x70, goal);
+            for (unsigned i = 0; i < 4; ++i) {
+                const float sign = i < 2 ? -1.f : 1.f;
+                m.put(Vertices + 12 * i + 4, sign * (side * sign < 0 ? 0.18f : aisleHalfWidth));
+            }
+            scenery_fixture::wall(m, 0.5f, -postWidth / 2, 0.5f, postWidth / 2, 9, 11);
+            Point p{0, 0, 10};
+            bool blocked = false, detoured = false;
+            for (int i = 0; i < 5 * hz && xy(p, goal) > 0.5f; ++i) {
+                m.put(AIClock, float(i) / hz);
+                write(m, body + 16, p);
+                write(m, move + 16, goal);
+                assert(!f.at(Walk));
+                const auto aim = read(m, move + 16);
+                if (xy(aim, goal) > 0) {
+                    assert(blocked && side * aim.y >= 0 && Mesh{m}.inside(A, aim));
+                    assert(clearDetour(m, Ally, p, aim) && clearDetour(m, Ally, aim, goal));
+                    detoured = true;
+                }
+                assert(distance(p, read(m, body + 16)) == 0);
+                auto next = toward(p, aim, std::min(1.f, speed / (hz * xy(p, aim))));
+                if (clearDetour(m, Ally, p, next))
+                    p = next;
+                else
+                    blocked = true;
+            }
+            assert(detoured && xy(p, goal) <= 0.5f && distance(read(m, path + 0x70), goal) == 0);
+            if (side != 0 || hz != 30)
+                continue;
+            // Even when a short sidestep is possible, defer to authored
+            // orders, other walkers, closed passages and missing scenery.
+            const Point stopped{0.2f, 0, 10};
+            write(m, body + 16, stopped);
+            const auto turns = [&] {
+                write(m, move + 16, goal);
+                steer(Mesh{m}, A, stopped, move + 16, 2, Ally);
+                return xy(read(m, move + 16), goal) > 0;
+            };
+            assert(turns());
+            for (Address field : {Ally + 0x10, Ally + 0xb0, Ally + 0x1ec, Ally + 0x598, Ally + 0xcc4, Ally + 0xcc8,
+                                  Ally + 0xd28, Ally + 0xd60, path + 0x1c, path + 0x20, path + 0x80, path + 0xa4,
+                                  Soldier + 0x15a8}) {
+                auto old = m.word(field);
+                m.putWord(field, 1);
+                assert(!turns());
+                m.putWord(field, old);
+            }
+            for (Address field : {Ally + 0x378, Ally + 0x37c}) {
+                m.putWord(field, Ally + 0xcb0);
+                assert(!turns());
+                m.putWord(field, 0);
+            }
+            m.putWord(Ally, Enemy);
+            write(m, Enemy + 0x30, {2, 0, 10}); // occupies only the return leg
+            assert(!turns());
+            m.putWord(Ally, 0);
+            assert(turns());
+            scenery_fixture::wall(m, 0.5f, -1, 0.5f, 1, 9, 11);
+            assert(!turns());
+            scenery_fixture::wall(m, 0.5f, -0.03f, 0.5f, 0.03f, 9, 11, 2); // pass through
+            assert(!turns());
+            m.putWord(0x803e6da8, 0);
+            assert(!turns());
+        }
+    }
+}
+
 void mirroredObstacle() {
     // Match collision against the lower sphere for every attempted stride.
     // Flipping the barrier must flip the successful detour, even when the
@@ -2398,7 +2485,12 @@ int main(int argc, char **argv) {
         rampCorner();
     else if (test == "mirrored")
         mirroredObstacle();
-    else if (test == "obstacle")
+    else if (test == "narrow-post") {
+        for (float speed : {2.f, 3.f, 4.f})
+            for (float halfWidth : {0.50f, 0.55f, 0.60f})
+                for (float post : {0.030f, 0.059f, 0.110f})
+                    narrowObstacle(speed, halfWidth, post);
+    } else if (test == "obstacle")
         obstacle();
     else if (test == "network-records")
         networkRecords();
