@@ -505,7 +505,10 @@ inline bool waitingForStep(Memory m, Observation &o, Address p, float now) {
     const auto actor = navigation::read(m, ai + npc::Position);
     if (o.until > 0 && step.redirected && !step.moved && now <= o.until + 0.35f) {
         const auto cookie = m.word(ai + npc::Cookie);
-        if (!step.started && active == follow && (cookie == 7 || cookie == 8)) {
+        // After accepting the point the guest may transition to its
+        // ordinary follow walk. Observe this without redirecting it.
+        const bool walking = cookie == 2 && m.word(ai + npc::WalkType) == 2;
+        if (!step.started && active == follow && (walking || cookie == 7 || cookie == 8)) {
             step.started = true;
             ++counters.yieldStarts;
         }

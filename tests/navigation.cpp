@@ -931,7 +931,7 @@ void yieldProgress() {
     assert(!o.cooldown);
     m.putWord(Buddy + 0x40, 0);
     m.putWord(Ally + 0x1ec, 2);
-    m.putWord(Ally + 0x594, 8);
+    m.putWord(Ally + 0x594, 2); // the follow walk observed after a successful handoff
     write(m, Ally + 0x30, {0, 2.1f, 10});
     assert(!f.aim(10) && !o.cooldown);
     assert(!f.aim(10.1f) && buddies::counters.yieldStarts == 1);

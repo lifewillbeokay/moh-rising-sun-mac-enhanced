@@ -205,7 +205,7 @@ A built game module also checks the translated distance return.
 The Enhanced profile line counts grants (`yields`) and distinct destinations
 handed to the game (`steps`, including contact retreats). Repeat calls for
 one destination count once. For aimed steps, `yieldStarts` samples the
-game's retreat walk, `yieldMoves` measures horizontal displacement,
+game's follow or retreat walk, `yieldMoves` measures horizontal displacement,
 `yieldTimeouts` counts expirations without a stride and `yieldRetries`
 counts second visibility tests. `yieldClears` records when the buddy
 leaves the estimated camera ray. The player can also turn away. These
