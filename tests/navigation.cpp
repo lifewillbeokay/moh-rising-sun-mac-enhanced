@@ -892,6 +892,58 @@ void mountedYield() {
     assert(!buddies::blocks({0, 0, 11.2f}, {0, 1, 0}, read(m, Result), 5.5f));
 }
 
+void aimedLanding() {
+    using namespace layout::player;
+    // Equal space on both sides. Keep the buddy on the near side of the
+    // reticle. At the center the original tie order remains deterministic.
+    for (bool mounted : {false, true}) {
+        for (float x : {-.2f, 0.f, .02f, .2f}) {
+            BuddyFixture f;
+            auto m = f.m;
+            if (mounted) {
+                m.putWord(Player + offsetof(PlayerPrefix, pathFlags), 0x10008000);
+                m.putWord(Player + offsetof(PlayerPrefix, mountedWeapon), Move);
+            }
+            write(m, Ally + layout::ai::Position, {x, 2, 10});
+            assert(!f.aim(1) && f.aim(1.5f));
+            f.visibility(false);
+            assert(f.move());
+            assert(x > .05f ? m.number(Result) > 1 : m.number(Result) < -1);
+        }
+    }
+    {
+        BuddyFixture f;
+        auto m = f.m;
+        write(m, Ally + layout::ai::Position, {.2f, 2, 10});
+        assert(!f.aim(1) && f.aim(1.5f));
+        auto &other = buddies::squad.members[1];
+        other.ai = Script;
+        other.destination = {1.57f, 2.16f, 10};
+        other.until = 3;
+        f.visibility(false);
+        assert(f.move() && m.number(Result) < 0);
+    }
+    for (bool pan : {false, true}) {
+        BuddyFixture f;
+        auto m = f.m;
+        m.putWord(Player + offsetof(PlayerPrefix, pathFlags), 0x10008000);
+        m.putWord(Player + offsetof(PlayerPrefix, mountedWeapon), Move);
+        // At a displaced gun both offsets from the player's body can
+        // still land in the camera's fire lane, even on an open floor.
+        write(m, Player + WorldPosition, {-2, 2, 10});
+        if (pan)
+            write(m, Player + CameraForward, {-.1f, .9949874f, 0});
+        assert(!f.aim(1) && f.aim(1.5f));
+        f.visibility(false);
+        assert(buddies::counters.yields == unsigned(pan));
+        write(m, Player + CameraForward, {0, 1, 0});
+        m.putWord(Stack + 0x44, 0x800fbd00);
+        const auto before = f.ram;
+        assert(!f.move() && f.cpu.pc == Retreat && f.ram == before);
+        assert(!buddies::counters.steps);
+    }
+}
+
 void mountedHandoff() {
     using Prefix = layout::player::PlayerPrefix;
     constexpr auto weapon = Player + offsetof(Prefix, mountedWeapon);
@@ -2299,6 +2351,8 @@ int main(int argc, char **argv) {
         pursuit();
     else if (test == "mounted-yield")
         mountedYield();
+    else if (test == "aimed-landing")
+        aimedLanding();
     else if (test == "mounted-handoff")
         mountedHandoff();
     else if (test == "yield-progress") {

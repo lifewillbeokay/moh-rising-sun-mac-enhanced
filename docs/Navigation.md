@@ -171,6 +171,19 @@ friendly soldiers with the expected behavior and a live script qualify.
   aimed while you control it. A stopped follower can also sidestep during
   ordinary rifle behavior. Active cover, walks and scripted orders still
   take priority.
+- For an aimed sidestep, check where the buddy would **finish** relative
+  to the camera. At a mounted gun the player's feet can be off to one
+  side. Reject a landing still in the shot, including after a pan before
+  the first handoff. Given equal room, stay on the same side of the
+  reticle. Within 0.05 units of center keep the original tie order.
+  Ordinary bump retreats use their existing rules.
+- When choosing fresh standing cover against a visible enemy, a follower
+  can keep a previously accepted point outside your sights if a closer
+  one would block your shot and save at most one unit of travel. This
+  needs a clear camera ray and verified space at the earlier peek.
+  Keep the game's choice for a sole option, low cover, uncertain geometry,
+  forced orders and scripts. The collision profile counts eligible
+  replacements in `coverAlternatives` and actual holds in `laneHolds`.
 - The candidate must lie in the current walkable polygon or a linked neighbor.
   The search considers both sides, ground height, nearby actors and destinations
   already reserved by other companions. The game retains control of movement.
@@ -241,3 +254,22 @@ at every entrance or a path through a closed door.
 Use `RISING_SUN_ORIGINAL_FOLLOW=1` to disable both changes with the other
 follow adjustments. `RISING_SUN_ORIGINAL_BUMP=1` also disables the
 through-wall contact check but keeps doorway following.
+
+### Verifying aimed positions
+
+Against `f7f80b5`, six muted offscreen comparisons covered 3,089 updates
+on Direct at 1× with Performance timing. Use the [audit inputs](AIAudit.md)
+for the Quick doorway, Harrison ramp with aim, Harrison charge with the
+later stick input, pre-outro gun sweep, and the 410- and 840-update
+mounted-gun runs. Controls, player and soldier samples, decisions, health,
+shots, ammo and observed script transitions matched. Harrison's bridge run
+still began at update 32780. In the longer gun run the game started two
+sidesteps and both moved.
+
+These are regression checks. None of the 105 cover checks in these
+windows involved replacing a friendly's previous choice. To exercise the
+actual choice, run `test_cover_clearance.py` with the local game module
+built. The translated search retains the earlier marker when the new peek
+would block a clear shot. The `aimed-landing` fixture in
+`test_navigation.py` exercises both sides, a reserved landing, an offset
+gun and a pan before the destination is requested.

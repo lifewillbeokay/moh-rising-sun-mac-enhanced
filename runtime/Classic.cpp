@@ -1327,9 +1327,10 @@ int run(const std::vector<fs::path> &discs, const Options &options) {
                          squad.expired, squad.retries, squad.checks, squad.yields, squad.steps, mission.hazards,
                          squad.braked, squad.coverZones, squad.investigations, squad.pursuits, squad.advances,
                          squad.yieldStarts, squad.yieldMoves, squad.yieldClears, squad.yieldTimeouts, squad.yieldRetries);
-            std::fprintf(stderr, "[collision] lower=%u mixed=%u coverChecks=%u coverRejected=%u\n",
+            std::fprintf(stderr, "[collision] lower=%u mixed=%u coverChecks=%u coverRejected=%u coverAlternatives=%u laneHolds=%u\n",
                          enhanced::probes::counters.lower, enhanced::probes::counters.mixed,
-                         enhanced::cover::counters.checked, enhanced::cover::counters.rejected);
+                         enhanced::cover::counters.checked, enhanced::cover::counters.rejected,
+                         enhanced::cover::counters.alternatives, enhanced::cover::counters.laneHolds);
             const auto &ai = enhanced::navigation::counters;
             std::fprintf(stderr, "[navigation] walks=%u retreats=%u retries=%u crossings=%u groundSkips=%u\n",
                          ai.walks, ai.retreats, ai.retries, ai.crossings, ai.groundSkips);
