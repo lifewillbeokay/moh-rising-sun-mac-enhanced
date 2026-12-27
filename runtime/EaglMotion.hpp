@@ -27,6 +27,7 @@ struct ViewHistory {
     unsigned tick = 0, limit = 0, fogQuads = 0;
     unsigned costUs = 0, pairUs = 0, pairCooldown = 0;
     bool pairOverrun = false, panel60 = false;
+    std::array<unsigned, 4> singles{};
     motion::RefreshDrift drift;
 
     void start(unsigned update, unsigned hz) {
@@ -40,6 +41,7 @@ struct ViewHistory {
             scrolls.clear();
             pairUs = 0;
             pairCooldown = 0;
+            singles = {};
             drift = {};
             pairOverrun = false;
         }
@@ -138,6 +140,8 @@ struct ViewHistory {
         // A 30 ms target reserves headroom inside the game's 33.37 ms
         // update. Use it for one late pair. Back off after two consecutive
         // overruns or immediately if a pair takes a whole game update.
+        if (shared || views)
+            singles = {};
         if (shared) {
             pairUs = views == 1 ? us : 0;
             if (us >= 33333 || (pairOverrun && us > 30000))
@@ -149,6 +153,16 @@ struct ViewHistory {
         pairUs = 0;
         unsigned perView = us / (views + 1);
         costUs = std::max(perView, (costUs * 7 + perView) / 8);
+        // A brief spike can otherwise hold back the next few dozen
+        // updates. Once four full single views have completed, the
+        // slowest of those gives a fresh upper bound. Never infer this
+        // from a shared pair, which only shades some effects once.
+        if (!views) {
+            std::rotate(singles.begin(), singles.begin() + 1, singles.end());
+            singles.back() = us;
+            if (singles.front())
+                costUs = std::min(costUs, *std::max_element(singles.begin(), singles.end()));
+        }
     }
     // A few hundred overlapping smoke quads can exhaust the two-view
     // budget. Once even a complete pair fits the single-view allowance,

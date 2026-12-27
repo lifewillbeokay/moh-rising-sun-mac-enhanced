@@ -607,6 +607,83 @@ without sharing. A single shorter spike can fit inside the 33.37 ms
 game update. Independent passes and discontinuities clear the streak.
 A shared command leaves the stored independent cost estimate intact.
 
+For a single-layer fogged emitter, Direct checks that each quad has
+one tint across its four corners, bounded texture coordinates, an
+identity texture transform, a supported blend, no alpha test and no
+depth writes. It can then simplify texture coordinate rounding and skip
+fog math for transparent samples. The shader still rasterizes faded
+quads. Clipping them in the vertex stage changed an additive edge at
+2× MSAA in the full-size test. Other draws keep their previous paths.
+
+After a spike the scheduler caps its estimate at the slowest of the last four
+consecutive single views. Any extra view resets that sample window.
+The safety thresholds and shared cooldown are unchanged.
+
+#### Testing sustained load and recovery
+
+Run the synthetic test on a Metal Mac from the repository root.
+
+```sh
+PYTHONPATH=tests python3 -m unittest test_eagl.EaglTests.test_synthetic_overdraw_and_adaptive_recovery
+```
+
+This renders 48 overlapping rotated sheets at 129 × 81 and 2560 × 1792
+with 1×, 2× and 4× MSAA. It checks RGB against the previous shader,
+including diagonal coverage, and checks fallback for a varying corner
+tint. Set `RISING_SUN_STRESS_4X=1` to also print both GPU durations for
+the large images. The test has no hardware-specific time limit.
+A second fixture feeds the actual scheduler simulated GPU durations
+at 60, 90 and 120 Hz, including 34, 75 and 160 ms spikes. Neither test
+requires a save or disc image.
+
+For a registered action replay, add `--max-without-extra 30` to
+`scripts/benchmark_continuity.py` to fail when the candidate goes
+more than 30 consecutive game updates without composing an extra view.
+For example, recheck a saved comparison locally with
+
+```sh
+python3 scripts/benchmark_continuity.py --report-only --output .build/continuity-check --max-without-extra 30
+```
+
+Set the limit for the input and machine being tested. Static views and
+camera cuts can legitimately have no extras. The check also works
+offscreen. Check on-screen timestamps separately for actual display
+cadence, and compare the input trace, game speed and audio underruns.
+
+#### Guadalcanal sustained fire at 4×
+
+A private slot 3 replay used the mounted gun, Direct, Adaptive, Performance
+timing, 16:9, 100% field of view, 4× resolution, 2× MSAA, 8× anisotropic
+filtering selected and persistent bodies. The sampled texture had no
+mipmaps, so it used 1× filtering. Muted on-screen runs held the trigger
+from load and measured updates 24485–24826 after 18 warmup updates.
+All seven runs matched for recorded controls and gameplay. The final
+build adds the AppKit window ownership fix to the revised build.
+There are no map, save or update checks in the optimization.
+
+| Build | Game FPS | Display FPS | Updates with extra views | Longest run without extras | Audio underruns |
+| --- | ---: | ---: | ---: | ---: | ---: |
+| Baseline 1 | 29.63 | 30.35 | 8/342 | 334 | 8 |
+| Baseline 2 | 29.72 | 30.44 | 8/342 | 334 | 9 |
+| Revised 1 | 29.97 | 47.17 | 197/342 | 84 | 2 |
+| Revised 2 | 29.97 | 41.21 | 128/342 | 77 | 2 |
+| Final 1 | 29.92 | 30.62 | 8/342 | 187 | 5 |
+| Final 2 | 29.92 | 35.88 | 68/342 | 237 | 11 |
+| Final 3 | 29.97 | 49.71 | 224/342 | 62 | 3 |
+
+The last two runs had complete display timestamps. Revised 2 missed two
+timestamps and the others missed one each. The longest run uses composition
+logs, independent of those timestamps. The final build still spent 2.1–7.9
+seconds at a time without extra views. Every run would fail the example
+30-update limit. This scene still needs work.
+
+With no trigger input, the baseline and final build both displayed 60 FPS.
+The first AI trace difference in that control run was at 24754. Enhanced
+declined one mounted rifle advance. The renderer comparison above uses
+the matching sustained-fire traces only.
+
+#### Earlier comparisons
+
 An offscreen mounted-gun replay on Guadalcanal held fire for 480 updates
 at 3× resolution, 16:9 and 2× MSAA. The original renderer produced 20
 intermediate views. The revised renderer produced 467, including 437

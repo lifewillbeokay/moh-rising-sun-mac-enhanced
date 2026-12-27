@@ -124,6 +124,28 @@ class ContinuityTests(unittest.TestCase):
         with self.assertRaisesRegex(ValueError, "composition"):
             ab.presentation(log.replace("update=302 source", "update=301 source"), CASE, ab.new_pool())
 
+    def test_contiguous_stall_limit_applies_to_candidate_only(self):
+        # Only the three consecutive misses should exceed a limit of two.
+        def replay(case, directory, binary, state, *, extra_env):
+            log = self.replay(case, directory, binary, state, extra_env=extra_env)
+            if binary == self.after:
+                for n in (301, 310, 311, 312, 449):
+                    log = log.replace(f"source={n} views=1", f"source={n} views=0")
+                    log = log.replace(f"[shown] update={n} middle=1 us={n*40000-20000}", "")
+                (directory / "boot.log").write_text(log)
+            return log
+        self.launch.side_effect = replay
+        self.assertEqual(ab.main(self.args + ["--max-without-extra", "2"]), 1)
+        report = self.report()
+        self.assertIn("3 updates", report["pairs"]["boat-1"]["errors"][0])
+        self.assertEqual(report["runs"]["boat-1-A"]["display"]["longest_without_extra"]["updates"], 150)
+        args = ["--report-only", "--output", str(self.output), "--max-without-extra"]
+        self.assertEqual(ab.main(args + ["3"]), 0)
+        self.assertEqual(ab.main(args + ["0"]), 1)
+        with self.assertRaises(SystemExit):
+            ab.main(args + ["-1"])
+        self.assertEqual(self.launch.call_count, 2)
+
     def test_body_observer_must_run_on_b_only(self):
         def replay(case, directory, binary, state, *, extra_env):
             switches = dict(extra_env)

@@ -81,7 +81,7 @@ struct Texture {
     size_t bytes() const { return tiles.size() + palette.size() + data.allocatedSize; }
 };
 
-enum class Program { General, Solid, Particle, FogParticle, Count };
+enum class Program { General, Solid, Particle, FogParticle, FlatFog, Count };
 constexpr unsigned ProgramCount = static_cast<unsigned>(Program::Count);
 
 // Only immutable Direct recipes cross scene boundaries. This table has
@@ -142,7 +142,7 @@ PipelineStats pipelineStats() {
 // These vertices already include the emitter pose. Neither shader writes
 // depth or varies with the camera interpolation between the two views.
 constexpr bool sharedParticle(Program program) {
-    return program == Program::Particle || program == Program::FogParticle;
+    return program == Program::Particle || program == Program::FogParticle || program == Program::FlatFog;
 }
 
 // No guest pointers, FIFO state or mutable Mesh objects survive capture.
@@ -574,6 +574,7 @@ struct Scene {
             NSString *vertex = program == Program::Particle ? @"particleTransform" : @"transform";
             p.vertexFunction = [library newFunctionWithName:vertex];
             NSString *function = program == Program::Particle ? @"particleRGB" :
+                                 program == Program::FlatFog ? @"flatFog" :
                                  program == Program::FogParticle ? @"fogParticle" :
                                  program == Program::Solid ? @"solid" : @"shade";
             if (paired && !sharedParticle(program))
@@ -1000,6 +1001,7 @@ static bool preparePair(Scene &s) {
     for (unsigned blend = 0; blend < std::size(pair.pipelines[0]); ++blend) {
         if (!s.material(blend, Program::General, true) || !s.material(blend, Program::Solid, true) ||
             ((blend == 1 || blend == 2) && (!s.material(blend, Program::Particle, true) ||
+                                          !s.material(blend, Program::FlatFog, true) ||
                                           !s.material(blend, Program::FogParticle, true))))
             return false;
     }
@@ -1021,6 +1023,7 @@ std::shared_ptr<Scene> prepareDisplay(Surface size) {
             if (!scene->material(blend) || !scene->material(blend, Program::Solid))
                 return {};
             if ((blend == 1 || blend == 2) && (!scene->material(blend, Program::Particle) ||
+                                              !scene->material(blend, Program::FlatFog) ||
                                               !scene->material(blend, Program::FogParticle)))
                 return {};
         }
@@ -1131,13 +1134,16 @@ bool encode(Scene &s, Mesh &mesh, const Draw &draw, Bytes ram, const Skeleton *s
         const bool emitter = draw.method == ParticleVertex && draw.count == 1 &&
                              !draw.testAlpha && !draw.writeDepth && !draw.specialLayer &&
                              (draw.blend == 1 || draw.blend == 2) && !draw.orthographic && !skin;
-        const bool fast = emitter && s.kind != Output::Readback && !draw.fog &&
-                          !(draw.fogEnd > draw.fogStart) && draw.layers[0].uv == immediate::Identity &&
+        const bool flat = emitter && s.kind != Output::Readback && draw.layers[0].uv == immediate::Identity &&
                           flatBillboards(mesh);
+        const bool fast = flat && !draw.fog && !(draw.fogEnd > draw.fogStart);
         const auto program = !draw.count ? Program::Solid : fast ? Program::Particle :
+                             flat && draw.fog ? Program::FlatFog :
                              emitter && draw.fog ? Program::FogParticle : Program::General;
         auto pipeline = s.material(draw.blend, program);
-        auto reference = fast && s.kind == Output::CompareRGB ? s.material(draw.blend) : pipeline;
+        auto reference = pipeline;
+        if (s.kind == Output::CompareRGB && (fast || program == Program::FlatFog))
+            reference = s.material(draw.blend, fast ? Program::General : Program::FogParticle);
         auto depth = s.depthState(draw.depth, draw.writeDepth);
         if (!pipeline || !reference || !depth)
             return false;
@@ -1250,7 +1256,9 @@ bool encode(Scene &s, Mesh &mesh, const Draw &draw, Bytes ram, const Skeleton *s
         s.frame.parameters.emplace_back().value = p;
         if (fast)
             s.stats.fastQuads += mesh.runs;
-        if (program == Program::FogParticle)
+        if (program == Program::FlatFog)
+            s.stats.flatFogQuads += mesh.runs;
+        if (program == Program::FogParticle || program == Program::FlatFog)
             s.motion.fogQuads += mesh.runs;
         if (draw.method == ParticleVertex)
             s.stats.quads += mesh.runs;

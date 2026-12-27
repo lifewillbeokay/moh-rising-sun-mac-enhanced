@@ -1,8 +1,11 @@
 # Persistent bodies in Enhanced
 
 Enhanced can keep a **visual copy** of a fallen enemy in Direct while the
-supporting compartment remains loaded. Set `RISING_SUN_PERSISTENT_BODIES=1`
-when launching Enhanced to opt in. This setting has no effect in Classic.
+supporting compartment remains loaded. In **F1 → Display**, choose
+**Renderer → Direct** and turn on **Persistent bodies** under **Quality**.
+Quit and reopen Enhanced to apply the saved choice. The default is Off.
+For testing, `RISING_SUN_PERSISTENT_BODIES=1` or `0` overrides that choice
+for one launch. This setting has no effect in Classic.
 You can walk or shoot through a copy. There is no weapon, loot, shadow,
 AI, collision object or extra script identity attached to it.
 

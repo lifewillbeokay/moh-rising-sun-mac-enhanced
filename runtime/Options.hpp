@@ -14,7 +14,7 @@ struct Options {
     enum { StickDeadZone = Buttons, LookSensitivity, PadCrouchMode, PadRestore };
     enum {
         Resolution, FitWindow, FullScreen, Aspect, FieldOfView,
-        AntiAliasing, Anisotropy, MediaFilter,
+        AntiAliasing, Anisotropy, MediaFilter, PersistentBodies,
         DynamicHUD, InputHints, AutoPause, ShowFPS, PerformancePanel,
         GameTiming, SmoothMotion, Renderer, DisplayRows
     };
@@ -61,11 +61,32 @@ struct Options {
             return std::array<int, 3>{A, Forward, Sensitivity}[index];
         return index ? int(StickDeadZone) : int(A);
     }
-    int section() const {
+    int sectionFor(int item) const {
         int index = 0;
-        while (index + 1 < sections() && row >= sectionStart(index + 1))
+        while (index + 1 < sections() && item >= sectionStart(index + 1))
             ++index;
         return index;
+    }
+    int section() const { return sectionFor(row); }
+
+    // Display headers take space but never receive focus. Repeat the first
+    // visible section name when the list scrolls partway through a group.
+    static constexpr int RowHeight = 31, HeaderHeight = 22;
+    int displayHeight(int begin, int end) const {
+        return (end - begin) * RowHeight + (sectionFor(end - 1) - sectionFor(begin) + 1) * HeaderHeight;
+    }
+    int displayRows(int room) {
+        room = std::max(room, RowHeight + HeaderHeight);
+        first = std::min(first, row);
+        while (displayHeight(first, row + 1) > room)
+            ++first;
+        int end = row + 1;
+        while (end < rows() && displayHeight(first, end + 1) <= room)
+            ++end;
+        if (end == rows())
+            while (first && displayHeight(first - 1, end) <= room)
+                --first;
+        return end - first;
     }
     void jump(int index) {
         if (mode == Browse && index >= 0 && index < sections())

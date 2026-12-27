@@ -550,6 +550,7 @@ struct Session {
     std::atomic<unsigned> hitches{0}, features{0};
     std::atomic<bool> onFoot{false}, dynamicHUD{false}, wide{false}, single{false};
     std::atomic<int> requestedAspect{0}, activeAspect{0};
+    bool persistentBodies = false;
     bool directRenderer = false; // Fixed before JIT startup. AppKit edits a separate preference.
     std::atomic<int> presentation{0}, displayHz{60};
     std::atomic<unsigned> motionEpoch{0};

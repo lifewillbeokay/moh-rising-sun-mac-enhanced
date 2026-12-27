@@ -133,6 +133,46 @@ Gunny to that soldier passed, but his field-of-view check failed.
 Those rays were sampled only at load, so we cannot assume a clear
 sightline throughout this interval.
 
+### Mounted gun and follow distance
+
+A longer muted replay from the same slot exposed a second problem. At
+8532 Gunny has already picked a cover point near (96.31, 149.51).
+With no player input he reaches it by 8712 and fires at `75_04`.
+With the trigger held, that soldier dies at 8571. Losing the target ends
+the cover behavior. Gunny selects the elevated `36_06` at 8795. The
+original rifle pursuit heads for a point about 28 units from the player.
+BuddyFollow calls him back at 10. He returns across the gun and
+eventually stays in front of it. The cover point alone cannot establish
+that the rock in the player's view offers a shot at the second soldier.
+
+Enhanced now recognizes the mounted camera as aimed while the player
+controls a valid weapon. A stopped, autonomous rifleman or idle follower
+can request the existing sidestep after 0.4 seconds of obstruction.
+The usual visibility, floor, route and occupancy checks still apply.
+The request does not cancel an animation, active cover or a scripted walk.
+
+The moving follow zone also constrains new movements while mounted.
+In addition to the existing checks on fixed goals, the rifle's direct
+chase binding at `0x800fb320` can return its normal failure result
+at `0x800fb330`. This requires a stationary player and a stopped
+follower inside that player's zone, with an identified live hostile
+target beyond twice the combat radius. If the target is hidden, only
+its last seen position counts. Scoring follow twice in the same update
+preserves a previous observation of a stationary player. It cannot
+establish stationarity by itself. The target, damage, stance and
+choice of cover remain under the game's control.
+
+In the 3× Direct, 2× MSAA, 16:9 Adaptive replay with sustained fire,
+the two chase requests at 8794 and 9523 were declined. From 8571 through
+9741 the follower's feet stayed at least 0.50 units horizontally off the
+original firing line. The obstruction check uses a 0.34-unit radius.
+The packaged 4× build reproduced the same recorded controls and
+gameplay over 1,192 measured updates. Both runs rejected two advances.
+The replay did not establish that Gunny fired at the distant enemy.
+A separate burst ending at 8598 still produced roughly 5.6 seconds
+of overlap while the rifle behavior held priority. Extending the
+sidestep timeout alone did not resolve it.
+
 ## Reproduction and next tests
 
 Use copies of these states with the [performance replay](Performance.md)

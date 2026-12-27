@@ -118,6 +118,10 @@ friendly soldiers with the expected behavior and a live script qualify.
   the line from the camera to the companion's torso. The screen test uses
   an approximate standing body, so crouching and partial cover can affect
   the result. This feature leaves weapon spread and damage unchanged.
+- A [mounted gun](FieldAI.md#mounted-gun-and-follow-distance) counts as
+  aimed while you control it. A stopped follower can also sidestep during
+  ordinary rifle behavior. Active cover, walks and scripted orders still
+  take priority.
 - The candidate must lie in the current walkable polygon or a linked neighbor.
   The search considers both sides, ground height, nearby actors and destinations
   already reserved by other companions. The game retains control of movement.
@@ -127,6 +131,14 @@ friendly soldiers with the expected behavior and a live script qualify.
 - Observations and reservations are temporary. A load or pause generation
   change, a recycled actor or a clock rewind discards the relevant history.
   The original movement flags and routes travel with the guest state.
+
+To test this in **Pistol Pete Showdown** on Disc 1, wait until Brooks
+is following you on foot and has stopped in an open area. Stand a few
+paces away with room for him to step sideways. Center your sights on his
+torso and hold Aim (right mouse button or left trigger by default) for
+about a second without firing or touching him. Watch for a step to either
+side. Try the same spot with a brief tap of Aim as a control. An active
+fight, an intervening soldier or a blocked destination can prevent the step.
 
 For separate comparisons launch with `RISING_SUN_ORIGINAL_BUMP=1` or
 `RISING_SUN_ORIGINAL_AIM_YIELD=1`. Run

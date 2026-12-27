@@ -25,6 +25,29 @@ motion::Mode playerMotion(int mode) {
     return mode == motion::Smooth || mode == motion::Native ? motion::Native : motion::Direct;
 }
 
+NSString *displayHelp(int row) {
+    switch (row) {
+    case Options::Resolution: return @"Higher settings draw a sharper picture and take more graphics power.";
+    case Options::FitWindow: return @"Pick a resolution for this window once. Resizing won’t change it.";
+    case Options::FullScreen: return @"Fill the screen or go back to a window.";
+    case Options::Aspect: return @"Choose the shape of the picture. Wider views show more on each side.";
+    case Options::FieldOfView: return @"See more around you. Higher values make distant targets look smaller.";
+    case Options::AntiAliasing: return @"Smooth jagged edges on objects. Higher settings can slow down busy scenes.";
+    case Options::Anisotropy: return @"Keep roads, floors and walls sharp when you look along them at an angle.";
+    case Options::MediaFilter: return @"Bicubic softens blocky pixels in movies and loading screens.";
+    case Options::PersistentBodies: return @"Keep fallen enemies visible until the area unloads. Requires Direct and a restart.";
+    case Options::DynamicHUD: return @"Hide the ammo counter and compass when you’re not using them.";
+    case Options::InputHints: return @"Show reminders for the controls you’re using.";
+    case Options::AutoPause: return @"Pause the game when you switch to another app.";
+    case Options::ShowFPS: return @"Show how many frames the game and display produce each second.";
+    case Options::PerformancePanel: return @"Show game speed, frame times and a count of long frames.";
+    case Options::GameTiming: return @"Give busy fights more processing time to help maintain game speed.";
+    case Options::SmoothMotion: return @"Adaptive adds frames between game updates when the graphics chip has time.";
+    case Options::Renderer: return @"Direct draws supported scenes in Metal. Try Reference if graphics look wrong. Restart to apply.";
+    default: return @"";
+    }
+}
+
 NSArray *keyNames() {
     return @[
         @"A",
@@ -320,7 +343,8 @@ Pad readPad(GCExtendedGamepad *p) {
     int testStep;
     unsigned savedTick, rewindTick, writtenTick;
     int requestedScale;
-    bool nextDirectRenderer;
+    bool nextDirectRenderer, nextPersistentBodies;
+    NSTextField *displayHint;
     int exercise;
 }
 - (void)start;
@@ -368,6 +392,7 @@ Pad readPad(GCExtendedGamepad *p) {
         @"filterMedia" : @(session->filterMedia.load()),
         @"presentation" : @(session->presentation.load()),
         @"directRenderer" : @(nextDirectRenderer),
+        @"persistentBodies" : @(nextPersistentBodies),
         @"lookGain" : @(in.lookGain),
         @"panel" : @(session->panel),
         @"prompts" : @(session->prompts),
@@ -513,6 +538,9 @@ Pad readPad(GCExtendedGamepad *p) {
             return @[ @"Anisotropic filtering", @[ @"Original", @"2×", @"4×", @"8×", @"16×" ][session->anisotropy.load()] ];
         case Options::MediaFilter:
             return @[ @"Movies & loading art", session->filterMedia ? @"Bicubic" : @"Original" ];
+        case Options::PersistentBodies:
+            return @[ @"Persistent bodies", nextPersistentBodies ?
+                      (nextDirectRenderer ? @"On" : @"On · Direct only") : @"Off" ];
         case Options::DynamicHUD:
             return @[ @"Ammo and compass", session->dynamicHUD ? @"Hide when idle" : @"Original" ];
         case Options::InputHints:
@@ -562,15 +590,30 @@ Pad readPad(GCExtendedGamepad *p) {
     return @[ action, [self bindingName:value] ];
 }
 
+- (void)displayHelpForArea:(NSTrackingArea *)area entered:(bool)entered {
+    // Scrolling rebuilds the sheet. Ignore events from the previous rows.
+    if (displayHint && area.userInfo[@"hint"] == displayHint)
+        displayHint.stringValue = displayHelp(entered ? [area.userInfo[@"row"] intValue] : options.row);
+}
+- (void)mouseEntered:(NSEvent *)event {
+    [self displayHelpForArea:event.trackingArea entered:true];
+}
+- (void)mouseExited:(NSEvent *)event {
+    [self displayHelpForArea:event.trackingArea entered:false];
+}
 - (void)drawOptions {
     if (!overlay)
         return;
     for (NSView *child in overlay.subviews.copy)
         [child removeFromSuperview];
     const NSSize size = overlay.bounds.size;
-    const int visible = std::clamp(int((size.height - 218) / 35), 1, options.page == Display ? options.rows() : 12);
+    displayHint = nil;
+    const bool display = options.page == Display;
+    const int visible = display ? options.displayRows(int(size.height) - 200) :
+                                  std::clamp(int((size.height - 218) / 35), 1, 12);
     const CGFloat w = std::max(338., std::min(560., size.width - 36));
-    const CGFloat h = 183 + visible * 35;
+    const CGFloat h = display ? 170 + options.displayHeight(options.first, options.first + visible) :
+                                183 + visible * 35;
     NSView *sheet =
         [[RisingOverlay alloc] initWithFrame:NSMakeRect(std::round((size.width - w) / 2),
                                                         std::round((size.height - h) / 2), w, h)];
@@ -678,16 +721,23 @@ Pad readPad(GCExtendedGamepad *p) {
         button(@"Cancel   ·   Esc", -10, NSMakeRect(cancelX, h - 46, 140, 30), false);
         return;
     }
-    options.scroll(visible);
+    if (!display)
+        options.scroll(visible);
     const bool combined = options.page == KeyboardMouse;
     if (options.page == Saves) {
         NSString *info = saveNotice ?: (session->canSave ? @"LOCAL STATES"
                                                        : @"SAVE DURING PLAY OR FROM START");
         label(info, 24, 106, w - 48, 12, muted, NSTextAlignmentLeft);
+    } else if (display) {
+        displayHint = [NSTextField wrappingLabelWithString:displayHelp(options.row)];
+        displayHint.frame = NSMakeRect(22, h - 69, w - 44, 34);
+        displayHint.font = [NSFont systemFontOfSize:12];
+        displayHint.textColor = white;
+        displayHint.alignment = NSTextAlignmentCenter;
+        [sheet addSubview:displayHint];
     } else {
         NSArray *names = combined ? @[ @"Buttons", @"Move & look", @"Preferences" ]
-                         : options.page == Controller ? @[ @"Buttons", @"Preferences" ]
-                         : @[ @"Screen", @"Quality", @"Interface", @"Timing" ];
+                                  : @[ @"Buttons", @"Preferences" ];
         const CGFloat width = tabSpace / options.sections();
         for (int i = 0; i < options.sections(); ++i) {
             const bool active = options.section() == i;
@@ -703,17 +753,30 @@ Pad readPad(GCExtendedGamepad *p) {
         status = w < 440 ? (controller.vendorName ?: @"No gamepad")
                          : (deviceName ?: @"No gamepad connected");
     label(status, 131, 20, w - 239, 12, muted, NSTextAlignmentRight);
+    CGFloat y = display ? 93 : 130;
     for (int i = 0; i < visible && options.first + i < options.rows(); ++i) {
         const int row = options.first + i;
-        const CGFloat y = 130 + 35 * i;
+        if (display && (!i || row == options.sectionStart(options.sectionFor(row)))) {
+            NSString *name = @[ @"Screen", @"Quality", @"Interface", @"Timing" ][options.sectionFor(row)];
+            label(name, 24, y + 2, w - 48, 12, gold, NSTextAlignmentLeft);
+            y += Options::HeaderHeight;
+        }
         const bool selected = options.row == row;
         NSArray *pair = [self row:row];
-        NSButton *b = button(@"", row, NSMakeRect(18, y, w - 36, 32), selected);
+        NSButton *b = button(@"", row, NSMakeRect(18, y, w - 36, display ? Options::RowHeight - 3 : 32), selected);
+        if (display) {
+            b.accessibilityHelp = displayHelp(row);
+            [b addTrackingArea:[[NSTrackingArea alloc] initWithRect:NSZeroRect
+                options:NSTrackingMouseEnteredAndExited | NSTrackingActiveInKeyWindow | NSTrackingInVisibleRect
+                owner:self userInfo:@{ @"hint": displayHint, @"row": @(row) }]];
+        }
         b.accessibilityLabel = [pair componentsJoinedByString:@", "];
         const CGFloat mid = w * (combined ? 0.60 : options.page == Controller ? 0.57 : 0.54);
         const CGFloat pt = w < 440 ? 12 : 14;
-        label(pair[0], 31, y + 7, mid - 32, pt, white, NSTextAlignmentLeft);
-        label(pair[1], mid, y + 7, w - mid - 31, pt, selected ? gold : muted, NSTextAlignmentRight);
+        const CGFloat top = y + (display ? 5 : 7);
+        label(pair[0], 31, top, mid - 32, pt, white, NSTextAlignmentLeft);
+        label(pair[1], mid, top, w - mid - 31, pt, selected ? gold : muted, NSTextAlignmentRight);
+        y += display ? Options::RowHeight : 35;
     }
     NSArray *pad = padActive ? padNames(sonyLabels(controller.extendedGamepad)) : nil;
     NSString *footer = [NSString stringWithFormat:@"← →  Tabs     %@  Change", pad ? pad[A] : @"Return"];
@@ -729,10 +792,9 @@ Pad readPad(GCExtendedGamepad *p) {
                       : @"Press once to crouch and again to stand.";
     } else if (combined && options.row == Options::Zoom)
         footer = @"Zoom sensitivity applies to Direct mouse aiming.";
-    else if (options.page == Display && nextDirectRenderer != session->directRenderer)
-        footer = @"Quit and reopen Enhanced to switch renderers.";
-    else if (options.page == Display && options.row == Options::Renderer)
-        footer = @"Renderer changes apply on the next launch.";
+    else if (display && (nextDirectRenderer != session->directRenderer ||
+                         nextPersistentBodies != session->persistentBodies))
+        footer = @"Quit and reopen Enhanced to apply pending changes.";
     label(footer, 14, h - 34, w - 28, 12, muted, NSTextAlignmentCenter);
 }
 - (void)assign:(int)value {
@@ -818,6 +880,9 @@ Pad readPad(GCExtendedGamepad *p) {
             break;
         case Options::MediaFilter:
             session->filterMedia = !session->filterMedia;
+            break;
+        case Options::PersistentBodies:
+            nextPersistentBodies = !nextPersistentBodies;
             break;
         case Options::DynamicHUD:
             session->dynamicHUD = !session->dynamicHUD;
@@ -1275,7 +1340,8 @@ Pad readPad(GCExtendedGamepad *p) {
     auto perform = [](NSMenuItem *entry) {
         [entry.menu performActionForItemAtIndex:[entry.menu indexOfItem:entry]];
     };
-    bool ok = settings.menu == [NSApp.mainMenu itemAtIndex:0].submenu &&
+    bool ok = window && !window.releasedWhenClosed &&
+              settings.menu == [NSApp.mainMenu itemAtIndex:0].submenu &&
               [settings.keyEquivalent isEqualToString:@","] &&
               [displaySettings.menu.title isEqualToString:@"View"] &&
               fps.menu == displaySettings.menu && performancePanel.menu == fps.menu &&
@@ -1293,11 +1359,23 @@ Pad readPad(GCExtendedGamepad *p) {
     perform(settings);
     ok &= overlay && options.page == KeyboardMouse && ![self validateMenuItem:capture];
     perform(displaySettings);
-    ok &= overlay && options.page == Display;
+    ok &= overlay && options.page == Display && ![overlay viewWithTag:SectionTag];
+    // Exercise a real row's tracking area without moving the mouse.
+    NSView *fit = [overlay viewWithTag:Options::FitWindow];
+    NSTrackingArea *hover = nil;
+    for (NSTrackingArea *area in fit.trackingAreas)
+        if (area.owner == self)
+            hover = area;
+    [self displayHelpForArea:hover entered:true];
+    ok &= hover && [displayHint.stringValue isEqual:displayHelp(Options::FitWindow)];
+    [self displayHelpForArea:hover entered:false];
+    ok &= options.row == 0 && [displayHint.stringValue isEqual:displayHelp(options.row)];
     perform(settings);
     ok &= !overlay;
     perform(displaySettings);
-    ok &= overlay && options.page == Display && options.row == 0;
+    [self displayHelpForArea:hover entered:true];
+    ok &= overlay && options.page == Display && options.row == 0 &&
+          [displayHint.stringValue isEqual:displayHelp(options.row)];
     perform(settings);
     ok &= !overlay;
     std::fprintf(stderr, "[enhanced] menus=%d\n", ok);
@@ -1889,6 +1967,7 @@ Pad readPad(GCExtendedGamepad *p) {
 - (void)start {
     requestedScale = session->scale;
     nextDirectRenderer = session->directRenderer;
+    nextPersistentBodies = session->persistentBodies;
     // The app may still be activating. The Metal window exists before
     // NSApp.mainWindow and keyWindow are populated on a cold launch.
     for (NSWindow *candidate in NSApp.windows) {
@@ -1899,6 +1978,9 @@ Pad readPad(GCExtendedGamepad *p) {
     }
     if (!window)
         throw std::runtime_error("The Enhanced game window is unavailable.");
+    // PlatformMacOS keeps a strong window reference under ARC and
+    // closes it on teardown. AppKit must not release it a second time.
+    window.releasedWhenClosed = NO;
     // Replace the runtime's always-hide tracking area with explicit capture.
     for (NSTrackingArea *a in [window.contentView.trackingAreas copy])
         if (a.owner == window.delegate)
@@ -2052,6 +2134,7 @@ void configure(Session &session) {
         session.timing = Timing::Original;
     session.presentation = playerMotion([prefs[@"presentation"] intValue]);
     session.directRenderer = [prefs[@"directRenderer"] isEqual:@YES];
+    session.persistentBodies = [prefs[@"persistentBodies"] isEqual:@YES];
     session.filterMedia = [prefs[@"filterMedia"] boolValue];
     if (prefs[@"lookGain"])
         in.lookGain = std::clamp([prefs[@"lookGain"] doubleValue], 0.5, 2.0);

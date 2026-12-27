@@ -231,6 +231,146 @@ void fogParticleChannels(Fixture &f, Mesh &mesh, Draw fog, unsigned side, std::v
     }
 }
 
+void flatFogComparison() {
+    Fixture f;
+    Mesh mesh;
+    auto d = sparkQuads(f, mesh, 65, 33, 16);
+    d.layers[0].sampler.filter = 2;
+    d.fog = true;
+    d.fogStart = -15;
+    d.fogEnd = 50;
+    d.fogRGBA = 0x204060ff;
+    std::vector<uint32_t> pixels(65 * 33);
+    for (unsigned samples : {1u, 2u, 4u}) {
+        auto scene = makeScene({65, 33, samples}, nullptr, Output::CompareRGB);
+        assert(scene);
+        for (unsigned blend : {1u, 2u}) {
+            d.blend = blend;
+            for (auto alpha : {0u, 1u, 3u, 128u, 255u}) {
+                for (unsigned j = 0; j < mesh.vertices; ++j) {
+                    auto color = texture::rgba(112, 126, 131, alpha);
+                    std::memcpy(mesh.storage.get() + j * mesh.src.format.stride() + 24, &color, 4);
+                }
+                SceneStats stats;
+                assert(begin(*scene) && encode(*scene, mesh, d, f.ram));
+                assert(finish(*scene, stats, pixels));
+                assert(stats.flatFogQuads == 16 && stats.replayDraws && !stats.changedRGB);
+            }
+        }
+        // One nonuniform corner must route the whole batch through the
+        // original fog pipeline. No clipping a quad by a single vertex.
+        mesh.storage.get()[27] = 0;
+        SceneStats stats;
+        assert(begin(*scene) && encode(*scene, mesh, d, f.ram));
+        assert(finish(*scene, stats, pixels) && !stats.flatFogQuads);
+    }
+}
+
+// Build overlapping, rotated sheets in front of the camera. A thin
+// diagonal and a screen-filling cloud have very different fill costs.
+void smokeOverdraw(bool fullSize) {
+    Fixture f;
+    Mesh mesh;
+    constexpr unsigned layers = 48;
+    const unsigned width = fullSize ? 2560 : 129, height = fullSize ? 1792 : 81;
+    auto d = sparkQuads(f, mesh, width, height, layers);
+    d.fog = true;
+    d.fogStart = -15;
+    d.fogEnd = 50;
+    d.fogRGBA = 0x507496ff;
+    d.layers[0].sampler.filter = 2;
+    for (unsigned i = 0; i < 64; ++i)
+        f.ram[3072 + i] = (i * 37) % 223;
+    for (unsigned i = 0; i < layers; ++i) {
+        const float angle = i * .28f;
+        const float x = std::cos(angle), y = std::sin(angle);
+        const auto tint = texture::rgba(135, 127, 119, i % 13);
+        for (unsigned j = 0; j < 4; ++j) {
+            const float u = j % 2, v = j / 2;
+            const float a = 2 * u - 1, b = 2 * v - 1;
+            assert(immediate::write(mesh, i * 4 + j,
+                {a * x - b * y, a * y + b * x, .02f * a, tint, 1.f - u, v}));
+        }
+    }
+    std::vector<uint32_t> pixels(width * height);
+    for (unsigned samples : {1u, 2u, 4u}) {
+        auto scene = makeScene({width, height, samples}, nullptr, Output::CompareRGB);
+        for (unsigned blend : {1u, 2u}) {
+            d.blend = blend;
+            for (float projection : {0.f, -.01f}) {
+                d.projection[4] = projection;
+                SceneStats stats;
+                assert(scene && begin(*scene) && encode(*scene, mesh, d, f.ram));
+                assert(finish(*scene, stats, pixels));
+                assert(pixels[(height / 2) * width + width / 2] & 0xffffff);
+                // Timings vary across hardware. Gate on RGB and report
+                // GPU cost independently, with no display or game input.
+                if (fullSize && std::getenv("RISING_SUN_STRESS_4X"))
+                    std::fprintf(stderr, "overdraw %ux%u layers=%u msaa=%u blend=%u projection=%.2f "
+                                "optimized_us=%u reference_us=%u changed_rgb=%u\n",
+                                width, height, layers, samples, blend, projection,
+                                stats.optimizedUs, stats.generalUs, stats.changedRGB);
+                assert(stats.flatFogQuads == layers && stats.replayDraws && !stats.changedRGB);
+            }
+        }
+    }
+}
+
+// Fixed GPU intervals exercise the real decision path without depending
+// on the test device's speed, display timestamps or any game assets.
+void loadRecovery() {
+    for (unsigned rate : {60u, 90u, 120u}) {
+        ViewHistory history;
+        unsigned tick = 0;
+        auto frame = [&](unsigned us, bool shared = false) {
+            history.start(++tick, rate);
+            history.timing(us, 0);
+            history.moves.emplace_back();
+            history.history.accepted = history.history.attempted = 8;
+            return history.finish(true, false, shared);
+        };
+        assert(!frame(6000));
+        assert(frame(6000) == enhanced::motion::extraViews(rate));
+        for (unsigned peak : {34000u, 75000u, 160000u}) {
+            for (int i = 0; i < 8; ++i)
+                assert(!frame(peak));
+            // A couple of fast completions between heavy ones must
+            // not bring the extra frames back too early.
+            assert(!frame(6000) && !frame(6000) && !frame(peak));
+            for (int i = 0; i < 3; ++i)
+                assert(!frame(6000));
+            assert(frame(6000) == enhanced::motion::extraViews(rate));
+        }
+        assert(!frame(90000));
+        for (int i = 0; i < 4; ++i)
+            assert(!frame(21000, true));
+        assert(!frame(18000, true));
+        assert(!frame(18000, true));
+        assert(!frame(18000, true));
+        assert(frame(18000, true) == unsigned(rate == 60));
+        if (rate == 60) {
+            history.timing(34000, 1, true);
+            for (int i = 0; i < 6; ++i)
+                assert(!frame(6000, true));
+        } else {
+            for (int i = 0; i < 4; ++i)
+                frame(6000);
+        }
+        assert(frame(6000) == enhanced::motion::extraViews(rate));
+        history.start(tick + 20, rate);
+        assert(!history.singles.front());
+    }
+}
+
+void stress() {
+    flatFogComparison();
+    smokeOverdraw(false);
+    // The smaller grid missed a one-pixel difference in additive
+    // coverage at 2x MSAA. Keep both sizes in the ordinary suite.
+    smokeOverdraw(true);
+    loadRecovery();
+}
+
 void fogBudget() {
     // At Guadalcanal's mounted gun the fogged batches contain a few
     // hundred quads and a single scene can cost more than 15 ms.

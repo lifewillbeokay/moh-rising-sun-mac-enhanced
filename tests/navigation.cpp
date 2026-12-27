@@ -718,6 +718,82 @@ void advance() {
     assert(buddies::counters.advances == 1 && !buddies::counters.investigations);
 }
 
+void mountedYield() {
+    TacticsFixture f;
+    auto m = f.m;
+    m.putWord(Player + 0xd44, 0x10008000);
+    assert(!f.aim(2) && !f.aim(2.5f)); // mounted flag alone is insufficient
+    m.putWord(Player + 0xe98, Move);
+    assert(!f.aim(3) && f.aim(3.5f)); // sighted without the on-foot aim bit
+    f.visibility(true);
+    assert(!m.word(Buddy + 0x40));
+    f.combat();
+    for (auto [field, value] : std::initializer_list<std::pair<Address, unsigned>>{
+             {Ally + 0x378, Cover}, {Ally + 0x1ec, 2}, {Ally + 0x360, Enemy},
+             {Ally + 0xb8, Script}, {Buddy + 0x24, 0}, {Ally + 0x37c, Cover}}) {
+        auto old = m.word(field);
+        m.putWord(field, value);
+        assert(!f.aim(4) && !f.aim(4.5f));
+        m.putWord(field, old);
+    }
+    assert(!f.aim(5) && f.aim(5.5f));
+    f.visibility(false);
+    assert(m.word(Buddy + 0x40) && f.move());
+    assert(!buddies::blocks({0, 0, 11.2f}, {0, 1, 0}, read(m, Result), 5.5f));
+}
+
+void mountedChase() {
+    TacticsFixture f;
+    auto m = f.m;
+    f.combat();
+    f.cover();
+    m.putWord(Ally + 0xd8, 1);
+    m.putWord(Enemy + 12, Script + 64);
+    m.put(Enemy + 0x730, 15);
+    write(m, Enemy + 0x30, {28, 12, 12});
+    auto chase = [&](unsigned kind = 1, Address script = Script + 64) {
+        auto &cpu = f.cpu;
+        cpu.pc = cpu.lr = buddies::Chase;
+        cpu.gpr[3] = Ally;
+        cpu.gpr[29] = kind;
+        cpu.gpr[30] = script;
+        bool declined = buddies::intercept(cpu);
+        assert(cpu.pc == (declined ? buddies::ChaseResult : buddies::Chase));
+        assert(cpu.pc == cpu.lr && cpu.gpr[3] == (declined ? 0 : Ally));
+        return declined;
+    };
+    assert(buddies::boundary(buddies::Chase) && !dispatch::routed(buddies::Chase));
+    assert(!chase()); // live target on foot
+    m.putWord(Player + 0xd44, 0x10008000);
+    assert(!chase());
+    m.putWord(Player + 0xe98, Move);
+    assert(!chase(0) && !chase(1, Script));
+    for (auto [field, value] : std::initializer_list<std::pair<Address, unsigned>>{
+             {Ally + 0xd8, 0}, {Ally + 0xb8, Script}, {Ally + 0x378, Cover}, {Player + 0xd44, 0x8200},
+             {Ally + 0x1ec, 2}, {Enemy + 0x730, 0}, {Enemy + 0x598, 0x01040000},
+             {Stack + 36, 0}, {Ally + 0x360, Enemy}}) {
+        auto old = m.word(field);
+        m.putWord(field, value);
+        assert(!chase());
+        m.putWord(field, old);
+    }
+    write(m, Enemy + 0x30, {20, 0, 10});
+    assert(!chase());
+    write(m, Enemy + 0x30, {28, 12, 12});
+    const auto before = f.ram;
+    assert(chase() && f.ram == before && buddies::counters.advances == 1);
+    m.putWord(Ally + 0xd8, 0);
+    m.putWord(Ally + 0xd4, 1);
+    write(m, Ally + 0xc0, {10, 0, 10});
+    assert(!chase()); // hidden enemy moved away, last seen nearby
+    write(m, Ally + 0xc0, {28, 12, 12});
+    write(m, Enemy + 0x30, {10, 0, 10});
+    f.scoreGap(1.2f, 2); // combat entry repeats the previous follow sample
+    assert(chase()); // repeat chase of a lost distant threat
+    m.putWord(Ally + 0xd4, 0);
+    assert(!chase());
+}
+
 void pursuitGuards() {
     TacticsFixture f;
     auto m = f.m;
@@ -1560,6 +1636,10 @@ int main(int argc, char **argv) {
         lostSight();
     else if (test == "pursuit")
         pursuit();
+    else if (test == "mounted-yield")
+        mountedYield();
+    else if (test == "mounted-chase")
+        mountedChase();
     else if (test == "advance")
         advance();
     else if (test == "pursuit-guards")

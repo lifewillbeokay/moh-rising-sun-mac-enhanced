@@ -164,6 +164,13 @@ int main(int argc, char **argv) {
         assert(Options::fitWindow(640, 448, 2) == 1);
         assert(Options::fitWindow(8000, 6000, 0) == MaxScale);
         assert(Options::fitWindow(NAN, 900, 2) == DefaultScale);
+        for (int i = 0; i < Options::DisplayRows; ++i)
+            assert(displayHelp(i).length && [panel row:i].count == 2);
+        assert([[panel row:Options::PersistentBodies][1] isEqual:@"Off"]);
+        panel->options.row = Options::PersistentBodies;
+        [panel choose];
+        assert(!current.persistentBodies && !panel->nextDirectRenderer);
+        assert([[panel row:Options::PersistentBodies][1] isEqual:@"On · Direct only"]);
         panel->options.row = Options::Anisotropy;
         assert([[panel row:Options::Anisotropy][1] isEqual:@"Original"]);
         for (int i = 1; i <= 5; ++i) {
@@ -179,6 +186,7 @@ int main(int argc, char **argv) {
         assert([[panel row:Options::Renderer][1] isEqual:@"Reference"]);
         [panel choose];
         assert([[panel row:Options::Renderer][1] isEqual:@"Direct · Experimental"]);
+        assert([[panel row:Options::PersistentBodies][1] isEqual:@"On"]);
         assert(!current.directRenderer && current.presentation == 3 && current.motionEpoch == 0);
         panel->options.row = Options::SmoothMotion;
         [panel choose]; // A subsequent settings write must keep the pending choice.
@@ -187,6 +195,7 @@ int main(int argc, char **argv) {
         configure(next);
         smoke.testing = true;
         configure(smoke);
+        assert(!smoke.persistentBodies && next.persistentBodies);
         assert(!smoke.directRenderer && next.directRenderer && next.input.native && next.presentation == 0);
         assert(current.motionEpoch == 1);
         [panel choose];
@@ -200,7 +209,7 @@ int main(int argc, char **argv) {
         Session reverted;
         configure(reverted);
         [defaults removeObjectForKey:@"EnhancedSettings"];
-        assert(!reverted.directRenderer);
+        assert(!reverted.directRenderer && reverted.persistentBodies);
 
         // Preserve interpolation for the former fixed 60 FPS option, but
         // keep it off for Independent. Only benchmark runs retain modes 1 and 2.
@@ -222,6 +231,7 @@ int main(int argc, char **argv) {
 
         // The JIT chooses once per process, after the launch settings are installed.
         play::session = &next;
+        assert(eagl::persistentBodies());
         assert(eagl::directPlay() == (std::string_view(argv[1]) == "direct"));
         play::session = nullptr;
     }
