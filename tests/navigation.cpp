@@ -162,7 +162,9 @@ struct BuddyFixture : Fixture {
         write(m, Player + 0x11d0, {0, 0, 11.2f});
         write(m, Player + 0x11b0, {0, 1, 0});
         write(m, Ally + 0x30, {0, 2, 10});
-        write(m, Soldier + 0x1040, {0, 2, 11});
+        m.put(Soldier + 0xffc, 0.30f);
+        write(m, Soldier + 0x1000, {0, 2, 10.3f});
+        write(m, Soldier + 0x1040, {0, 2, 10.9f});
         m.putWord(Stack + 0x14, 0x800e52e0);
         cpu.gpr[1] = Stack;
     }
@@ -1096,6 +1098,94 @@ void recovery() {
     recoveryEnabled = true;
 }
 
+// Mirror the two branches in WalkAStarPath. A stale area mesh may still
+// offer an apparent detour after the world underneath a soldier unloads.
+void groundRecovery() {
+    BuddyFixture f;
+    auto m = f.m;
+    constexpr Address path = Ally + 0x230, move = Ally + 0x1b0, body = Ally + 0x20;
+    f.cpu.gpr[31] = path;
+    m.putWord(path + 8, A);
+    m.putWord(path + 0x1c, body);
+    m.putWord(path + 0x20, move);
+    m.putWord(path + 0x80, B);
+    m.putWord(path + 0xb4, 1);
+    m.putWord(path + 0xa0, 2);
+    m.put(path + 0x94, 1);
+    m.put(path + 0x9c, 16);
+    m.put(Ally + 0x730, 15);
+    m.putWord(Ally + 0x598, 0x02040000);
+    m.putWord(Ally + 0x594, 2); // ongoing order
+    m.putWord(Soldier + 0x15a8, Ally);
+    m.putWord(Soldier + 0x294, 1);
+    m.putWord(Soldier + 0x298, 1);
+    m.putWord(Soldier + 0x2a0, 1);
+    write(m, path + 0x70, {8, 2, 10});
+    write(m, move + 16, {4, 2, 10});
+    m.put(AIClock, 0.05f);
+    counters = {};
+    const auto before = f.ram;
+    for (auto pc : {Walk, Walk3D})
+        assert(!f.at(pc) && f.cpu.pc == pc);
+    assert(counters.groundSkips == 2 && f.ram == before);
+
+    // Support returns within this attempt. A low wall to the right
+    // still calls for a genuine sidestep to the left.
+    m.putWord(Soldier + 0x2a0, 0);
+    scenery_fixture::wall(m, 0.45f, -1, 0.45f, 2.1f, 9, 12);
+    assert(!f.at(Walk) && m.number(move + 20) > 2);
+    assert(counters.groundSkips == 2);
+    write(m, move + 16, {4, 2, 10});
+    m.putWord(Soldier + 0x2a0, 1);
+    groundRecoveryEnabled = false;
+    assert(!f.at(Walk) && m.number(move + 20) > 2);
+    groundRecoveryEnabled = true;
+    write(m, move + 16, {4, 2, 10});
+    // Cross-cell progress still reaches the guest retry after four misses.
+    f.cpu.fpr[1] = 16;
+    assert(f.at(Progress) && f.cpu.pc == 0x800eab00);
+    assert(!f.at(Walk) && m.number(move + 20) == 2);
+    assert(f.at(Progress) && f.cpu.pc == 0x800eab3c && counters.retries == 1);
+
+    // Same-cell walks also keep deadlines, the requested position and
+    // the guest's arrival and crossing paths, even on prolonged misses.
+    m.putWord(Ally + 0x598, 0x01040000);
+    m.putWord(path + 0x80, A);
+    write(m, path + 0x70, {4, 2, 10});
+    for (unsigned i = 1; i <= 4; ++i) {
+        m.put(AIClock, i);
+        assert(f.at(Walk) == (i == 4));
+        assert(m.number(path + 0x94) == i + 1 && m.number(move + 20) == 2);
+        assert(m.word(Ally + 0x594) == 2 && m.number(path + 0x70) == 4);
+    }
+    assert(f.cpu.pc == 0x800eac10 && counters.groundSkips == 5 && counters.retries == 2);
+    m.putWord(path + 0xa0, 2);
+    write(m, path + 0x70, {0, 2, 10});
+    assert(!f.at(Walk) && f.cpu.pc == Walk && counters.groundSkips == 5);
+    m.putWord(path + 0xb4, 2);
+    assert(!f.at(Progress) && !f.at(Walk) && counters.groundSkips == 5);
+
+    // Reject malformed, stale or inapplicable flags and mismatched owners.
+    assert(missingGround(m, Ally, body, move));
+    assert(!missingGround(m, Ally, Body, move) && !missingGround(m, Ally, body, Move));
+    auto ignore = [&](Address field, unsigned value) {
+        const auto original = m.word(field);
+        m.putWord(field, value);
+        assert(!missingGround(m, Ally, body, move));
+        m.putWord(field, original);
+    };
+    ignore(Ally + 8, 0x81800000 - 0x15a8);
+    ignore(Ally + 0x730, 0);
+    ignore(Ally + 0x598, 0x02070000);
+    ignore(Soldier + 0x15a8, Enemy);
+    for (Address offset : {0x220, 0x228, 0x238})
+        ignore(Soldier + offset, 1);
+    for (Address offset : {0x294, 0x298, 0x2a0}) {
+        ignore(Soldier + offset, 0);
+        ignore(Soldier + offset, 2);
+    }
+}
+
 void pathClearance() {
     BuddyFixture f;
     auto m = f.m;
@@ -1218,6 +1308,73 @@ void barriers() {
     write(m, Move + 16, goal);
     steer(Mesh{m}, A, {0.2f, 2, 10}, Move + 16, 2, Ally);
     assert(xy(read(m, Move + 16), goal) == 0);
+}
+
+void torsoClearance() {
+    BuddyFixture f;
+    auto m = f.m;
+    const Point a{0, 2, 10}, b{2, 2, 10};
+    // The endpoints and the lower sphere clear this suspended panel.
+    scenery_fixture::wall(m, 1, 1, 1, 3, 10.75f, 11.50f);
+    assert(scenery::clearPath(m, a, b));
+    assert(!clearDetour(m, Ally, a, b) && !clearDetour(m, Ally, b, a));
+    torsoEnabled = false;
+    assert(clearDetour(m, Ally, a, b));
+    torsoEnabled = true;
+    m.putWord(Ally + 0x598, 0x02040000);
+    assert(!clearDetour(m, Ally, a, b));
+    // Preserve non-soldier movement and pass-through materials.
+    m.putWord(Ally + 0x598, 0x02070000);
+    assert(clearDetour(m, Ally, a, b));
+    m.putWord(Ally + 0x598, 0x01040000);
+    scenery_fixture::wall(m, 1, 1, 1, 3, 10.75f, 11.50f, 2);
+    assert(clearDetour(m, Ally, a, b));
+
+    // A lintel clears the same soldier on level ground, but the climb
+    // reaches it. A lower pose can pass underneath in either direction.
+    const Point high{2, 2, 10.6f};
+    scenery_fixture::wall(m, 1, 1, 1, 3, 11.35f, 11.50f);
+    assert(clearDetour(m, Ally, a, b));
+    assert(!clearDetour(m, Ally, a, high) && !clearDetour(m, Ally, high, a));
+    m.put(Soldier + 0x1048, 10.6f);
+    assert(clearDetour(m, Ally, a, high) && clearDetour(m, Ally, high, a));
+
+    // The scaled width, not the one-unit upper volume, determines grazing.
+    scenery_fixture::wall(m, 1, 2.27f, 1, 3, 10.75f, 11.50f);
+    m.put(Soldier + 0x1048, 10.9f);
+    assert(!clearDetour(m, Ally, a, b));
+    m.put(Soldier + 0xffc, .255f);
+    m.put(Soldier + 0x1008, 10.255f);
+    m.put(Soldier + 0x1048, 10.765f);
+    assert(clearDetour(m, Ally, a, b));
+    m.put(Soldier + 0x1048, NAN);
+    assert(!clearDetour(m, Ally, a, b));
+    m.putWord(Ally + 8, 0x81800000 - 0x1040);
+    assert(!clearDetour(m, Ally, a, b));
+}
+
+void torsoMovement() {
+    BuddyFixture f;
+    auto m = f.m;
+    auto &o = buddies::squad.observe(Ally, 0, 1, f.session.motionEpoch);
+    const Point actor{0, 2, 10}, player{0, 0, 10}, goal{4, 2, 10};
+    // Pick the opposite side. Revalidate even after selection in case a
+    // compartment streams in before the delayed retreat.
+    scenery_fixture::wall(m, -0.6f, 1, -0.6f, 3, 10.75f, 11.50f);
+    assert(!f.aim(1) && f.aim(1.5f));
+    f.visibility(false);
+    assert(m.word(Buddy + 0x40) && o.destination.x > 0);
+    scenery_fixture::wall(m, 0.6f, 1, 0.6f, 3, 10.75f, 11.50f);
+    m.put(AIClock, 1.6f);
+    assert(!f.move() && !o.until);
+
+    // The initial sidestep is clear, but neither return leg is safe.
+    scenery_fixture::wall(m, 0.5f, -5, 0.5f, 5, 10.75f, 11.50f);
+    write(m, Move + 16, goal);
+    steer(Mesh{m}, A, actor, Move + 16, 2, Ally);
+    assert(distance(read(m, Move + 16), goal) == 0);
+    Point out;
+    assert(stepAside(Mesh{m}, A, player, {-0.6f, 0, 10}, out, Ally) == RetreatResult::Blocked);
 }
 
 void rampCorner() {
@@ -1979,6 +2136,8 @@ int main(int argc, char **argv) {
         retreat();
     else if (test == "recovery")
         recovery();
+    else if (test == "ground-recovery")
+        groundRecovery();
     else if (test == "path-clearance")
         pathClearance();
     else if (test == "horizontal-arrival")
@@ -1987,6 +2146,10 @@ int main(int argc, char **argv) {
         crowd();
     else if (test == "barriers")
         barriers();
+    else if (test == "torso-clearance")
+        torsoClearance();
+    else if (test == "torso-movement")
+        torsoMovement();
     else if (test == "ramp")
         rampCorner();
     else if (test == "mirrored")

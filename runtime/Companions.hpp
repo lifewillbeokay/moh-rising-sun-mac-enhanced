@@ -85,7 +85,6 @@ inline bool sidestep(Memory m, Observation &o, Point player, float now, bool ret
         return false;
     const auto net = mesh.network(start);
     const float dx = (actor.x - player.x) / gap, dy = (actor.y - player.y) / gap;
-    const float radius = navigation::soldierRadius(m, o.ai);
     for (float length : {1.35f, 1.05f, 1.75f}) {
         Point choice{};
         float best = -1;
@@ -105,7 +104,7 @@ inline bool sidestep(Memory m, Observation &o, Point player, float now, bool ret
                 mesh.locate(p, net) != goal)
                 continue;
             const float room = navigation::freeSpace(m, o.ai, actor, p, now);
-            if (room < 0 || room <= best || !scenery::clearPath(m, actor, p, radius))
+            if (room < 0 || room <= best || !navigation::clearDetour(m, o.ai, actor, p))
                 continue;
             choice = p;
             best = room;
@@ -569,7 +568,7 @@ template <class Guest> bool intercept(Guest &cpu) {
         // a new occupant cannot be walked through on a stale reservation.
         const auto actor = navigation::read(m, ai + npc::Position);
         if (navigation::freeSpace(m, ai, actor, o.destination, now) < 0 ||
-            !scenery::clearPath(m, actor, o.destination, navigation::soldierRadius(m, ai))) {
+            !navigation::clearDetour(m, ai, actor, o.destination)) {
             o.until = 0;
             return false;
         }

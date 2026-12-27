@@ -1051,6 +1051,7 @@ int run(const std::vector<fs::path> &discs, const Options &options) {
         enhanced::navigation::counters = {};
         enhanced::navigation::retreatEnabled = !std::getenv("RISING_SUN_ORIGINAL_RETREAT");
         enhanced::navigation::recoveryEnabled = !std::getenv("RISING_SUN_ORIGINAL_RECOVERY");
+        enhanced::navigation::groundRecoveryEnabled = !std::getenv("RISING_SUN_ORIGINAL_GROUND_RECOVERY");
         enhanced::navigation::routesEnabled = !std::getenv("RISING_SUN_ORIGINAL_ROUTES");
         enhanced::play::session = &desktop;
     }
@@ -1328,8 +1329,8 @@ int run(const std::vector<fs::path> &discs, const Options &options) {
                          enhanced::probes::counters.lower, enhanced::probes::counters.mixed,
                          enhanced::cover::counters.checked, enhanced::cover::counters.rejected);
             const auto &ai = enhanced::navigation::counters;
-            std::fprintf(stderr, "[navigation] walks=%u retreats=%u retries=%u crossings=%u\n",
-                         ai.walks, ai.retreats, ai.retries, ai.crossings);
+            std::fprintf(stderr, "[navigation] walks=%u retreats=%u retries=%u crossings=%u groundSkips=%u\n",
+                         ai.walks, ai.retreats, ai.retries, ai.crossings, ai.groundSkips);
         }
         if (enhanced::native::engine::measure) {
             const auto &n = enhanced::native::engine::counters;

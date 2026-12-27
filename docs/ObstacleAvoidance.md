@@ -8,9 +8,13 @@ the translated game module and the save format stay unchanged.
 
 1. **Walk around solid scenery.** A stalled walker compares left and right
    within the current walkable cell. It checks the full sidestep and up to
-   0.75 units of the next stride toward the goal. The lower body sweeps
-   against loaded world triangles and ordinary static boxes, including
-   rotated boxes. Walkable slopes and pass-through surfaces stay available.
+   0.75 units of the next stride toward the goal. Soldiers sweep both the
+   lower body and torso against loaded world triangles and ordinary static
+   boxes, including rotated boxes. Both sweeps use the scaled lower sphere's
+   width and follow the floor grade. The vertical distance between the two
+   current world sphere centers sets the torso offset. The same check runs
+   when a buddy picks a sidestep and when the game requests that point.
+   Walkable slopes and pass-through surfaces stay available.
    If neither side clears, the original route and retry remain in control.
 2. **Give squadmates room.** Check the segment against other actors and
    companions' short-lived destinations. Allow a crowded soldier to move
@@ -47,6 +51,9 @@ done
 The fixtures cover mirrored barriers at 30 and 60 Hz, corners, gaps between
 cells, crowded starts, reservations, failed retries, floor probes, overlapping
 wall and prop hits, low cover, adjusted soldier sizes and scripted choices.
+A raised panel test exercises both the first step and the return leg. A
+second test changes the floor grade, body height and shoulder clearance.
+Set `RISING_SUN_ORIGINAL_TORSO=1` to compare against lower-body sweeps alone.
 For a comparison, launch with `RISING_SUN_ORIGINAL_PROBES=1` or
 `RISING_SUN_ORIGINAL_COVER_CLEARANCE=1` to disable that adjustment.
 The smoke log's `[collision]` line counts lower-ray corrections, mixed-hit
@@ -81,3 +88,14 @@ data. Of 109 previous sidesteps that intersected a solid, 57 found a
 clear detour and 52 retained the original movement objective. These
 counts describe candidate choices in the stress test. They do not
 measure how often soldiers get stuck during play.
+
+## Campaign checks for ground and torso clearance
+
+Ten muted, offscreen comparisons used the [audit inputs](AIAudit.md) for
+Pistol Pete, the quick save, both ramp runs, both charge runs, bulldozer
+fire, the pre-outro sweep and the short and extended mounted bursts.
+The 4,794 paired updates matched the pre-sprint build on sampled script
+transitions, player and soldier state, and decision and position hashes.
+The mounted runs logged 88 and 165 skipped turns respectively. Path retries
+stayed at three and seven. The raised panel and returning floor are synthetic
+tests. The mounted replay does not show the missing floor returning.

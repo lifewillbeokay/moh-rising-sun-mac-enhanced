@@ -33,6 +33,11 @@ jump at this check. The game still owns scripted teleports, arrivals and
 failures. A permanently pinned actor can keep retrying. The fix has no
 camera visibility test and never forces an off-screen relocation.
 
+A soldier whose [ground check missed the world](EnemyGround.md) skips
+those optional turns. Enhanced checks the live result again at each
+eligible step. Arrival, scripted crossings, progress checks and the
+four-miss retry keep their usual timing.
+
 **Disconnected areas.** When a destination requires a network crossing,
 search the active directed cell graph and the game's currently registered
 trigger pairs. Dijkstra's algorithm compares estimated full walks through
@@ -64,6 +69,7 @@ to re-enable that change. Use the same checkpoint and inputs for both runs.
 ```sh
 RISING_SUN_ORIGINAL_RETREAT=1 ./scripts/run.sh
 RISING_SUN_ORIGINAL_RECOVERY=1 ./scripts/run.sh
+RISING_SUN_ORIGINAL_GROUND_RECOVERY=1 ./scripts/run.sh
 RISING_SUN_ORIGINAL_ROUTES=1 ./scripts/run.sh
 ```
 

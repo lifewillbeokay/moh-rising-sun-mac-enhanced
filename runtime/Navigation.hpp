@@ -15,8 +15,9 @@ using npc::AreaWalk;
 
 // GR8E69 rev 0. No retained guest pointers or host timers across checkpoint loads.
 inline bool retreatEnabled = true, recoveryEnabled = true, routesEnabled = true;
+inline bool groundRecoveryEnabled = true;
 struct Counters {
-    unsigned walks = 0, retreats = 0, retries = 0, crossings = 0;
+    unsigned walks = 0, retreats = 0, retries = 0, crossings = 0, groundSkips = 0;
 };
 inline Counters counters; // CPU thread only, reported after profiling stops
 
@@ -215,7 +216,7 @@ inline RetreatResult stepAside(const Mesh &mesh, Address start, Point actor, Poi
     const float gap = xy(actor, player);
     if (gap >= 6)
         return RetreatResult::Unsupported;
-    const float now = mesh.m.number(AIClock), foot = soldierRadius(mesh.m, ai);
+    const float now = mesh.m.number(AIClock);
     std::array<Address, 64> queue{start};
     unsigned end = 1;
     float best = -1;
@@ -244,7 +245,7 @@ inline RetreatResult stepAside(const Mesh &mesh, Address start, Point actor, Poi
                 // the guest routes around corners, so check only the landing.
                 const auto from = a == start ? actor : p;
                 if (freeSpace(mesh.m, ai, from, p, now) < 0 ||
-                    !scenery::clearPath(mesh.m, from, p, foot))
+                    !clearDetour(mesh.m, ai, from, p))
                     continue;
                 metDistance = away >= 6;
                 best = score;
@@ -477,8 +478,8 @@ inline void steer(const Mesh &mesh, Address cell, Point actor, Address objective
                 continue;
             const float room = std::min(freeSpace(mesh.m, ai, actor, step, now),
                                         freeSpace(mesh.m, ai, step, next, now));
-            if (room < 0 || room <= best || !scenery::clearPath(mesh.m, actor, step, radius) ||
-                !scenery::clearPath(mesh.m, step, next, radius))
+            if (room < 0 || room <= best || !clearDetour(mesh.m, ai, actor, step) ||
+                !clearDetour(mesh.m, ai, step, next))
                 continue;
             choice = step;
             best = room;
@@ -498,14 +499,14 @@ inline void steer(const Mesh &mesh, Address cell, Point actor, Address objective
         return;
     Point floor = goal;
     if (!floorHeight(mesh, cell, floor) || std::abs(floor.z - goal.z) > 0.1f ||
-        scenery::clearPath(mesh.m, actor, goal, radius))
+        clearDetour(mesh.m, ai, actor, goal))
         return;
 
     // Back up by one body radius, then check a wider turn past the end
     // of the wall. Issue only the first step. Recheck on the next update.
     const auto clear = [&](Point from, Point to) {
         return freeSpace(mesh.m, ai, from, to, now) >= 0 &&
-               scenery::clearPath(mesh.m, from, to, radius);
+               clearDetour(mesh.m, ai, from, to);
     };
     for (float side : {1.f, -1.f}) {
         Point step{actor.x - radius * dx - side * 0.65f * dy,
@@ -517,6 +518,24 @@ inline void steer(const Mesh &mesh, Address cell, Point actor, Address objective
             return;
         }
     }
+}
+
+// A navigation cell can remain enabled after its world collision unloads.
+// DetectGround clears hurtlingBlocked on each check and sets it only on a
+// world miss. Require that result from this walker's live soldier node.
+inline bool missingGround(Memory m, Address ai, Address body, Address move) {
+    using Soldier = npc::SoldierObject;
+    if (!Memory::contains(ai, sizeof(npc::Actor)) || body != ai + offsetof(npc::Object, physics) ||
+        move != ai + offsetof(npc::Object, move) || !(m.number(ai + offsetof(npc::Actor, health)) > 0))
+        return false;
+    const auto team = m.word(ai + npc::Team) >> 16;
+    const auto node = m.word(ai + npc::SceneNode);
+    return (team == 0x0104 || team == 0x0204) && Memory::contains(node, sizeof(Soldier)) &&
+           m.word(node + offsetof(Soldier, aiObject)) == ai &&
+           m.word(node + offsetof(Soldier, hurtlingBlocked)) == 1 &&
+           m.word(node + offsetof(Soldier, gravity)) == 1 && m.word(node + offsetof(Soldier, groundCheck)) == 1 &&
+           !m.word(node + offsetof(Soldier, onGround)) && !m.word(node + offsetof(Soldier, hurtling)) &&
+           !m.word(node + offsetof(Soldier, attached));
 }
 
 template <class Guest> bool recover(Guest &cpu, Memory m) {
@@ -572,6 +591,12 @@ template <class Guest> bool recover(Guest &cpu, Memory m) {
     const auto remaining = m.number(path + offsetof(AreaWalk, commitTime)) - now;
     if ((streak == 2 || streak == 3) && m.word(path + offsetof(AreaWalk, onNetwork)) &&
         remaining > 0.65f && remaining <= 1.001f) {
+        // Suppress only the optional offset. The next eligible step reads
+        // support again. The normal deadlines and RetryPath still run.
+        if (groundRecoveryEnabled && missingGround(m, path - AreaPath, body, move)) {
+            ++counters.groundSkips;
+            return false;
+        }
         Mesh mesh{m};
         if (mesh.valid())
             steer(mesh, m.word(path + offsetof(AreaWalk, currentNode)), actor,

@@ -54,6 +54,29 @@ of world hits, misses and recovery with Enhanced collision probes both
 enabled and disabled. Run `python3 -m unittest discover -s tests -p test_probes.py`
 after building the local module. No saves are required for that test.
 
+## Enhanced walk recovery
+
+[Walk recovery](../runtime/Navigation.hpp) checks the result of the
+soldier's own world test before trying a steering offset. It requires
+a live friendly or enemy soldier, matching physics and locomotion records,
+the scene node's AI backlink, gravity and ground checking. Attached,
+grounded and hurtling soldiers do not qualify. This distinguishes an
+explicit miss from a walk that simply stopped making progress.
+
+A miss skips only the optional detour. The next eligible update reads
+the node again, including after a checkpoint load. Same-cell and cross-cell
+walks retain the normal one-second checks and path retry after four
+misses. Scripts still own their destinations, arrivals and failures.
+This cannot restore unloaded geometry or guarantee progress while it
+remains absent.
+
+The navigation profile counts skipped steering attempts as `groundSkips`.
+For a comparison with the previous steering, set
+`RISING_SUN_ORIGINAL_GROUND_RECOVERY=1` alone. Turning off recovery as a
+whole would also restore the original relocation. The [ground recovery
+test](../tests/navigation.cpp) simulates a missing floor, returning support
+beside a wall, stale actor references, arrival and a scripted crossing.
+
 ## Comparison with other games
 
 The Call of Duty: Black Ops reconstruction in KisakBlack separates
