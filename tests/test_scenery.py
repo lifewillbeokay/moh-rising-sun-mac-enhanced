@@ -24,6 +24,15 @@ class SceneryTests(unittest.TestCase):
     def test_raised_geometry_and_pass_through_materials(self):
         subprocess.run([self.exe, "pose"], check=True)
 
+    def test_clipped_muzzles_in_both_directions_and_clear_openings(self):
+        subprocess.run([self.exe, "muzzle"], check=True)
+
+    def test_oblique_fire_through_shared_triangle_edges(self):
+        subprocess.run([self.exe, "oblique"], check=True)
+
+    def test_bullet_materials_and_incomplete_compartments(self):
+        subprocess.run([self.exe, "bullet-materials"], check=True)
+
     def test_surface_stride_and_trailing_group_bounds(self):
         subprocess.run([self.exe, "limits"], check=True)
 

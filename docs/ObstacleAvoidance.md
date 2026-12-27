@@ -4,7 +4,7 @@ These changes extend [campaign navigation](Navigation.md) for single-player
 GR8E69 revision 0. They run on the game CPU thread. Classic, disc data,
 the translated game module and the save format stay unchanged.
 
-## Four changes
+## Movement and cover
 
 1. **Walk around solid scenery.** A stalled walker compares left and right
    within the current walkable cell. It checks the full sidestep and up to
@@ -36,6 +36,8 @@ the translated game module and the save format stay unchanged.
 
 These checks approximate the soldier with spheres. Moving vehicles,
 weapon tips, limbs and other animated parts can still overlap scenery.
+[Enemy fire checks](#enemy-fire-and-solid-walls) handle the projectile
+separately from the rendered pose.
 
 ## Regression checks
 
@@ -135,3 +137,71 @@ left-stick inputs (relative start, exclusive end, X, Y), otherwise neutral.
 
 Both bridge triggers and the observed mission win occurred on the same
 updates. The runs sample mission flow and do not cover every branch.
+
+## Enemy fire and solid walls
+
+Enhanced checks ordinary enemy soldier projectiles in the solo campaign.
+Two gaps can let a shot bypass the game's collision sweep.
+
+- **The muzzle starts beyond the wall.** At the return from the projectile
+  factory helper (`0x801501a4`), trace from the soldier's body center at
+  barrel height to the launch point. If the barrel crosses a solid wall,
+  start the bullet up to 0.02 units on the near side of the first crossing.
+  The original shot direction, effects, reload and ammo consumption remain
+  under game control. The helper return is observable on ARM64 even when
+  the factory entry is skipped by the optimized execution path.
+- **Two steps meet on the wall.** The original triangle group test can
+  miss both segments when one ends exactly on the plane and the next
+  starts there. On a direct player hit, check the straight segment from
+  the recorded launch to the actual contact. A confirmed solid crossing
+  more than 0.001 units before contact skips the player damage callback.
+  The game's collision handler still consumes the bullet. Subsequent
+  player movement and the shooter's current facing cannot redirect this
+  check.
+
+The two-sided query uses loaded world triangles and the surface's
+shoot-through bit. Walking and visibility flags are independent. Use
+only ordinary, non-swapping triangles with valid materials and a complete
+query. Keep original behavior for props, destructible swaps, thrown
+weapons, vehicle fire, friendly fire, player shots and multiplayer.
+A fixed table identifies in-flight shots by pool record, shooter and
+allocation serials. A restore invalidates the table. Shots already in
+flight at load use the game's own hit checks until new shots are fired.
+The safeguard does not move scripted actors or change a gun animation.
+`RISING_SUN_ORIGINAL_PROBES=1` disables these checks together with the
+earlier collision distance changes for comparisons.
+
+### Reproduction and limits
+
+- The translated test in `tests/probes.cpp` starts a bullet at x = 0.85
+  with a solid wall at x = 0.5. The original path misses. The corrected
+  start at x = 0.48 hits the wall. A second test moves a projectile from
+  1 to 9 past a wall at 5. One continuous sweep hits. Two four-unit steps
+  miss. A synthetic player contact at 13 exercises the original collision
+  callback and verifies the bullet is consumed.
+- `tests/scenery.cpp` checks 32,400 angled crossings over 360 orientations,
+  five approach angles, three depths, two heights and three world offsets.
+  The shared diagonal and triangle interior both block shots. The 10,800
+  clear approaches and second checks of corrected points stay unchanged.
+- A private muted crossfire replay used neutral controls for 100 updates
+  from 12232. For the hit at 12255, a copy of the world query saw a
+  synthetic wall at y = 104 across the shot. Health stayed at 89 with
+  the solid material. With the shoot-through bit set, health fell to 79
+  at 12257, just as in the unobstructed replay. The test supplied a wall
+  only to the final check. It did not alter the level or save.
+- A separate movement audit compared lower and upper body center paths
+  against the starting collision mesh in the 34 windows above. Of 91,076
+  consecutive live enemy-team samples per build, 91,025 had mesh coverage.
+  One background actor outside the navigation network crossed at both
+  heights in both builds. No active walker did. An additional Singapore
+  snapshot showed a soldier already overlapping a corner at a scripted
+  cover point. A simulated barrel towards the player intersected the post.
+  The soldier faced away and no shot from him was observed. These checks
+  cannot detect every change in streamed scenery, limb pose or movement
+  between samples.
+
+The final build matched the pre-sprint baseline across 18,030 updates
+in the 34 muted replay pairs above, including the extended mission win.
+The full runs recorded 180 muzzle checks and 65 direct hit checks. None
+required a correction in those scenes. The positive cases above use
+controlled geometry. The original reported shot remains unconfirmed.

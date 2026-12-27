@@ -83,7 +83,7 @@ struct Triangle {
 };
 // Read both halfwords together in guest order.
 constexpr Address FirstDatabase = 0x802c1bc0, SecondDatabase = 0x802c1bc4;
-constexpr std::uint32_t NegativeFlags = 1u << 31, PassThrough = 2u << 16;
+constexpr std::uint32_t NegativeFlags = 1u << 31, ShootThrough = 1u << 16, PassThrough = 2u << 16;
 static_assert(std::is_standard_layout_v<DatabasePrefix> && sizeof(DatabasePrefix) == 56);
 static_assert(offsetof(DatabasePrefix, tag) == 0 && offsetof(DatabasePrefix, branchCount) == 28);
 static_assert(offsetof(DatabasePrefix, surfaceCount) == 32 && offsetof(DatabasePrefix, surfaces) == 52);

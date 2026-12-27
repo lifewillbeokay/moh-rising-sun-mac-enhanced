@@ -355,7 +355,8 @@ static_assert(std::is_standard_layout_v<Branch> && sizeof(Branch) == 24);
 static_assert(offsetof(Branch, distance) == 12 && offsetof(Branch, front) == 16 && offsetof(Branch, back) == 20);
 
 struct Collision {
-    std::byte gap00[12];
+    Address first, second;
+    float time;
     float depth;
 };
 // The escort hook follows the first contact. Depth-only readers keep their shorter guard.
@@ -365,10 +366,14 @@ struct CollisionContacts {
     Address contacts;
 };
 struct Contact {
-    std::byte data[44];
+    std::byte normal[16];
+    XYZ position;
+    std::byte gap1c[16];
     Address next;
 };
 static_assert(std::is_standard_layout_v<CollisionContacts> && sizeof(CollisionContacts) == 32);
+static_assert(offsetof(Collision, first) == 0 && offsetof(Collision, second) == 4);
+static_assert(offsetof(Contact, position) == 16);
 static_assert(offsetof(CollisionContacts, contacts) == 28);
 static_assert(std::is_standard_layout_v<Contact> && sizeof(Contact) == 48);
 static_assert(offsetof(Contact, next) == 44);

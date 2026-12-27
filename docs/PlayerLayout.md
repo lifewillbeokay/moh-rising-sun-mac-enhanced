@@ -35,6 +35,18 @@ Global addresses come from `config/GR8E69/shell_GameSettings.json`,
 starts 16 bytes into the animated-object factory. The ordinary projectile
 pool starts 32 bytes into the object referenced by the bullet factory pointer.
 
+### Enemy projectile starts
+
+At the ordinary factory return, the projectile's collision class is at
+`+0x40`. `CProjectileBullet::Init` sets the current and previous positions
+at `+0x50` and `+0x60`, the forward vector at `+0x80` and the transform
+translation at `+0xa0`. The world collision line starts with identical
+endpoints at `+0x170` and `+0x180`. A local translated factory check and
+a live crossfire trace verified those five positions against the caller's
+start point. The forward vector can differ slightly because Init normalizes
+it again. [Enemy fire checks](ObstacleAvoidance.md#enemy-fire-and-solid-walls)
+require all five copies to agree before moving the projectile.
+
 ## Limits and checks
 
 Each prefix preserves the extent already checked by Enhanced. For example,
