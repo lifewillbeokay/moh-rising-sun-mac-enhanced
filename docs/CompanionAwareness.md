@@ -14,8 +14,8 @@ targeting. The missing step is a turn after hearing a credible shooter.
 - In slot 5, firing the mounted gun at 8563–8592 kills `75_04` at 8566.
   At 8653, Gunny hears `36_06` at 28.95 units, 178° behind him. A type 1
   report sourced by Gunny ranks higher (2.50 versus 2.07), giving no
-  useful direction to the shooter. The follow walk filter runs only when
-  the player is on foot, so that filter does not explain this case.
+  useful direction to the shooter. The walk filter also runs with a validated mounted camera. It can
+  decline a distant walk while leaving a turn available.
 
 The [game's noise handler][noise] checks hearing and team before creating
 a type 6 report. It passes the source's walkable-network membership in
@@ -127,3 +127,21 @@ the AI samples independently of that log.
 [turn]: https://github.com/kyleckroeger/moh-rising-sun-decomp/blob/0d49bf5cbf8bfd32357a7289de50552b5c204963/src/scene/anim_obj.cpp#L251-L275
 [cod]: https://github.com/SwagSoftware/KisakBlack/blob/c2091160254ae56a16a296a0b2d49492362286d2/src/game/actor_threat.cpp#L196-L232
 [mohaa]: https://github.com/openmoh/openmohaa/blob/main/code/fgame/actor.cpp#L8876-L8938
+
+## Validating an investigation and a turn
+
+The walk filter and the turn share the same checks for a used slot owned
+by this listener, a valid network word, finite coordinates and score, a
+recent report and a live enemy soldier still linked to the source script.
+If validation fails, Enhanced leaves the original walk decision alone.
+The two actions have different timing. The guest issues a sound event
+before it sets the reacted flag. A walk can be considered during that
+event. A turn requires a reacted primary report and the existing attack
+and visibility checks. Neither action writes a target or changes hearing.
+
+In muted offscreen replays at 1×, the [audit](AIAudit.md) crossfire, ramp
+with aim, early mounted burst and long delayed burst matched the baseline
+for 1,750 updates. The comparison covered controls, script state changes,
+player pose and health, actor samples and living counts. Synthetic cases
+cover both valid network values, malformed words, stale and detached
+sources, mismatched owners and nonfinite data.

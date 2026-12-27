@@ -39,54 +39,73 @@ inline bool idle(Memory m, Address ai, Address p) {
            !m.word(ai + offsetof(npc::SoldierAI, cover.coverScript));
 }
 
-// Only a live enemy firing on this buddy can corroborate an existing sound.
-// Never acquire a target, expose its position to the buddy, or manufacture LOS.
-inline bool incoming(Memory m, Address ai, Address slot) {
-    const auto from = navigation::read(m, ai + npc::Position);
-    const auto report = navigation::read(m, slot + offsetof(Slot, threat.position));
-    const float range = m.number(ai + offsetof(npc::Object, fieldOfViewListRange));
-    const float gap = navigation::distance(from, report);
-    // ScoreInitialThreat adds a small distance bonus. Compare remaining
-    // priority to the initial value to reject reports older than about
-    // 45 AI updates, allowing a hit reaction to finish before turning.
-    const float base = m.word(slot + offsetof(Slot, threat.directed)) ? 6.f : 2.f;
-    const float initial = base + std::min(gap * gap, 10000.f) * 0.0001f;
-    const float score = m.number(slot + offsetof(Slot, score));
-    if (!(std::isfinite(range) && gap <= range && score >= initial - 0.45f))
-        return false;
-    const auto source = m.word(slot + offsetof(Slot, threat.source));
-    if (!Memory::contains(source, sizeof(layout::script::Object)) ||
-        m.word(source + layout::script::Identity) == ~0u)
-        return false;
-    auto actor = m.word(npc::FirstActor);
-    for (unsigned i = 0; actor && i < 128; ++i, actor = m.word(actor + npc::NextGlobal)) {
-        if (!Memory::contains(actor, npc::IdentityEnd))
-            return false;
-        if (m.word(actor + npc::ScriptObject) != source)
-            continue;
-        return (m.word(actor + npc::Team) >> 16) == 0x0204 && Memory::contains(actor, sizeof(npc::Actor)) &&
-               m.number(actor + offsetof(npc::Actor, health)) > 0 && m.word(actor + offsetof(npc::Object, visible)) &&
-               m.word(actor + offsetof(npc::Object, targetAI)) == ai && !m.word(actor + offsetof(npc::Object, nonAI)) &&
-               navigation::distance(navigation::read(m, actor + npc::Position), report) <= 2.f;
-    }
-    return false;
-}
-
 inline bool activeReport(Memory m, Address slot) {
-    // MakeNoise passes IsPointOnNetwork as a 32-bit flag. Both on- and
-    // off-network reports are audible. Reject malformed records.
+    // MakeNoise passes IsPointOnNetwork as a word. Both values are audible.
     const float score = m.number(slot + offsetof(Slot, score));
     return m.word(slot + offsetof(Slot, used)) == 1 && std::isfinite(score) && score > 0 &&
-           m.word(slot + offsetof(Slot, threat.directed)) <= 1;
+           m.word(slot + offsetof(Slot, threat.directed)) <= 1 &&
+           navigation::read(m, slot + offsetof(Slot, threat.position)).valid();
 }
 
-inline Address gunfire(Memory m, Address ai) {
+inline Address topReport(Memory m, Address ai) {
     const auto top = m.word(ai + offsetof(npc::SoldierAI, threats.mostImportant));
     const Address first = ai + offsetof(npc::SoldierAI, threats.slots);
     if (top - first >= sizeof(npc::ThreatEvaluation::slots) || (top - first) % sizeof(Slot) ||
         m.word(ai + offsetof(npc::SoldierAI, threats.owner)) != ai ||
         m.word(ai + offsetof(npc::SoldierAI, threats.script)) != m.word(ai + npc::ScriptObject) ||
-        !activeReport(m, top) || m.word(top + offsetof(Slot, reacted)) != 1)
+        !activeReport(m, top))
+        return 0;
+    return top;
+}
+
+// Call with an active slot belonging to this listener. ReactToThreat sets
+// reacted after the walk decision, so only a later turn requires that bit.
+inline Address gunfireSource(Memory m, Address ai, Address slot) {
+    if (m.word(slot + offsetof(Slot, threat.type)) != 6)
+        return 0;
+    const auto from = navigation::read(m, ai + npc::Position);
+    const auto report = navigation::read(m, slot + offsetof(Slot, threat.position));
+    const float gap = navigation::distance(from, report);
+    // Allow about 45 updates of score decay while the soldier finishes a hit.
+    const float base = m.word(slot + offsetof(Slot, threat.directed)) ? 6.f : 2.f;
+    const float initial = base + std::min(gap * gap, 10000.f) * 0.0001f;
+    const float score = m.number(slot + offsetof(Slot, score));
+    if (!std::isfinite(gap) || score < initial - 0.45f)
+        return 0;
+    const auto source = m.word(slot + offsetof(Slot, threat.source));
+    if (!Memory::contains(source, sizeof(layout::script::Object)) ||
+        m.word(source + layout::script::Identity) == ~0u)
+        return 0;
+    auto actor = m.word(npc::FirstActor);
+    for (unsigned i = 0; actor && i < 128; ++i, actor = m.word(actor + npc::NextGlobal)) {
+        if (!Memory::contains(actor, npc::IdentityEnd))
+            return 0;
+        if (m.word(actor + npc::ScriptObject) != source)
+            continue;
+        if ((m.word(actor + npc::Team) >> 16) != 0x0204 || !Memory::contains(actor, sizeof(npc::Actor)) ||
+            !(m.number(actor + offsetof(npc::Actor, health)) > 0))
+            return 0;
+        return actor;
+    }
+    return 0;
+}
+
+// Turning additionally requires a shooter still firing on this buddy.
+inline bool incoming(Memory m, Address ai, Address slot) {
+    const auto actor = gunfireSource(m, ai, slot);
+    if (!actor)
+        return false;
+    const auto report = navigation::read(m, slot + offsetof(Slot, threat.position));
+    const float range = m.number(ai + offsetof(npc::Object, fieldOfViewListRange));
+    return std::isfinite(range) && navigation::distance(navigation::read(m, ai + npc::Position), report) <= range &&
+           m.word(actor + offsetof(npc::Object, visible)) && m.word(actor + offsetof(npc::Object, targetAI)) == ai &&
+           !m.word(actor + offsetof(npc::Object, nonAI)) &&
+           navigation::distance(navigation::read(m, actor + npc::Position), report) <= 2.f;
+}
+
+inline Address gunfire(Memory m, Address ai) {
+    const auto top = topReport(m, ai);
+    if (!top || m.word(top + offsetof(Slot, reacted)) != 1)
         return 0;
     const auto type = m.word(top + offsetof(Slot, threat.type));
     if (type == 6)
@@ -97,6 +116,7 @@ inline Address gunfire(Memory m, Address ai) {
         !(navigation::distance(navigation::read(m, top + offsetof(Slot, threat.position)),
                                navigation::read(m, ai + npc::Position)) <= 2.f))
         return 0;
+    const Address first = ai + offsetof(npc::SoldierAI, threats.slots);
     Address best = 0;
     float score = 0;
     for (Address slot = first; slot < first + sizeof(npc::ThreatEvaluation::slots); slot += sizeof(Slot)) {
