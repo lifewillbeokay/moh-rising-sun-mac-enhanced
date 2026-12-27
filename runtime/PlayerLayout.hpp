@@ -253,7 +253,9 @@ struct Projectile {
     std::uint32_t shot, targets[2];
 };
 struct HitPrefix {
-    std::byte beforeCount[0x14];
+    std::uint32_t sourceScript;
+    float damage;
+    std::byte beforeCount[0x14 - 8];
     std::int32_t hitCount;
 };
 // Checked span relative to r1 at the ordinary CreateBullet helper return.
@@ -285,5 +287,6 @@ static_assert(offsetof(Projectile, trail) == 0x1b0 && offsetof(Projectile, shot)
 static_assert(offsetof(Projectile, targets) == 0x1b8);
 static_assert(sizeof(PoolRecord) + sizeof(Projectile) == 464);
 static_assert(std::is_standard_layout_v<HitPrefix> && sizeof(HitPrefix) == 0x18);
+static_assert(offsetof(HitPrefix, sourceScript) == 0 && offsetof(HitPrefix, damage) == 4);
 static_assert(offsetof(HitPrefix, hitCount) == 0x14);
 } // namespace enhanced::layout::player

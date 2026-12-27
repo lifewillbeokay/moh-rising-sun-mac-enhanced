@@ -39,12 +39,37 @@ static_assert(offsetof(SoundBlock, references) == sizeof(ai::Threat));
 static_assert(offsetof(SoundBlock, freeLinkOrTag) == 36);
 static_assert(PayloadWords == 9 && StrideWords == 10 && TotalWords == 1284);
 
+// Every event block has the same reference count after its payload.
+constexpr unsigned References = offsetof(SoundBlock, references);
+struct Handler {
+    std::uint32_t code;
+    std::uint16_t number;
+    std::uint8_t bucket, flags;
+};
 // The timer and the queued script event each own their context separately.
 struct Timer {
-    std::byte beforeContext[12];
+    std::int32_t deadline;
+    std::uint16_t number;
+    std::byte gap[2];
+    std::uint32_t receiver;
     std::uint32_t context;
     std::int32_t ownsMemory;
     std::uint32_t next;
+};
+struct TimerBucket {
+    std::uint32_t head, tail;
+};
+struct TimerStorage {
+    TimerBucket buckets[120];
+    Timer timers[256];
+};
+// BSObjectTriggerEvent saves the projectile impact caller's nonvolatile registers
+// and link register before looking up the handler on each script thread.
+struct TriggerStack {
+    std::byte beforeOwner[0x1c];
+    std::uint32_t owner, victim, saved27, hit, projectile;
+    std::byte beforeReturn[12];
+    std::uint32_t savedLR;
 };
 struct Queued {
     std::byte beforeNumber[16];
@@ -60,7 +85,14 @@ struct RegistrationStack {
     std::byte beforeReturn[44];
     std::uint32_t savedLR;
 };
+static_assert(References == 32 && sizeof(Handler) == 8 && offsetof(Handler, number) == 4);
 static_assert(std::is_standard_layout_v<Timer> && sizeof(Timer) == 24);
+static_assert(offsetof(Timer, number) == 4 && offsetof(Timer, receiver) == 8);
+static_assert(sizeof(TimerBucket) == 8 && offsetof(TimerBucket, tail) == 4);
+static_assert(sizeof(TimerStorage) == 7104 && offsetof(TimerStorage, timers) == 960);
+static_assert(sizeof(TriggerStack) == 64 && offsetof(TriggerStack, owner) == 28);
+static_assert(offsetof(TriggerStack, victim) == 32 && offsetof(TriggerStack, hit) == 40);
+static_assert(offsetof(TriggerStack, projectile) == 44 && offsetof(TriggerStack, savedLR) == 60);
 static_assert(offsetof(Timer, context) == 12 && offsetof(Timer, ownsMemory) == 16);
 static_assert(std::is_standard_layout_v<Queued> && sizeof(Queued) == 40);
 static_assert(offsetof(Queued, number) == 16 && offsetof(Queued, context) == 20);

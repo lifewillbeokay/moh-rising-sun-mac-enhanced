@@ -28,7 +28,7 @@ describe their use by Enhanced.
 | Scene player, camera, facing, movement guards and HUD | `Scene.h`, `PlayerObject.h`, `HeadsUpDisplay.h` | HUD base `+0x1410` plus letterbox state `+0x818` gives player `+0x1c28`. The death timer and look-at gating agree with `src/player/player.cpp`. |
 | Controller binding and clip count | `GameSettings.h`, `PlayerWeaponObject.h`, `Weapon.h` | Each binding spans two halfwords. The clip occupies the low half of the ammo word, after reserve ammo. |
 | Allocation, type and shooter | `AnimObjectFactory.h`, `BulletFactory.h`, `GameObjectFactory.h`, `IGameObject.h`, `Bullet.h` | A 16-byte record precedes each 448-byte ordinary projectile. The record points to the subobject at `+0x38`. See `docs/Bullets.md` and `src/bullets/bulletfactory.cpp`. |
-| Credit gate | `SoldierObject.h`, `CAIObject.h`, `HitByBulletInfo.h` | The soldier points to AI at `+0x15a8`. Team is the first byte at AI `+0x598`. The hit count is signed at event `+0x14`. |
+| Hit source, damage and credit | `SoldierObject.h`, `CAIObject.h`, `HitByBulletInfo.h` | The soldier points to AI at `+0x15a8`. Team is the first byte at AI `+0x598`. The hit begins with the source script pointer and float damage at `+4`. The hit count is signed at `+0x14`. |
 
 Global addresses come from `config/GR8E69/shell_GameSettings.json`,
 `scene_objcreate.json` and `projectilebullet.json`. The soldier pool

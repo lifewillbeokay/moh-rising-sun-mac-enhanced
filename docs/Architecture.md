@@ -420,7 +420,7 @@ locations, independent checks and known gaps.
 | Controllers and triggers | [Device records and FlexProp](NativeEngine.md#guest-layouts) |
 | Player, camera, profile, weapons and scoring | [Player layouts](PlayerLayout.md) |
 | Companion decisions, avoidance and path networks | [AI and navigation](AILayout.md) |
-| Delayed gunfire and event lifetimes | [Hearing events](EventLayout.md) |
+| Delayed gunfire and event lifetimes | [Hearing and interrogation events](EventLayout.md) |
 | Script dispatch, doors and vehicles | [Mission scripts](ScriptLayout.md) |
 | Static obstacles, scenery and contacts | [World collision](WorldLayout.md) |
 | Geometry, lighting, particles, view matrices and glyphs | [Render data](RenderLayout.md) |

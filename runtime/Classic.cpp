@@ -1039,6 +1039,7 @@ int run(const std::vector<fs::path> &discs, const Options &options) {
         enhanced::progression::escortEnabled = !std::getenv("RISING_SUN_ORIGINAL_ESCORT");
         enhanced::progression::doorsEnabled = !std::getenv("RISING_SUN_ORIGINAL_KITCHEN");
         enhanced::progression::fireEnabled = !std::getenv("RISING_SUN_ORIGINAL_COOK");
+        enhanced::progression::interrogationEnabled = !std::getenv("RISING_SUN_ORIGINAL_INTERROGATION");
         enhanced::probes::counters = {};
         enhanced::probes::flights = {};
         enhanced::probes::enabled = !std::getenv("RISING_SUN_ORIGINAL_PROBES");
@@ -1318,9 +1319,10 @@ int run(const std::vector<fs::path> &discs, const Options &options) {
                          behavior.distances, behavior.overlaps, behavior.tankAims, behavior.gunfire,
                          behavior.tankArrivals);
             const auto &mission = enhanced::progression::counters;
-            std::fprintf(stderr, "[progression] duplicates=%u gates=%u resumes=%u grazes=%u tracks=%u doors=%u\n",
+            std::fprintf(stderr, "[progression] duplicates=%u gates=%u resumes=%u grazes=%u tracks=%u "
+                                 "doors=%u interrogation=%u\n",
                          mission.duplicates, mission.gates, mission.resumes, mission.grazes,
-                         mission.tracks, mission.doors);
+                         mission.tracks, mission.doors, mission.interruptions);
             const auto &squad = enhanced::companions::counters;
             std::fprintf(stderr, "[companions] expired=%u retries=%u checks=%u yields=%u steps=%u hazards=%u "
                                  "braked=%u coverZones=%u investigations=%u pursuits=%u advances=%u "

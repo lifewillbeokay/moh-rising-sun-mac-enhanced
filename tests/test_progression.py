@@ -32,6 +32,12 @@ class ProgressionTests(unittest.TestCase):
     def test_kitchen_restore_rotation_interaction_and_locks(self):
         subprocess.run([self.binary, "doors"], check=True)
 
+    def test_confirmed_hit_on_either_interrogator_uses_one_timer_and_doorway_event(self):
+        subprocess.run([self.binary, "interrogation"], check=True)
+
+    def test_interrogation_requires_live_solo_player_impact_and_waiting_scene(self):
+        subprocess.run([self.binary, "interrogation-guards"], check=True)
+
     def test_cook_handoff_queue_drain_partial_cleanup_and_reload(self):
         subprocess.run([self.binary, "fire"], check=True)
 
