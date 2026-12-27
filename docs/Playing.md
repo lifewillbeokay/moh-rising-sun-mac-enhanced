@@ -182,9 +182,12 @@ For example, binding Fire to T releases left click for another action.
 Keys use physical US positions. Mouse motion still controls the camera.
 During single-player missions the action names follow the game's current
 control preset. The GameCube button names stay visible to help you match
-the original menu prompts. **Buttons** and **Move & look** jump to the
-two sets of bindings. **Preferences** jumps to device settings on either
-input tab.
+the original menu prompts.
+
+Both input tabs group settings under inline headings, just like Display.
+**Buttons** lists the bindings. **Keyboard & Mouse** adds **Move & look**
+for movement and camera keys. **Preferences** groups each device's settings.
+Scroll through the list or use the section shortcuts above.
 
 **Crouch behavior** is saved separately under **Keyboard & Mouse** and
 **Controller**. Both default to **Toggle**. Press once to crouch and again

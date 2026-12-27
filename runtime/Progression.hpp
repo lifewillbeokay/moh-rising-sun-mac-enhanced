@@ -442,10 +442,15 @@ template <class Guest> bool tracks(Guest &cpu, Memory m) {
 
 // Singapore Sling. Before the player crosses the interrogation threshold
 // the guards' scripted state consumes damage without entering combat.
-constexpr TriggerRef Interrogation{0x8032786c, "SB_Trig_Gag_POWInterrogation_Gag12_01"};
-constexpr TriggerRef Interrogators[] = {
-    {0x803285a4, "SB_Enemy_Kempeitai_Xtra160_Gag12_01"},
-    {0x803284fc, "SB_Enemy_Kempeitai_Xtra160_Gag12_02"},
+struct Interrogation {
+    TriggerRef trigger;
+    TriggerRef guards[2];
+};
+constexpr Interrogation Interrogations[] = {
+    {{0x8032786c, "SB_Trig_Gag_POWInterrogation_Gag12_01"},
+     {{0x803285a4, "SB_Enemy_Kempeitai_Xtra160_Gag12_01"}, {0x803284fc, "SB_Enemy_Kempeitai_Xtra160_Gag12_02"}}},
+    {{0x80327878, "SB_Trig_Gag_POWInterrogation_Gag12_02"},
+     {{0x803286a0, "SB_Enemy_Kempeitai_Xtra172_03"}, {0x803286ac, "SB_Enemy_Kempeitai_Xtra172_01"}}},
 };
 constexpr TriggerRef PlayerStart{0x80329318, "SB_PlayerStart"};
 constexpr Address TimerBuckets = 0x80326d48, TimerArray = 0x80326d4c, FreeTimer = 0x80326d50;
@@ -500,13 +505,28 @@ inline bool retainedHit(Memory m, Address buckets, Address receiver, Address hit
     return false;
 }
 
+// Both scenes can be armed at once. Match the live guard to its own
+// approach trigger, independently of the prisoner's rescue trigger.
+inline Address waitingInterrogation(Memory m, Address receiver) {
+    if (!Memory::contains(receiver, sizeof(vm::Object)))
+        return 0;
+    const auto trigger = m.word(receiver + vm::Trigger);
+    for (const auto &scene : Interrogations) {
+        for (const auto &guard : scene.guards) {
+            if (trigger != guard.address || child(m, guard, "NPC") != receiver)
+                continue;
+            const auto gag = m.word(scene.trigger.address + trig::Script);
+            return properties(m, scene.trigger) && script(m, gag, scene.trigger.address, "GagTrigger") &&
+                   state(m, gag) == 5 && m.word(gag + offsetof(vm::Object, dispatchGate)) == 1 ? gag : 0;
+        }
+    }
+    return 0;
+}
+
 template <class Guest> bool interruptInterrogation(Guest &cpu, Memory m) {
     namespace event = layout::event;
-    const auto receiver = cpu.gpr[3], hit = cpu.gpr[7], gag = m.word(Interrogation.address + trig::Script);
-    if (!receiver || !properties(m, Interrogation) || !script(m, gag, Interrogation.address, "GagTrigger") ||
-        state(m, gag) != 5 || m.word(gag + offsetof(vm::Object, dispatchGate)) != 1 ||
-        (child(m, Interrogators[0], "NPC") != receiver && child(m, Interrogators[1], "NPC") != receiver) ||
-        state(m, receiver) != 13 || m.word(receiver + offsetof(vm::Object, dispatchGate)) != 1 ||
+    const auto receiver = cpu.gpr[3], hit = cpu.gpr[7], gag = waitingInterrogation(m, receiver);
+    if (!gag || state(m, receiver) != 13 || m.word(receiver + offsetof(vm::Object, dispatchGate)) != 1 ||
         !guardHit(m, cpu.gpr[1], receiver, hit))
         return false;
     const auto threads = m.word(receiver + vm::Threads), buckets = m.word(TimerBuckets);
@@ -533,7 +553,7 @@ template <class Guest> bool interruptInterrogation(Guest &cpu, Memory m) {
         return true;
     }
     // The second thread has no damage handler. Use this otherwise empty
-    // call for the normal doorway event. Leave the POW's own trigger alone.
+    // call for the normal approach event. Leave the POW's own trigger alone.
     if (cpu.gpr[27] != 1 || cpu.gpr[4] != threads + sizeof(vm::Thread) || cpu.gpr[5] ||
         cpu.gpr[6] != 0xffff || refs != 1 || !retainedHit(m, buckets, receiver, hit))
         return false;

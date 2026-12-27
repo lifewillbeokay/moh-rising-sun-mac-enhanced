@@ -13,7 +13,6 @@
 
 using namespace enhanced;
 namespace {
-constexpr int SectionTag = 50;
 double seconds() {
     return std::chrono::duration<double>(std::chrono::steady_clock::now().time_since_epoch())
         .count();
@@ -609,10 +608,12 @@ Pad readPad(GCExtendedGamepad *p) {
     const NSSize size = overlay.bounds.size;
     displayHint = nil;
     const bool display = options.page == Display;
-    const int visible = display ? options.displayRows(int(size.height) - 200) :
+    const bool grouped = options.sections() > 1;
+    const int chrome = display ? 170 : 138; // Display also reserves a line for help.
+    const int visible = grouped ? options.groupedRows(int(size.height) - chrome - 30) :
                                   std::clamp(int((size.height - 218) / 35), 1, 12);
     const CGFloat w = std::max(338., std::min(560., size.width - 36));
-    const CGFloat h = display ? 170 + options.displayHeight(options.first, options.first + visible) :
+    const CGFloat h = grouped ? chrome + options.groupedHeight(options.first, options.first + visible) :
                                 183 + visible * 35;
     NSView *sheet =
         [[RisingOverlay alloc] initWithFrame:NSMakeRect(std::round((size.width - w) / 2),
@@ -721,7 +722,7 @@ Pad readPad(GCExtendedGamepad *p) {
         button(@"Cancel   ·   Esc", -10, NSMakeRect(cancelX, h - 46, 140, 30), false);
         return;
     }
-    if (!display)
+    if (!grouped)
         options.scroll(visible);
     const bool combined = options.page == KeyboardMouse;
     if (options.page == Saves) {
@@ -735,35 +736,26 @@ Pad readPad(GCExtendedGamepad *p) {
         displayHint.textColor = white;
         displayHint.alignment = NSTextAlignmentCenter;
         [sheet addSubview:displayHint];
-    } else {
-        NSArray *names = combined ? @[ @"Buttons", @"Move & look", @"Preferences" ]
-                                  : @[ @"Buttons", @"Preferences" ];
-        const CGFloat width = tabSpace / options.sections();
-        for (int i = 0; i < options.sections(); ++i) {
-            const bool active = options.section() == i;
-            NSButton *link = button(names[i], SectionTag + i,
-                                    NSMakeRect(18 + width * i, 96, width - 3, 27), active);
-            link.layer.borderWidth = 0;
-            link.layer.backgroundColor = NSColor.clearColor.CGColor;
-            link.toolTip = [NSString stringWithFormat:@"Jump to %@", names[i]];
-        }
     }
+    NSArray<NSString *> *headers = display ? @[ @"Screen", @"Quality", @"Interface", @"Timing" ] :
+                                   combined ? @[ @"Buttons", @"Move & look", @"Preferences" ] :
+                                              @[ @"Buttons", @"Preferences" ];
     NSString *status = [NSString stringWithFormat:@"%d / %d", options.row + 1, options.rows()];
     if (options.page == Controller)
         status = w < 440 ? (controller.vendorName ?: @"No gamepad")
                          : (deviceName ?: @"No gamepad connected");
     label(status, 131, 20, w - 239, 12, muted, NSTextAlignmentRight);
-    CGFloat y = display ? 93 : 130;
+    CGFloat y = grouped ? 93 : 130;
     for (int i = 0; i < visible && options.first + i < options.rows(); ++i) {
         const int row = options.first + i;
-        if (display && (!i || row == options.sectionStart(options.sectionFor(row)))) {
-            NSString *name = @[ @"Screen", @"Quality", @"Interface", @"Timing" ][options.sectionFor(row)];
+        if (grouped && (!i || row == options.sectionStart(options.sectionFor(row)))) {
+            NSString *name = headers[options.sectionFor(row)];
             label(name, 24, y + 2, w - 48, 12, gold, NSTextAlignmentLeft);
             y += Options::HeaderHeight;
         }
         const bool selected = options.row == row;
         NSArray *pair = [self row:row];
-        NSButton *b = button(@"", row, NSMakeRect(18, y, w - 36, display ? Options::RowHeight - 3 : 32), selected);
+        NSButton *b = button(@"", row, NSMakeRect(18, y, w - 36, grouped ? Options::RowHeight - 3 : 32), selected);
         if (display) {
             b.accessibilityHelp = displayHelp(row);
             [b addTrackingArea:[[NSTrackingArea alloc] initWithRect:NSZeroRect
@@ -773,10 +765,10 @@ Pad readPad(GCExtendedGamepad *p) {
         b.accessibilityLabel = [pair componentsJoinedByString:@", "];
         const CGFloat mid = w * (combined ? 0.60 : options.page == Controller ? 0.57 : 0.54);
         const CGFloat pt = w < 440 ? 12 : 14;
-        const CGFloat top = y + (display ? 5 : 7);
+        const CGFloat top = y + (grouped ? 5 : 7);
         label(pair[0], 31, top, mid - 32, pt, white, NSTextAlignmentLeft);
         label(pair[1], mid, top, w - mid - 31, pt, selected ? gold : muted, NSTextAlignmentRight);
-        y += display ? Options::RowHeight : 35;
+        y += grouped ? Options::RowHeight : 35;
     }
     NSArray *pad = padActive ? padNames(sonyLabels(controller.extendedGamepad)) : nil;
     NSString *footer = [NSString stringWithFormat:@"← →  Tabs     %@  Change", pad ? pad[A] : @"Return"];
@@ -944,11 +936,6 @@ Pad readPad(GCExtendedGamepad *p) {
             options.cancel();
         else
             options.select(static_cast<Page>(-tag - 2));
-        [self drawOptions];
-        return;
-    }
-    if (tag >= SectionTag && tag < SectionTag + options.sections()) {
-        options.jump(tag - SectionTag);
         [self drawOptions];
         return;
     }
@@ -1356,10 +1343,16 @@ Pad readPad(GCExtendedGamepad *p) {
     ok &= session->panel != originalPanel && performancePanel.state == session->panel;
     [self key:101 down:true];
     ok &= session->panel == originalPanel && performancePanel.state == session->panel;
+    auto hasHeader = ^bool(NSString *name) {
+        for (NSView *view in overlay.subviews.firstObject.subviews)
+            if ([view isKindOfClass:NSTextField.class] && [((NSTextField *)view).stringValue isEqual:name])
+                return true;
+        return false;
+    };
     perform(settings);
-    ok &= overlay && options.page == KeyboardMouse && ![self validateMenuItem:capture];
+    ok &= overlay && options.page == KeyboardMouse && hasHeader(@"Buttons") && ![self validateMenuItem:capture];
     perform(displaySettings);
-    ok &= overlay && options.page == Display && ![overlay viewWithTag:SectionTag];
+    ok &= overlay && options.page == Display && hasHeader(@"Screen");
     // Exercise a real row's tracking area without moving the mouse.
     NSView *fit = [overlay viewWithTag:Options::FitWindow];
     NSTrackingArea *hover = nil;
@@ -1382,15 +1375,18 @@ Pad readPad(GCExtendedGamepad *p) {
 
     [self key:122 down:true];
     ok &= overlay && overlay.window == window && overlay.subviews.count && !captured;
-    if (ok) {
+    auto captureSheet = ^(NSString *file) {
         NSView *sheet = overlay.subviews.firstObject;
         NSBitmapImageRep *image = [sheet bitmapImageRepForCachingDisplayInRect:sheet.bounds];
         [sheet cacheDisplayInRect:sheet.bounds toBitmapImageRep:image];
         if (const char *root = std::getenv("RISING_SUN_TEST_DIR")) {
-            NSString *path = [@(root) stringByAppendingPathComponent:@"settings.png"];
+            NSString *path = [@(root) stringByAppendingPathComponent:file];
             [[image representationUsingType:NSBitmapImageFileTypePNG
                                  properties:@{}] writeToFile:path atomically:YES];
         }
+    };
+    if (ok) {
+        captureSheet(@"settings.png");
         ok &= options.page == KeyboardMouse;
         ok &= readBindings(@{@"keys" : encode(LegacyKeys), @"mouse" : encode(LegacyMouse)}) ==
               DefaultBindings;
@@ -1419,8 +1415,10 @@ Pad readPad(GCExtendedGamepad *p) {
         [self mouse:NSEventTypeLeftMouseDown];
         ok &= options.mode == Browse && session->input.bindings == DefaultBindings;
 
-        [(NSButton *)[overlay viewWithTag:SectionTag + 2] performClick:nil];
-        ok &= options.row == Options::Sensitivity && session->input.sensitivity == 1;
+        [self key:121 down:true];
+        ok &= options.row == Forward && hasHeader(@"Move & look");
+        [self key:121 down:true];
+        ok &= options.row == Options::Sensitivity && hasHeader(@"Preferences") && session->input.sensitivity == 1;
         [self choose];
         ok &= session->input.sensitivity == 1.25;
         options.row = Options::InvertY;
@@ -1447,7 +1445,8 @@ Pad readPad(GCExtendedGamepad *p) {
         Pad state;
         state.buttons[Right] = 1;
         [self pad:state back:false];
-        ok &= options.page == Controller && session->input.physical.buttons[Right] == 0;
+        captureSheet(@"controller.png");
+        ok &= options.page == Controller && hasHeader(@"Buttons") && session->input.physical.buttons[Right] == 0;
         [self pad:Pad{} back:false];
         [self choose];
         for (NSString *name in @[NSWindowDidResignKeyNotification,
@@ -1474,7 +1473,7 @@ Pad readPad(GCExtendedGamepad *p) {
         north.buttons[Y] = 1;
         [self pad:north back:false];
         [self pad:Pad{} back:false];
-        ok &= options.row == Options::StickDeadZone;
+        ok &= options.row == Options::StickDeadZone && hasHeader(@"Preferences");
         [self choose];
         ok &= session->input.deadzone == 0.20 && deviceName.length > 0;
         options.row = Options::LookSensitivity;
