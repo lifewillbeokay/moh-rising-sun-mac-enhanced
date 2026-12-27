@@ -892,6 +892,128 @@ void mountedYield() {
     assert(!buddies::blocks({0, 0, 11.2f}, {0, 1, 0}, read(m, Result), 5.5f));
 }
 
+void yieldProgress() {
+    TacticsFixture f;
+    auto m = f.m;
+    m.putWord(Player + 0xd44, 0x10008000);
+    m.putWord(Player + 0xe98, Move);
+    f.combat();
+    assert(!f.aim(2) && f.aim(2.5f));
+    f.visibility(false);
+    auto &o = buddies::squad.observe(Ally, 0, 2.5f, f.session.motionEpoch);
+    assert(o.cooldown == 0 && o.until == 4);
+    // The guest has queued the follow, but the rifle is still in control.
+    m.putWord(Ally + 0x37c, Buddy);
+    assert(!f.aim(3) && !f.aim(3.8f));
+    m.putWord(Buddy + 0x40, 0);
+    m.putWord(Ally + 0x37c, Rifle);
+    assert(!f.aim(4.1f) && !f.aim(4.3f));
+    assert(!o.cooldown && !o.until && buddies::counters.yieldTimeouts == 1);
+    m.putWord(Ally + 0x37c, 0);
+    assert(!f.aim(4.5f) && f.aim(5));
+    f.visibility(false);
+    assert(!o.cooldown && o.until == 6.5f && buddies::counters.yieldRetries == 1);
+    m.putWord(Buddy + 0x40, 0);
+    assert(!f.aim(6.1f) && !f.aim(6.5f) && !f.aim(8.5f));
+    assert(buddies::counters.yields == 2 && buddies::counters.yieldTimeouts == 2);
+    assert(!buddies::counters.steps && !buddies::counters.yieldMoves);
+
+    // Start a fresh obstruction. The ordinary moving transition enters
+    // BuddyFollow with stopped cleared, before the new walk gets a cookie.
+    write(m, Ally + 0x30, {1, 2, 10});
+    assert(!f.aim(9));
+    write(m, Ally + 0x30, {0, 2, 10});
+    assert(!f.aim(9.25f) && f.aim(9.75f));
+    f.visibility(false);
+    m.putWord(Ally + 0x378, Buddy);
+    m.putWord(Buddy + 0x24, 0);
+    assert(f.move() && f.move() && buddies::counters.steps == 1);
+    assert(!o.cooldown);
+    m.putWord(Buddy + 0x40, 0);
+    m.putWord(Ally + 0x1ec, 2);
+    m.putWord(Ally + 0x594, 8);
+    write(m, Ally + 0x30, {0, 2.1f, 10});
+    assert(!f.aim(10) && !o.cooldown);
+    assert(!f.aim(10.1f) && buddies::counters.yieldStarts == 1);
+    write(m, Ally + 0x30, read(m, Result));
+    assert(!f.aim(10.25f) && o.cooldown == 12.25f);
+    assert(!f.aim(10.5f) && buddies::counters.yieldMoves == 1 && o.cooldown == 12.25f);
+    assert(buddies::counters.yieldClears == 2);
+}
+
+void yieldCancellation() {
+    BuddyFixture f;
+    auto m = f.m;
+    assert(!f.aim(1) && f.aim(1.5f));
+    // A new order can arrive while the guest is performing the visibility test.
+    m.putWord(Ally + 0x37c, Cover);
+    f.visibility(false);
+    assert(!m.word(Buddy + 0x40));
+    m.putWord(Ally + 0x37c, 0);
+    assert(!f.aim(2) && f.aim(2.5f));
+    f.visibility(false);
+    m.putWord(Buddy + 0x40, 0);
+    assert(!f.aim(4.1f) && f.aim(4.6f));
+    f.visibility(true);
+    assert(!f.aim(4.8f) && !f.aim(5) && !f.aim(6));
+    assert(buddies::counters.yieldRetries == 1 && buddies::counters.yields == 1);
+    assert(!m.word(Buddy + 0x40));
+}
+
+void yieldInvalidTerrain() {
+    BuddyFixture f;
+    auto m = f.m;
+    for (int grant : {1, 3}) {
+        assert(!f.aim(grant) && f.aim(grant + 0.5f));
+        f.visibility(false);
+        assert(m.word(Buddy + 0x40));
+        // The terrain changes after scoring. The guest owns its timer,
+        // but no subsequent call can reuse this reservation.
+        m.putWord(A + 4, 0x04000000);
+        assert(!f.move() && m.word(Buddy + 0x40));
+        m.putWord(A + 4, 0x04000100);
+        assert(!f.move());
+        m.putWord(Buddy + 0x40, 0);
+    }
+    // Repeated scoring in the same lane cannot generate a third grant,
+    // even if the network becomes temporarily unavailable.
+    m.putWord(Ally + 0x258, 0);
+    assert(!f.aim(4));
+    m.putWord(Ally + 0x258, 1);
+    for (int n = 0; n < 64; ++n)
+        assert(!f.aim(4.5f + n * 0.25f));
+    assert(buddies::counters.yields == 2 && buddies::counters.yieldRetries == 1);
+    assert(!buddies::counters.yieldMoves && !buddies::counters.yieldClears);
+    write(m, Ally + 0x30, {1, 2, 10});
+    assert(!f.aim(21) && buddies::counters.yieldClears == 1);
+    write(m, Ally + 0x30, {0, 2, 10});
+    assert(!f.aim(21.25f) && f.aim(21.75f));
+    f.visibility(false);
+    assert(buddies::counters.yields == 3 && buddies::counters.yieldRetries == 1);
+}
+
+void yieldContact() {
+    BuddyFixture f;
+    auto m = f.m;
+    assert(!f.aim(1) && f.aim(1.5f));
+    f.visibility(false);
+    m.putWord(Ally + 0x378, Buddy);
+    m.putWord(Buddy + 0x24, 0);
+    assert(f.move());
+    const Point destination = read(m, Result);
+    // Harrison's guest retreat refreshes its six-second bump timer
+    // while he is still brushing against the player.
+    m.put(AIClock, 1.9f);
+    m.put(Buddy + 0x44, 7.9f);
+    write(m, Ally + 0x30, {0, 1.45f, 10});
+    assert(f.move() && distance(read(m, Result), destination) == 0);
+    assert(buddies::counters.steps == 1);
+    m.putWord(Ally + 0x378, Cover);
+    assert(!f.move());
+    m.putWord(Ally + 0x378, Buddy);
+    assert(!f.move()); // the earlier reservation can't be resurrected
+}
+
 void mountedChase() {
     TacticsFixture f;
     auto m = f.m;
@@ -2143,7 +2265,12 @@ int main(int argc, char **argv) {
         pursuit();
     else if (test == "mounted-yield")
         mountedYield();
-    else if (test == "mounted-chase")
+    else if (test == "yield-progress") {
+        yieldProgress();
+        yieldCancellation();
+        yieldInvalidTerrain();
+        yieldContact();
+    } else if (test == "mounted-chase")
         mountedChase();
     else if (test == "advance")
         advance();

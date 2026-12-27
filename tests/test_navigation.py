@@ -29,6 +29,9 @@ class NavigationTests(unittest.TestCase):
     def test_aim_dwell_occlusion_and_safe_sidestep(self):
         subprocess.run([self.binary, "yield"], check=True)
 
+    def test_aim_sidestep_requires_progress_and_retries_only_once(self):
+        subprocess.run([self.binary, "yield-progress"], check=True)
+
     def test_ai_audit_controls(self):
         # The C++ fixture asserts the controls. Run it directly for the observations.
         subprocess.run([self.binary, "ai-audit"], check=True, stdout=subprocess.DEVNULL)

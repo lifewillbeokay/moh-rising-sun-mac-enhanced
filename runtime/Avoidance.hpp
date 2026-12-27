@@ -77,7 +77,10 @@ struct Observation {
         Address player{}, mountedWeapon{}, target{};
         unsigned state{};
         bool aimed{}, redirected{};
+        Point origin{};
+        bool started{}, moved{};
     } step;
+    unsigned aimRequests{};
     bool checking{};
 };
 struct Squad {

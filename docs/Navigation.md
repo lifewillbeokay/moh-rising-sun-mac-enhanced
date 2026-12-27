@@ -174,8 +174,15 @@ friendly soldiers with the expected behavior and a live script qualify.
 - The candidate must lie in the current walkable polygon or a linked neighbor.
   The search considers both sides, ground height, nearby actors and destinations
   already reserved by other companions. The game retains control of movement.
-  If there is no safe point, Enhanced declines to issue the new request.
-  Ordinary follow briefly waits at a successful aim sidestep while the player
+  Enhanced checks the follower, player, weapon, target, orders and terrain
+  again when the game asks where to step. A changed order or unsafe route
+  cancels only the Enhanced destination. The game keeps its own retreat.
+- A request can expire after 1.5 seconds while a buddy finishes a burst.
+  Enhanced can ask once more after another 0.4 seconds of obstruction
+  at a normal break. A blocked retry uses that chance. Only a stride
+  of at least 0.35 units after the destination was handed to the game
+  activates the usual 2.5-second spacing from the initial request.
+  Ordinary follow briefly waits near a successful step while the player
   keeps aiming. Combat and other active behaviors take priority.
 - Observations and reservations are temporary. A load or pause generation
   change, a recycled actor or a clock rewind discards the relevant history.
@@ -194,6 +201,15 @@ For separate comparisons launch with `RISING_SUN_ORIGINAL_BUMP=1` or
 `python3 -m unittest discover -s tests -p test_navigation.py -v` for the
 contact, obstruction, visibility return, destination and session tests.
 A built game module also checks the translated distance return.
+
+The Enhanced profile line counts grants (`yields`) and distinct destinations
+handed to the game (`steps`, including contact retreats). Repeat calls for
+one destination count once. For aimed steps, `yieldStarts` samples the
+game's retreat walk, `yieldMoves` measures horizontal displacement,
+`yieldTimeouts` counts expirations without a stride and `yieldRetries`
+counts second visibility tests. `yieldClears` records when the buddy
+leaves the estimated camera ray. The player can also turn away. These
+samples cannot tell whether a bullet would have struck the buddy.
 
 In controlled copies of the Pistol Pete checkpoint, aiming the camera at
 Brooks for half a second raised his follow priority from 0 to 90. Starting

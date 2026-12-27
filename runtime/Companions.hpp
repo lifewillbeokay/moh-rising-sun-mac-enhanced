@@ -27,6 +27,7 @@ constexpr bool boundary(Address pc) {
 inline bool retryEnabled = true, yieldEnabled = true, followEnabled = true;
 struct Counters {
     unsigned expired = 0, retries = 0, checks = 0, yields = 0, steps = 0;
+    unsigned yieldStarts = 0, yieldMoves = 0, yieldClears = 0, yieldTimeouts = 0, yieldRetries = 0;
     unsigned braked = 0, coverZones = 0, investigations = 0, pursuits = 0, advances = 0;
 };
 inline Counters counters;
@@ -119,7 +120,9 @@ inline bool sidestep(Memory m, Observation &o, Point player, float now, bool ret
             o.until = now + 1.5f;
             const auto p = m.player();
             o.step = {p, mountedWeapon(m, p), m.word(o.ai + offsetof(npc::Object, targetAI)),
-                      m.word(o.ai + npc::State), aimed, false};
+                      m.word(o.ai + npc::State), aimed, false, actor};
+            if (!aimed)
+                o.aimRequests = 0;
             return true;
         }
     }
@@ -453,31 +456,95 @@ inline bool canYield(Memory m, Address ai, Address p) {
            !m.word(ai + npc::Cookie) && !m.word(ai + npc::NextBehavior);
 }
 
+inline bool sameOrder(Memory m, const Observation &o, Address p) {
+    const auto &step = o.step;
+    return step.player == p && mountedWeapon(m, p) == step.mountedWeapon &&
+           awareness::follower(m, o.ai, p) && m.word(o.ai + npc::State) == step.state &&
+           m.word(o.ai + offsetof(npc::Object, targetAI)) == step.target &&
+           (!step.aimed || step.mountedWeapon || (m.pathFlags(p) & 0x08000000));
+}
+
 inline bool stillRequested(Memory m, const Observation &o, Address p) {
     const auto ai = o.ai, a = ai + Offset;
     const auto &step = o.step;
-    if (step.player != p || !awareness::playing(m, p) || mountedWeapon(m, p) != step.mountedWeapon ||
-        !awareness::follower(m, ai, p) || m.word(ai + npc::State) != step.state ||
-        m.word(ai + offsetof(npc::Object, targetAI)) != step.target ||
+    if (!awareness::playing(m, p) || !sameOrder(m, o, p) ||
         !m.word(a + npc::MovingAway) || m.word(ai + npc::NextBehavior))
-        return false;
-    // A fresh BumpPlayer renews the guest deadline and owns its own retreat.
-    if (step.aimed && (!yieldEnabled || m.number(a + npc::MoveExpiry) != o.until ||
-                       (!step.mountedWeapon && !(m.pathFlags(p) & 0x08000000)) ||
-                       (!step.redirected && !obstructs(m, p, ai))))
         return false;
     // StartBehavior can clear stopped before the script requests a point.
     // Accept the native retreat, never a competing walk or cover order.
     const auto active = m.word(ai + npc::CurrentBehavior), cookie = m.word(ai + npc::Cookie);
+    if (step.aimed) {
+        if (!yieldEnabled || (!step.redirected && !obstructs(m, p, ai)))
+            return false;
+        // Repeated contact can renew a retreat already handed to the
+        // follower. Keep the same short point while still in contact,
+        // subject to the same terrain, expiry and ownership checks.
+        if (m.number(a + npc::MoveExpiry) != o.until &&
+            !(step.redirected && active == a && m.number(a + npc::MoveExpiry) > o.until &&
+              xy(navigation::read(m, ai + npc::Position),
+                 navigation::read(m, p + layout::player::WorldPosition)) <= 2))
+            return false;
+    }
     if (active == a)
         return (!cookie && !m.word(ai + npc::WalkType)) || cookie == 7 || cookie == 8;
     return !cookie && !m.word(ai + npc::WalkType) &&
            (!active || (step.aimed && step.mountedWeapon && usingRifle(m, ai)));
 }
 
+// A grant only raises the guest's follow score. It can expire while
+// the rifle script is still running. Only a stride earns the cooldown.
+inline bool waitingForStep(Memory m, Observation &o, Address p, float now) {
+    const auto ai = o.ai, active = m.word(ai + npc::CurrentBehavior), next = m.word(ai + npc::NextBehavior);
+    const auto follow = ai + Offset, rifle = ai + Rifle;
+    auto &step = o.step;
+    if (o.until > 0 && (!sameOrder(m, o, p) || (active && active != follow && active != rifle) ||
+                        (next && next != follow && next != rifle))) {
+        o.until = 0;
+        o.dwell = -1;
+    }
+    const auto actor = navigation::read(m, ai + npc::Position);
+    if (o.until > 0 && step.redirected && !step.moved && now <= o.until + 0.35f) {
+        const auto cookie = m.word(ai + npc::Cookie);
+        if (!step.started && active == follow && (cookie == 7 || cookie == 8)) {
+            step.started = true;
+            ++counters.yieldStarts;
+        }
+        // The guest can steer around an obstruction. Count a stride in
+        // any direction and preserve the original 2.5s request spacing.
+        if (actor.valid() && xy(actor, step.origin) >= 0.35f) {
+            step.moved = true;
+            o.cooldown = o.until + 1;
+            ++counters.yieldMoves;
+        }
+    }
+    if (now < o.until && !step.moved)
+        return true;
+    if (o.until > 0 && now >= o.until) {
+        if (!step.moved)
+            ++counters.yieldTimeouts;
+        o.until = 0;
+    }
+    // A changed order, blocked destination or nearer actor cancels
+    // the reservation without replenishing attempts for the same lane.
+    if (step.player != p || mountedWeapon(m, p) != step.mountedWeapon ||
+        (!step.mountedWeapon && !(m.pathFlags(p) & 0x08000000))) {
+        o.aimRequests = 0;
+        o.dwell = -1;
+    } else if (!blocks(navigation::read(m, p + layout::player::CameraEye),
+                       navigation::read(m, p + layout::player::CameraForward), actor, 5.5f)) {
+        ++counters.yieldClears;
+        o.aimRequests = 0;
+        o.dwell = -1;
+    }
+    // A fresh dwell still requires the usual scoring and visibility gates.
+    return o.aimRequests >= 2 && now >= o.cooldown;
+}
+
 template <class Guest>
 bool aim(Guest &cpu, Memory m, Observation &o, Address p, float now) {
     const auto ai = o.ai, soldier = m.word(ai + npc::SceneNode);
+    if (o.aimRequests && waitingForStep(m, o, p, now))
+        return false;
     if (!canYield(m, ai, p) ||
         !Memory::contains(soldier, npc::SphereEnd) || !Memory::contains(m.word(layout::player::Scene), 4)) {
         o.dwell = -1;
@@ -574,6 +641,10 @@ template <class Guest> bool intercept(Guest &cpu) {
             o.follow = {};
             o.lastBarrier = o.doorwayUntil = -1;
             o.dwell = -1;
+            if (o.aimRequests) {
+                o.until = 0;
+                o.aimRequests = 0;
+            }
             return false;
         }
         if (followEnabled)
@@ -582,12 +653,19 @@ template <class Guest> bool intercept(Guest &cpu) {
     } else if (visionResult && yieldEnabled) {
         const bool checked = o.checking;
         o.checking = false;
+        // Even a blocked vision ray or missing landing consumes the retry.
+        // Do not send another expensive probe on every rifle score.
+        if (checked && o.aimRequests == 1) {
+            ++o.aimRequests;
+            ++counters.yieldRetries;
+        }
         if (checked && !cpu.gpr[3] && awareness::playing(m, p) && canYield(m, ai, p) &&
             sidestep(m, o, player, now, false, true)) {
             // Let the original scoring, priority and start logic run.
             m.putWord(a + npc::MovingAway, 1);
             m.put(a + npc::MoveExpiry, now + 1.5f);
-            o.cooldown = now + 2.5f;
+            if (!o.aimRequests)
+                o.aimRequests = 1;
             ++counters.yields;
         }
     } else if (cpu.pc == navigation::Retreat && now < o.until && cpu.lr == 0x800dcbc8 &&
