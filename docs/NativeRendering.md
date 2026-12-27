@@ -669,6 +669,76 @@ camera cuts can legitimately have no extras. The check also works
 offscreen. Check on-screen timestamps separately for actual display
 cadence, and compare the input trace, game speed and audio underruns.
 
+#### Shorter Adaptive queue on 60 Hz displays
+
+Leave Adaptive at its default for normal play. To try a shorter wait
+between submitting and displaying a game frame, select Direct and
+Adaptive, quit the app, then launch it once with
+
+```sh
+RISING_SUN_SHORT_QUEUE=1 ./scripts/run.sh
+```
+
+The next regular launch uses the default. This experiment leaves the
+game clock, the selected graphics settings and the three-refresh lower
+threshold alone. A shorter queue leaves less time to absorb a slow frame.
+It can introduce a visible hitch even when average FPS barely changes.
+
+The renderer can omit one intermediate view after four distinct recent
+measurements above 4.25 refresh periods (70.83 ms). It requires an estimated
+independent view below 12 ms or a measured shared pair below 24 ms.
+Loss of headroom clears the early count. The ordinary five-refresh
+correction still works independently. Both use the same 12-update cooldown.
+
+With the private boat and Philippines checkpoints registered, compare
+the same executable in A/B then B/A order on an unlocked 60 Hz display.
+
+```sh
+bin=".build/Rising Sun Enhanced.app/Contents/MacOS/RisingSun"
+python3 scripts/benchmark_continuity.py boat fall --scale 4 --repeat 2 \
+  --before "$bin" --after "$bin" --short-queue --output .build/queue-comparison
+```
+
+Only B enables the experiment. The tool verifies the running mode, compares
+recorded gameplay and controls, and counts early trims both before and
+during the measured window. A trim just after loading can affect the
+rest of a run. With no trims, differences between runs give an indication
+of measurement noise. An incomplete timestamp series in either arm fails
+the comparison and keeps the logs for diagnosis.
+
+Compare median and 95th percentile time from worker enqueue to presentation
+of the real frame alongside display gaps over 25 ms and the worst second
+of display FPS. The timer starts after input sampling and ends at the
+display callback's presentation timestamp. Input-to-screen latency requires
+a separate measurement.
+
+On an M1 at 60 Hz, the packaged build ran six muted pairs with Direct,
+Adaptive, Performance timing, 16:9, 2× MSAA and 4× selected. The usual
+adaptive raster changes remained enabled. Each arrow goes from default
+to short queue regardless of run order. The last column counts only
+early trims in B.
+
+| Scene and order | Median (ms) | P95 (ms) | Gaps over 25 ms | Worst second (FPS) | Trims before + during |
+| --- | ---: | ---: | ---: | ---: | ---: |
+| Tank A/B | 68.21 → 55.43 | 73.43 → 77.54 | 0 → 0 | 60.00 → 60.00 | 1 + 1 |
+| Tank B/A | 68.59 → 64.24 | 74.05 → 69.66 | 0 → 0 | 60.00 → 60.00 | 1 + 0 |
+| Boat A/B | 65.12 → 60.27 | 71.28 → 66.44 | 2 → 2 | 58.00 → 58.03 | 0 + 0 |
+| Boat B/A | 61.44 → 58.16 | 67.55 → 63.79 | 1 → 2 | 59.02 → 58.03 | 1 + 0 |
+| Philippines A/B | 62.65 → 53.48 | 74.00 → 65.34 | 1 → 0 | 59.02 → 60.00 | 0 + 0 |
+| Philippines B/A | 53.31 → 58.35 | 66.70 → 62.64 | 1 → 1 | 59.00 → 59.02 | 0 + 1 |
+
+The boat (645–994) and Philippines (205–444) used the action replay.
+The tank used a separate local Guadalcanal checkpoint with fire held
+from update 24467 and measurements from 24485 through 24826. Two earlier
+boat attempts had incomplete display timing and were excluded before
+repeating the comparison. All six complete pairs matched gameplay and
+controls at 29.97 game FPS with zero audio underruns.
+
+The tank had a lower median in both orders, with mixed P95 results.
+The boat lost one refresh in the pair where the policy acted. The
+Philippines median also varied by several milliseconds without any early
+trim. Two pairs per scene give too little evidence for a default change.
+
 #### Adaptive supersampling
 
 The game supplies a pose about every 33.37 ms. On a 60 Hz screen,

@@ -174,7 +174,25 @@ def plan(args, binaries):
     result = dict(version=1, cases=cases, order=args.order, switches=switches, binary_sha256=hashes)
     if args.bodies:
         result["bodies"] = True
+    if args.short_queue:
+        if hashes["A"] != hashes["B"]:
+            raise ValueError("Use the same executable for both sides of --short-queue")
+        result["short_queue"] = True
     return result
+
+
+def queue_observations(log, case, enabled):
+    # A launch flag alone cannot confirm that Adaptive used a 60 Hz panel.
+    start, end = case["start"], case["end"]
+    rows = [r for r in eagl.counters(log, "eagl-raster") if r["update"] < end]
+    window = [r for r in rows if r["update"] >= start]
+    if ([r["update"] for r in window] != list(range(start, end)) or
+            any(r.get("short_queue") != int(enabled) or r.get("early_trim") not in (0, 1)
+                or (not enabled and r["early_trim"]) for r in window)):
+        raise ValueError("Missing or unexpected Adaptive queue settings on a 60 Hz display")
+    # A trim after restore can affect the entire measured window.
+    return dict(enabled=enabled, warmup_trims=sum(r.get("early_trim", 0) for r in rows if r["update"] < start),
+                trims=sum(r["early_trim"] for r in window))
 
 
 def trial(root, key, binary, case, report, read_only, pool):
@@ -184,9 +202,13 @@ def trial(root, key, binary, case, report, read_only, pool):
     bodies = report["plan"].get("bodies") and key.endswith("-B")
     if bodies:
         switches["RISING_SUN_PERSISTENT_BODIES"] = "1"
+    if report["plan"].get("short_queue") and key.endswith("-B"):
+        switches["RISING_SUN_SHORT_QUEUE"] = "1"
 
     def read(log):
         data, trace = measure(log, case, pool)
+        if report["plan"].get("short_queue"):
+            data["queue"] = queue_observations(log, case, key.endswith("-B"))
         if report["plan"].get("bodies"):
             rows = eagl.counters(log, "bodies")
             if bool(rows) != bool(bodies):
@@ -231,13 +253,17 @@ def print_run(key, data):
     widths = data["renderer"].get("raster_widths", {})
     detail = ", ".join(f"{width}px for {count} updates" for width, count in widths.items())
     raster = f"  raster {detail}" if detail else ""
+    if "queue" in data:
+        q = data["queue"]
+        raster += f"  early trims {q['warmup_trims']} before + {q['trims']} during replay"
     print(f"{key}  game {m['fps']:.2f} FPS  speed {m['speed']:.2%}  CPU p95 {m['cpu_p95']:.2f} ms  "
           f"wall ≥50 ms {m['wall_gaps50']}  underruns {m['underruns']}  "
           f"paired {d['paired']}/{d['updates']}  extras {d['composed_middle']}  "
           f"longest without extras {stall['updates'] if stall else 0} updates  "
           f"display {fmt(d['presented_fps'])} FPS  worst second {fmt(worst and worst['fps'])} FPS  "
           f"gap p95/max {fmt(d['gap_p95_ms'])}/{fmt(d['gap_max_ms'])} ms  "
-          f"enqueue to display p95 {fmt(d['lead_p95_ms'])} ms  timestamps {stamp}{raster}", flush=True)
+          f"gaps >25 ms {d['gaps_over_25ms']}  enqueue to display median/p95 "
+          f"{fmt(d['lead_median_ms'])}/{fmt(d['lead_p95_ms'])} ms  timestamps {stamp}{raster}", flush=True)
 
 
 def display_failures(display, args):
@@ -262,6 +288,8 @@ def run(args):
     binaries = dict(A=args.before, B=args.after)
     if args.report_only or target.exists():
         report = json.loads(target.read_text())
+        if args.short_queue and not report["plan"].get("short_queue"):
+            raise ValueError("The saved run did not compare Adaptive queues")
         if not args.report_only and report["plan"] != plan(args, binaries):
             raise ValueError("Different binary or replay plan. Choose a new output directory")
     else:
@@ -295,6 +323,15 @@ def run(args):
                 report["runs"][key] = data
                 save()
                 print_run(key, data)
+                display = data["display"]
+                if "queue" in data and (not display["timestamps_complete"] or
+                                        display["lead_samples"] != display["updates"]):
+                    error = (f"{variant} needs complete display and enqueue timestamps "
+                             f"(missing {display['missing_timestamps']}, dropped {display['dropped']}, "
+                             f"valid leads {display['lead_samples']}/{display['updates']})")
+                    pair["errors"].append(error)
+                    print(name, error, flush=True)
+                    failed = True
             pair["complete"] = True
             mismatch = compare(traces["A"], traces["B"])
             if mismatch:
@@ -325,6 +362,8 @@ def main(argv=None):
     parser.add_argument("--min-rolling-fps", type=float, metavar="FPS",
                         help="Require this displayed rate in B's worst second and complete timestamps")
     parser.add_argument("--bodies", action="store_true", help="Enable frozen bodies on B only")
+    parser.add_argument("--short-queue", action="store_true",
+                        help="Test shorter Adaptive queue on B only with one build and a 60 Hz display")
     parser.add_argument("--before", type=Path, help="Baseline Enhanced executable (A)")
     parser.add_argument("--after", type=Path, help="Candidate Enhanced executable (B)")
     parser.add_argument("--order", choices=("AB", "BA"), default="AB")
@@ -333,6 +372,8 @@ def main(argv=None):
     parser.add_argument("--output", type=Path, required=True, help="Run or resume below .build")
     parser.add_argument("--report-only", action="store_true", help="Verify and measure saved logs without launching")
     args = parser.parse_args(argv)
+    if args.short_queue and (args.offscreen or args.bodies):
+        parser.error("--short-queue requires an on-screen comparison with no other trial switch")
     if args.max_without_extra is not None and args.max_without_extra < 0:
         parser.error("Use a nonnegative limit for updates without an extra view")
     if args.min_rolling_fps is not None and not 0 < args.min_rolling_fps < math.inf:

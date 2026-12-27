@@ -3,6 +3,7 @@
 
 #include "EaglEffects.hpp"
 #include "Motion.hpp"
+#include <cstdlib>
 
 namespace enhanced::eagl {
 // Work from completed GPU time, never CPU submission time. Keep the
@@ -79,6 +80,10 @@ struct ViewHistory {
     unsigned tick = 0, limit = 0, fogQuads = 0;
     unsigned costUs = 0, pairUs = 0, pairCooldown = 0;
     bool pairOverrun = false, panel60 = false;
+    bool shortQueue = [] {
+        const char *value = std::getenv("RISING_SUN_SHORT_QUEUE");
+        return value && value[0] == '1' && !value[1];
+    }();
     std::array<unsigned, 4> singles{};
     motion::RefreshDrift drift;
     Supersampling sampling;
@@ -259,7 +264,11 @@ struct ViewHistory {
                                     : costUs <= 8500;
         if (!verify && !waiting && panel60 && play::session && play::session->presentation == motion::Native) {
             const auto latest = motion::lastPair.load(std::memory_order_relaxed);
-            switch (drift.adjust(latest, tick, play::session->motionEpoch, room)) {
+            // Leave at least 9 ms of the game update free. A shared
+            // pass needs its own completed measurement for the pair.
+            const bool shorten = shortQueue && !sampling.backoff &&
+                (shareable ? pairUs && pairUs < 24000 : independentUs() < 12000);
+            switch (drift.adjust(latest, tick, play::session->motionEpoch, room, shorten)) {
             case motion::RefreshDrift::Trim: return 0;
             case motion::RefreshDrift::Add: return 2;
             case motion::RefreshDrift::Keep: break;

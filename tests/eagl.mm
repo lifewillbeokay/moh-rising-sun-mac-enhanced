@@ -12,6 +12,7 @@
 
 namespace enhanced::eagl {
 void samplingPolicy();
+void queuePolicy(Mesh &mesh, Draw draw, Bytes ram);
 void fittedViews(Mesh &mesh, Draw draw, Bytes ram, unsigned samples);
 }
 
@@ -2397,6 +2398,7 @@ void viewHistory() {
     draw.method = 0x801d75d0;
     draw.motionOwner = Base + 2048;
     draw.projection = {1, 0, 1, 0, 0, -.1f};
+    queuePolicy(mesh, draw, fixture.ram);
     Skeleton actor{};
     actor.rows[0] = actor.rows[1] = immediate::Identity;
     ViewHistory poses;

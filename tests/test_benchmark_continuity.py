@@ -224,6 +224,63 @@ class ContinuityTests(unittest.TestCase):
         with self.assertRaises(SystemExit):
             ab.main(self.args + ["--order", "BA"])
 
+    def queue_replay(self, case, directory, binary, state, *, extra_env):
+        switches = dict(extra_env)
+        enabled = switches.pop("RISING_SUN_SHORT_QUEUE", None) == "1"
+        log = self.replay(case, directory, binary, state, extra_env=switches)
+        log += "\n" + "\n".join(f"[eagl-raster] update={n} width=1920 short_queue={int(enabled)} "
+                                 f"early_trim={int(enabled and n in (299, 310, 449, 450))}"
+                                 for n in range(299, 451))
+        (directory / "boot.log").write_text(log)
+        return log
+
+    def test_short_queue_controls_same_build_in_both_orders_and_resume(self):
+        self.launch.side_effect = self.queue_replay
+        args = self.args + ["--short-queue"]
+        with self.assertRaises(SystemExit):
+            ab.main(args)
+        self.after.write_bytes(self.before.read_bytes())
+        for switch in ("--offscreen", "--bodies"):
+            with self.assertRaises(SystemExit):
+                ab.main(args + [switch])
+        self.assertEqual(ab.main(args + ["--repeat", "2"]), 0)
+        runs = self.report()["runs"]
+        self.assertEqual(runs["boat-2-A"]["queue"], dict(enabled=False, warmup_trims=0, trims=0))
+        self.assertEqual(runs["boat-2-B"]["queue"], dict(enabled=True, warmup_trims=1, trims=2))
+        self.assertEqual(ab.main(["--report-only", "--output", str(self.output)]), 0)
+        flags = [call.kwargs["extra_env"].get("RISING_SUN_SHORT_QUEUE") for call in self.launch.call_args_list]
+        self.assertEqual(flags, [None, "1", "1", None])
+        with self.assertRaises(SystemExit):
+            ab.main(args[:-1])
+
+    def test_short_queue_requires_verified_mode(self):
+        case = dict(start=1, end=2)
+        log = "[eagl-raster] update=1 short_queue=1 early_trim=0"
+        for bad in ("", log + "\n" + log, log.replace("queue=1", "queue=0"), log.split(" early")[0]):
+            with self.assertRaises(ValueError):
+                ab.queue_observations(bad, case, True)
+        with self.assertRaises(ValueError):
+            ab.queue_observations("[eagl-raster] update=1 short_queue=0 early_trim=1", case, False)
+
+    def test_short_queue_keeps_incomplete_pairs_for_diagnosis(self):
+        def replay(case, directory, binary, state, *, extra_env):
+            log = self.queue_replay(case, directory, binary, state, extra_env=extra_env)
+            if "RISING_SUN_SHORT_QUEUE" in extra_env:
+                log = log.replace("enqueue=11970000", "enqueue=0")
+            else:
+                log = log.replace("us=12000000", "us=0")
+            (directory / "boot.log").write_text(log)
+            return log
+
+        self.after.write_bytes(self.before.read_bytes())
+        self.launch.side_effect = replay
+        self.assertEqual(ab.main(self.args + ["--short-queue"]), 1)
+        report = self.report()
+        self.assertNotIn("pooled", report)
+        self.assertEqual(len(report["pairs"]["boat-1"]["errors"]), 2)
+        self.assertEqual(ab.main(["--report-only", "--output", str(self.output)]), 1)
+        self.assertEqual(self.launch.call_count, 2)
+
     def test_default_missions_and_optional_stress(self):
         self.library.return_value = [dict(CASE, mission=i, name=n, disc=1 if i < 7 else 2)
                                      for i, n in enumerate(ab.MISSIONS, 1)] + [
