@@ -2,6 +2,7 @@
 #pragma once
 
 #include "AILayout.hpp"
+#include "Behavior.hpp"
 #include "Play.hpp"
 #include "ScriptLayout.hpp"
 #include "TriggerLayout.hpp"
@@ -18,13 +19,16 @@ constexpr Address Deliver = 0x800f7ee4, HandlerReturn = 0x800f7f54, Trigger = 0x
                   Process = 0x800f7b50, ScriptEnd = 0x800f8a7c, PathContact = 0x800d20c8,
                   MatrixDelta = 0x80170dc8, AfterDelta = 0x800aaab8;
 constexpr Address Send = 0x800f76e8;
+constexpr Address QueueEvent = 0x8011d640, RegisterTimer = 0x8011e034;
 constexpr bool boundary(Address pc) {
-    return pc == Send || pc == Deliver || pc == Trigger || pc == Process || pc == ScriptEnd ||
+    return pc == QueueEvent || pc == Send || pc == Deliver || pc == Trigger || pc == Process || pc == ScriptEnd ||
            pc == PathContact || pc == MatrixDelta || pc == AfterDelta;
 }
 inline bool gatesEnabled = true, escortEnabled = true, doorsEnabled = true, fireEnabled = true;
+inline bool interrogationEnabled = true;
 struct Counters {
     unsigned duplicates = 0, gates = 0, resumes = 0, grazes = 0, tracks = 0, doors = 0, hazards = 0;
+    unsigned interruptions = 0;
 };
 inline Counters counters;
 
@@ -436,6 +440,113 @@ template <class Guest> bool tracks(Guest &cpu, Memory m) {
     return true;
 }
 
+// Singapore Sling. Before the player crosses the interrogation threshold
+// the guards' scripted state consumes damage without entering combat.
+constexpr TriggerRef Interrogation{0x8032786c, "SB_Trig_Gag_POWInterrogation_Gag12_01"};
+constexpr TriggerRef Interrogators[] = {
+    {0x803285a4, "SB_Enemy_Kempeitai_Xtra160_Gag12_01"},
+    {0x803284fc, "SB_Enemy_Kempeitai_Xtra160_Gag12_02"},
+};
+constexpr TriggerRef PlayerStart{0x80329318, "SB_PlayerStart"};
+constexpr Address TimerBuckets = 0x80326d48, TimerArray = 0x80326d4c, FreeTimer = 0x80326d50;
+constexpr unsigned DamageEvent = 40;
+
+// Only the direct soldier impact caller can supply this frame. Verify both
+// ends of the projectile hit independently of sound, proximity or visibility.
+inline bool guardHit(Memory m, Address sp, Address receiver, Address hit) {
+    using Frame = layout::event::TriggerStack;
+    using Hit = layout::player::HitPrefix;
+    using Bullet = layout::player::Projectile;
+    namespace ai = layout::ai;
+    const auto player = m.player();
+    if (!player || m.dying(player) || !Memory::contains(sp, sizeof(Frame)) ||
+        m.word(sp + offsetof(Frame, savedLR)) != 0x800bf190 ||
+        m.word(sp + offsetof(Frame, owner)) != player || m.word(sp + offsetof(Frame, hit)) != hit ||
+        !behavior::poolBlock(m, hit))
+        return false;
+    const auto bullet = m.word(sp + offsetof(Frame, projectile)), victim = m.word(sp + offsetof(Frame, victim));
+    const auto amount = m.number(hit + offsetof(Hit, damage));
+    if (!std::isfinite(amount) || amount <= 0 || !Memory::contains(bullet, sizeof(Bullet)) ||
+        m.word(bullet + offsetof(Bullet, kind)) != 1 || m.word(bullet + offsetof(Bullet, owner)) != player ||
+        !properties(m, PlayerStart) ||
+        !script(m, m.word(hit + offsetof(Hit, sourceScript)), PlayerStart.address, "Player") ||
+        !Memory::contains(victim, sizeof(ai::SoldierObject)))
+        return false;
+    const auto actor = m.word(victim + offsetof(ai::SoldierObject, aiObject));
+    return Memory::contains(actor, sizeof(ai::Actor)) && m.word(actor + ai::SceneNode) == victim &&
+           m.word(actor + ai::ScriptObject) == receiver && (m.word(actor + ai::Team) >> 16) == 0x0204 &&
+           m.number(actor + offsetof(ai::Actor, health)) > 0 && !m.word(actor + ai::State) &&
+           !m.word(actor + ai::CurrentBehavior);
+}
+
+inline bool timerSlot(Address buckets, Address timer) {
+    using namespace layout::event;
+    const auto first = buckets + offsetof(TimerStorage, timers);
+    return timer >= first && timer < first + sizeof(TimerStorage::timers) && (timer - first) % sizeof(Timer) == 0;
+}
+
+// The two calls are consecutive inside BSObjectTriggerEvent. A reference
+// alone cannot distinguish a queued event from a successfully armed timer.
+inline bool retainedHit(Memory m, Address buckets, Address receiver, Address hit) {
+    using namespace layout::event;
+    for (unsigned i = 0; i < sizeof(TimerStorage::buckets); i += sizeof(TimerBucket)) {
+        const auto timer = m.word(buckets + i + offsetof(TimerBucket, tail));
+        if (timerSlot(buckets, timer) && m.word(timer + offsetof(Timer, context)) == hit &&
+            m.word(timer + offsetof(Timer, receiver)) == receiver &&
+            (m.word(timer + offsetof(Timer, number)) >> 16) == DamageEvent &&
+            m.word(timer + offsetof(Timer, ownsMemory)) == 1)
+            return true;
+    }
+    return false;
+}
+
+template <class Guest> bool interruptInterrogation(Guest &cpu, Memory m) {
+    namespace event = layout::event;
+    const auto receiver = cpu.gpr[3], hit = cpu.gpr[7], gag = m.word(Interrogation.address + trig::Script);
+    if (!receiver || !properties(m, Interrogation) || !script(m, gag, Interrogation.address, "GagTrigger") ||
+        state(m, gag) != 5 || m.word(gag + offsetof(vm::Object, dispatchGate)) != 1 ||
+        (child(m, Interrogators[0], "NPC") != receiver && child(m, Interrogators[1], "NPC") != receiver) ||
+        state(m, receiver) != 13 || m.word(receiver + offsetof(vm::Object, dispatchGate)) != 1 ||
+        !guardHit(m, cpu.gpr[1], receiver, hit))
+        return false;
+    const auto threads = m.word(receiver + vm::Threads), buckets = m.word(TimerBuckets);
+    if (!Memory::contains(threads, 2 * sizeof(vm::Thread)) ||
+        (m.word(threads + sizeof(vm::Thread) + vm::State) >> 16) != 112 ||
+        !Memory::contains(buckets, sizeof(event::TimerStorage)) ||
+        m.word(TimerArray) != buckets + offsetof(event::TimerStorage, timers))
+        return false;
+    const auto refs = m.word(hit + event::References);
+    if (cpu.gpr[27] == 2 && cpu.gpr[4] == threads && cpu.gpr[6] == 13) {
+        const auto handler = cpu.gpr[5];
+        if (refs || !Memory::contains(handler, sizeof(event::Handler)) ||
+            (m.word(handler + offsetof(event::Handler, number)) >> 16) != DamageEvent ||
+            !timerSlot(buckets, m.word(FreeTimer)))
+            return false;
+        // Replace the discarded hit with one guest-owned timer. Four ticks
+        // allow message 331 and the normal combat handlers to run first.
+        cpu.gpr[3] = 4;
+        cpu.gpr[4] = DamageEvent;
+        cpu.gpr[5] = receiver;
+        cpu.gpr[6] = hit;
+        cpu.gpr[7] = 2; // TIMER_APPEND preserves distinct impacts
+        cpu.pc = RegisterTimer;
+        return true;
+    }
+    // The second thread has no damage handler. Use this otherwise empty
+    // call for the normal doorway event. Leave the POW's own trigger alone.
+    if (cpu.gpr[27] != 1 || cpu.gpr[4] != threads + sizeof(vm::Thread) || cpu.gpr[5] ||
+        cpu.gpr[6] != 0xffff || refs != 1 || !retainedHit(m, buckets, receiver, hit))
+        return false;
+    cpu.gpr[3] = gag;
+    cpu.gpr[4] = 262;
+    cpu.gpr[5] = 0;
+    cpu.gpr[6] = m.word(hit + offsetof(layout::player::HitPrefix, sourceScript));
+    cpu.gpr[7] = 1;
+    cpu.pc = Trigger;
+    ++counters.interruptions;
+    return true;
+}
+
 // StaticObject saves changed matrix components relative to the trigger's
 // original transform. On load its live transform can already be rotated.
 template <class Guest> bool kitchen(Guest &cpu, Memory m) {
@@ -530,6 +641,8 @@ inline void gateEvent(Memory m, Address receiver, unsigned event) {
 }
 
 template <class Guest> bool intercept(Guest &cpu) {
+    if (cpu.pc == QueueEvent && (!interrogationEnabled || cpu.lr != 0x800f6ec0 || cpu.gpr[9] != DamageEvent))
+        return false;
     if (!play::session || !play::session->logical || !cpu.ram || cpu.ram_size < 0x1800000 ||
         cpu.exception)
         return false;
@@ -539,6 +652,10 @@ template <class Guest> bool intercept(Guest &cpu) {
     const auto progress = m.progress();
     if (progress.mission != 1)
         return false;
+    if (cpu.pc == QueueEvent)
+        return progress.level == 5 && !progress.won && m.word(TriggerCount) == 1688 &&
+               !m.word(Mode) && !m.word(layout::player::Coop) && !m.leavingLevel() && !m.inMenu() &&
+               interruptInterrogation(cpu, m);
     if (progress.level == 1 && fireEnabled && m.word(TriggerCount) == 1103 && !m.word(Mode)) {
         if (cpu.pc == Send)
             cookSend(cpu, m);

@@ -418,8 +418,134 @@ void doors() {
     assert(counters.doors == 3);
 }
 
+struct InterrogationFixture : Fixture {
+    static constexpr Address Info = Reg, Bullet = Reg + 0x2000, AI = Node + 0x2000;
+    static constexpr Address Hash = Reg + 0x3000, Timer = Hash + 960, Handler = Reg + 0x5000;
+    Address guard;
+    explicit InterrogationFixture(unsigned index) : guard(index ? Left : Right) {
+        m.putWord(Profile + 0x31664, 0x01050400);
+        m.putWord(TriggerCount, 1688);
+        actor(Goal, Interrogation, "GagTrigger", 5);
+        actor(guard, Interrogators[index], "NPC", 13, true);
+        actor(Sensor, PlayerStart, "Player", 1);
+        m.putWord(Goal + 40, 1);
+        m.putWord(guard + 40, 1);
+        m.putWord(guard + 0x13c, 112 << 16);
+        m.putWord(Node + 0x15a8, AI);
+        m.putWord(AI + 8, Node);
+        m.putWord(AI + 12, guard);
+        m.putWord(AI + 0x598, 0x02040000);
+        m.put(AI + 0x730, 17);
+        m.putWord(Bullet + 0x44, 1);
+        m.putWord(Bullet + 0xe0, Player);
+        m.putWord(Stack + 28, Player);
+        m.putWord(Stack + 32, Node);
+        m.putWord(Stack + 40, Info);
+        m.putWord(Stack + 44, Bullet);
+        m.putWord(Stack + 60, 0x800bf190);
+        m.putWord(0x80326d00, 9);
+        m.putWord(0x80326d04, 10);
+        m.putWord(0x80326d08, 128);
+        m.putWord(0x80326d0c, 1);
+        m.putWord(0x80326d10, 1284);
+        m.putWord(0x80326d14, Info);
+        m.putWord(0x80326d48, Hash);
+        m.putWord(0x80326d4c, Timer);
+        m.putWord(0x80326d50, Timer);
+        m.putWord(Info, Sensor);
+        m.put(Info + 4, 10);
+        m.putWord(Handler + 4, 0x00280103);
+        dispatch(false);
+    }
+    void dispatch(bool second) {
+        cpu.pc = 0x8011d640;
+        cpu.lr = 0x800f6ec0;
+        cpu.gpr[3] = guard;
+        cpu.gpr[4] = guard + (second ? 0x120 : 0x100);
+        cpu.gpr[5] = second ? 0 : Handler;
+        cpu.gpr[6] = second ? 0xffff : 13;
+        cpu.gpr[7] = Info;
+        cpu.gpr[9] = 40;
+        cpu.gpr[27] = second ? 1 : 2;
+    }
+};
+
+void interrogation() {
+    for (unsigned index : {0, 1}) {
+        InterrogationFixture f(index);
+        auto &cpu = f.cpu;
+        auto m = f.m;
+        assert(intercept(cpu) && cpu.pc == 0x8011e034 && cpu.lr == 0x800f6ec0);
+        assert(cpu.gpr[3] == 4 && cpu.gpr[4] == 40 && cpu.gpr[5] == f.guard);
+        assert(cpu.gpr[6] == f.Info && cpu.gpr[7] == 2 && !counters.interruptions);
+        // A reference taken by the ordinary queue or an unrelated timer
+        // must never release the scene. Exercise the final bucket too.
+        f.dispatch(true);
+        m.putWord(f.Info + 32, 1);
+        assert(!intercept(cpu));
+        m.putWord(f.Hash + 119 * 8 + 4, f.Timer);
+        m.putWord(f.Timer + 4, 40 << 16);
+        m.putWord(f.Timer + 8, f.guard);
+        m.putWord(f.Timer + 12, f.Info + 40);
+        m.putWord(f.Timer + 16, 1);
+        assert(!intercept(cpu));
+        m.putWord(f.Timer + 12, f.Info);
+        cpu.gpr[5] = f.Handler;
+        assert(!intercept(cpu));
+        cpu.gpr[5] = 0;
+        assert(intercept(cpu) && cpu.pc == Trigger && cpu.lr == 0x800f6ec0);
+        assert(cpu.gpr[3] == Goal && cpu.gpr[4] == 262 && !cpu.gpr[5]);
+        assert(cpu.gpr[6] == Sensor && cpu.gpr[7] == 1 && counters.interruptions == 1);
+        assert(m.number(f.AI + 0x730) == 17 && m.word(f.Info + 32) == 1 && state(m, Goal) == 5);
+        f.set(Goal, 7); // normal doorway event has run
+        f.dispatch(true);
+        assert(!intercept(cpu) && counters.interruptions == 1);
+    }
+}
+
+void interrogationGuards() {
+    InterrogationFixture f(0);
+    auto &cpu = f.cpu;
+    auto m = f.m;
+    auto reject = [&](Address a, Address value) {
+        const auto original = m.word(a);
+        m.putWord(a, value);
+        assert(!intercept(cpu) && cpu.pc == QueueEvent && cpu.gpr[7] == f.Info);
+        m.putWord(a, original);
+    };
+    reject(Profile + 0x31664, 0x01040000);
+    reject(0x802c1b2c, 1); // co-op
+    reject(Mode, 2);
+    reject(Goal + 0x11c, 7 << 16);
+    reject(Goal + 40, 0);
+    reject(f.guard + 0x11c, 34 << 16);
+    reject(f.guard + 0x13c, 0);
+    reject(f.guard + 8, PlayerStart.address);
+    reject(Stack + 60, 0x800b310c); // other damage caller
+    reject(Stack + 32, 0x817ffffc);
+    reject(f.Bullet + 0xe0, Node);
+    reject(f.Info, f.guard);
+    reject(f.Info + 4, 0);
+    reject(f.Info + 4, 0x7fc00000);
+    reject(f.Info + 32, 1);
+    reject(f.AI + 12, Sensor);
+    reject(f.AI + 0x598, 0x01040000);
+    reject(f.AI + 0x730, 0);
+    reject(0x80326d48, 0x817ffffc);
+    reject(0x80326d4c, f.Timer + 4);
+    reject(0x80326d50, 0);
+    reject(0x80326d50, f.Timer + 4);
+    cpu.gpr[9] = 48; // sound alone
+    assert(!intercept(cpu));
+    cpu.gpr[9] = 40;
+    interrogationEnabled = false;
+    assert(!intercept(cpu));
+    interrogationEnabled = true;
+    assert(!counters.interruptions && intercept(cpu));
+}
+
 void guards() {
-    for (auto pc : {Deliver, Trigger, Process, ScriptEnd, PathContact, MatrixDelta, AfterDelta}) {
+    for (auto pc : {Deliver, Trigger, Process, ScriptEnd, PathContact, MatrixDelta, AfterDelta, QueueEvent}) {
         assert(boundary(pc) && !dispatch::routed(pc));
         assert(dispatch::NeedsYieldCheck.at((pc - dispatch::FirstChunk) >> 12));
     }
@@ -510,6 +636,33 @@ void translated(const char *path) {
     for (int i = 0; i < 6 && cpu.pc != 0x800aaac0; ++i)
         assert(module->dispatch(&cpu, cpu.pc) && !cpu.exception);
     assert(cpu.pc == 0x800aaac0 && cpu.gpr[3] == 1);
+
+    // Execute BSRegisterTimerEvent with a nonempty bucket. The game's
+    // allocator must retain the hit and return to the original thread loop.
+    InterrogationFixture shot(1);
+    auto &impact = shot.cpu;
+    impact.msr = 0x2000;
+    impact.downcount = 100000;
+    impact.gpr[13] = 0x80459220;
+    impact.gpr[2] = 0x80469220;
+    for (Address a : {0x802a6238u, 0x802a6240u, 0x802a6248u}) {
+        shot.m.putWord(a, 0x43300000);
+        shot.m.putWord(a + 4, 0x80000000);
+    }
+    shot.m.put(0x80326d58, 119);
+    constexpr Address bucket = InterrogationFixture::Hash + 3 * 8;
+    shot.m.putWord(bucket, shot.Timer + 24);
+    shot.m.putWord(bucket + 4, shot.Timer + 24);
+    shot.m.putWord(shot.Timer + 20, shot.Timer + 48);
+    assert(intercept(impact) && impact.pc == RegisterTimer);
+    for (int i = 0; i < 32 && impact.pc != 0x800f6ec0; ++i)
+        assert(module->dispatch(&impact, impact.pc) && !impact.exception);
+    assert(impact.pc == 0x800f6ec0 && impact.gpr[1] == Stack);
+    assert(shot.m.word(shot.Info + 32) == 1 && shot.m.word(shot.Timer) == 123);
+    assert(shot.m.word(bucket) == shot.Timer + 24 && shot.m.word(bucket + 4) == shot.Timer);
+    assert(shot.m.word(shot.Timer + 24 + 20) == shot.Timer);
+    shot.dispatch(true);
+    assert(intercept(impact) && impact.pc == Trigger && impact.gpr[3] == Goal);
     dlclose(lib);
 }
 #endif
@@ -556,6 +709,8 @@ int main(int argc, char **argv) {
     else if (arg == "escort") escort();
     else if (arg == "contact") contact();
     else if (arg == "doors") doors();
+    else if (arg == "interrogation") interrogation();
+    else if (arg == "interrogation-guards") interrogationGuards();
     else if (arg == "guards") guards();
 #ifdef CHECK_GAME_MODULE
     else translated(argv[1]);

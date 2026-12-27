@@ -222,6 +222,13 @@ names and active script objects. The game still executes the mission scripts.
 
 ### Singapore Sling
 
+Shooting either guard through the open interrogation doorway used to count
+as a hit while the guard ignored the damage. Enhanced now starts the same
+fight as walking into the room. Both guards leave the interrogation and
+the original damage handler processes the shot once. A miss, a sound or
+simply standing outside does not trigger this change. Approach the
+prisoner inside the room to advance the rescue objective.
+
 The two hotel kitchen doors use an original in-game save format that stores
 only changed transform components. Enhanced decodes them against the map's
 original transform, settles a partial swing to the nearer endpoint, and
@@ -241,7 +248,27 @@ Use one comparison switch per fresh run.
 RISING_SUN_ORIGINAL_GATES=1 ./scripts/run.sh
 RISING_SUN_ORIGINAL_ESCORT=1 ./scripts/run.sh
 RISING_SUN_ORIGINAL_KITCHEN=1 ./scripts/run.sh
+RISING_SUN_ORIGINAL_INTERROGATION=1 ./scripts/run.sh
 ```
+
+Muted, offscreen slot 1 checks used a copy of a Singapore Sling instant
+state on Disc 1 with Direct, 1× resolution, 16:9 and Performance timing.
+The slot number is local to this test. The fix identifies the two named
+guards and the waiting interrogation script in the level.
+
+- From the hall, stop just short of the doorway. Fire one suppressed
+  pistol shot at either guard in separate runs. Each took 10 damage
+  (17 to 7), the other targeted the player and the stats gained one
+  shot and one hit. The rescue count stayed at zero. Disabling only
+  the fix counted the same hit but left both guards at 17 health.
+- Walk up to the prisoner after a body shot, a lethal shot or no shot.
+  The game displayed “POW Rescued” and counted one rescue. The same
+  approach worked with repeated Use presses and with no Use input.
+  In the matched runs the prisoner's prompt activated at update 33838
+  and the objective at 33906 regardless of the earlier guard alert.
+- Repeat with a miss, with no shot, and by walking through the doorway
+  before firing. Only the last case started combat, through the normal
+  doorway trigger. All three logged `interrogation=0`.
 
 Controlled local checks ran the translated game routines against copies of
 Philippines and Singapore gameplay memory. The gate test delayed the second
