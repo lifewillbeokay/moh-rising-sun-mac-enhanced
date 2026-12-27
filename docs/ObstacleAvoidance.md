@@ -99,3 +99,39 @@ transitions, player and soldier state, and decision and position hashes.
 The mounted runs logged 88 and 165 skipped turns respectively. Path retries
 stayed at three and seven. The raised panel and returning floor are synthetic
 tests. The mounted replay does not show the missing floor returning.
+
+## Narrow posts in a single navigation cell
+
+A stalled enemy can have space to walk past a post even when a normal
+0.65-unit sidestep lands outside the navigation polygon. After two or
+three failed progress checks on an ordinary local A* walk, Enhanced can
+shorten that step on the rejected side. This requires a confirmed lower
+body obstruction within the next 0.75 units and floor, actor and scenery
+clearance for both legs through to the goal. The original destination
+survives. Links, scripts, attachments and forced cover are excluded.
+
+The narrow-post simulation varies three speeds, three aisle widths, three
+post widths, mirrored or symmetric clearance and 30 or 60 updates per
+second. The previous steering failed to clear the post before retry in
+all 162 cases. The new steering reached the arrival radius within 4.9
+seconds in all 162. These are simulated obstacles. In nine on-foot
+Singapore Sling probes before the rickshaw, most guards followed scripted
+patrols. None of the 81 sampled enemy A* updates reached the two-miss
+threshold. The exact reported pole remains unidentified.
+
+Across the positioning and navigation changes, 34 muted Direct replays
+at 1× and Performance timing matched the pre-sprint build over 18,030
+updates, including player and soldier samples, decision and position
+hashes and script transitions. Windows included all nine mission samples
+in [the audit](AIAudit.md), doorway and ramp following, both bridge
+timings, bulldozer fire, mounted bursts, a sweep through the mission win,
+the rickshaw, Guadalcanal and the Singapore foot routes. The longest
+foot route started at update 144 and ran 1,015 updates with the following
+left-stick inputs (relative start, exclusive end, X, Y), otherwise neutral.
+
+```text
+15,160,-1,0.45;161,330,1,0.2;331,366,0,1;367,574,1,-0.08;575,756,0,1;757,880,1,-0.25
+```
+
+Both bridge triggers and the observed mission win occurred on the same
+updates. The runs sample mission flow and do not cover every branch.

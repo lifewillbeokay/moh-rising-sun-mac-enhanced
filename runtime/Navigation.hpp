@@ -443,6 +443,28 @@ inline bool stalled(Memory m, Address path, float squared) {
     return streak >= 4;
 }
 
+// Only ordinary enemy A* walks can shorten their sidestep. Leave scripted
+// movement, forced cover, links and longer routes to the existing recovery.
+inline bool localEnemyWalk(Memory m, Address ai, Address cell) {
+    using AI = npc::SoldierAI;
+    using Soldier = npc::SoldierObject;
+    if (!Memory::contains(ai, sizeof(AI)) || m.word(ai + npc::Team) >> 16 != 0x0204 ||
+        !(m.number(ai + offsetof(npc::Actor, health)) > 0) || m.word(ai + npc::WalkType) != 2 ||
+        m.word(ai + npc::State) == 1 || m.word(ai + offsetof(npc::Object, nonAI)) ||
+        m.word(ai + npc::CurrentBehavior) == ai + offsetof(AI, scripted) ||
+        m.word(ai + npc::NextBehavior) == ai + offsetof(AI, scripted) ||
+        m.word(ai + offsetof(AI, scripted.active)) || m.word(ai + offsetof(AI, scripted.pendingScript)) ||
+        m.word(ai + offsetof(AI, cover.forced)) || m.word(ai + offsetof(AI, cover.coverScript)))
+        return false;
+    const auto node = m.word(ai + npc::SceneNode), path = ai + AreaPath;
+    return Memory::contains(node, sizeof(Soldier)) && m.word(node + offsetof(Soldier, aiObject)) == ai &&
+           !m.word(node + offsetof(Soldier, attached)) && !m.word(path + offsetof(AreaWalk, followLink)) &&
+           m.word(path + offsetof(AreaWalk, physics)) == ai + offsetof(npc::Object, physics) &&
+           m.word(path + offsetof(AreaWalk, locomotion)) == ai + offsetof(npc::Object, move) &&
+           m.word(path + offsetof(AreaWalk, startNode)) == cell &&
+           m.word(path + offsetof(AreaWalk, goalNode)) == cell;
+}
+
 // Offset only this frame's locomotion objective. Keep the requested destination,
 // solution, portal and arrival checks intact. Stay inside the current convex cell.
 inline void steer(const Mesh &mesh, Address cell, Point actor, Address objective, unsigned streak,
@@ -455,23 +477,30 @@ inline void steer(const Mesh &mesh, Address cell, Point actor, Address objective
         return;
     const float dx = (goal.x - actor.x) / d, dy = (goal.y - actor.y) / d;
     const auto now = mesh.m.number(AIClock), radius = soldierRadius(mesh.m, ai);
-    const auto valid = [&](Point &p) {
-        return mesh.inside(cell, p) && floorHeight(mesh, cell, p) &&
+    const auto onFloor = [&](Point &p) {
+        return floorHeight(mesh, cell, p) &&
                std::abs(p.z - actor.z) <= 0.65f && mesh.locate(p, mesh.network(cell)) == cell;
     };
+    const auto valid = [&](Point &p) { return mesh.inside(cell, p) && onFloor(p); };
     const bool inside = mesh.inside(cell, actor);
     // A free point directly beside the actor may still face a wall. Require
     // space for the first stride back toward the goal. Try a slightly wider
     // step around a corner before leaving it to the normal retry.
+    Point choice{}, outside[2];
+    unsigned count = 0;
+    float best = -1;
     for (float width : {0.65f, 1.05f}) {
-        if (!inside)
+        if (!inside || best >= 0)
             break;
-        Point choice{};
-        float best = -1;
         for (float side : {width, -width}) {
             const auto offset = streak == 2 ? side : -side;
             Point step{actor.x - 0.12f * dx - offset * dy, actor.y - 0.12f * dy + offset * dx, actor.z};
-            if (!valid(step))
+            if (!mesh.inside(cell, step)) {
+                if (width == 0.65f)
+                    outside[count++] = step;
+                continue;
+            }
+            if (!onFloor(step))
                 continue;
             auto next = toward(step, goal, std::min(1.f, 0.75f / xy(step, goal)));
             if (!valid(next))
@@ -484,10 +513,47 @@ inline void steer(const Mesh &mesh, Address cell, Point actor, Address objective
             choice = step;
             best = room;
         }
-        if (best >= 0) {
-            write(mesh.m, objective, choice);
-            return;
+    }
+    // A thin post can leave room to pass even when a full sidestep would
+    // leave the cell. Only retry the rejected sides on a blocked approach.
+    const auto blocked = [&] {
+        // Require positive lower-body contact, not a failed streaming query.
+        const auto next = toward(actor, goal, std::min(1.f, 0.75f / d));
+        scenery::detail::Sweep probe{mesh.m, {actor.x, actor.y, actor.z + radius},
+                                     {next.x, next.y, next.z + radius}, radius - 0.01f};
+        probe.clear();
+        return probe.blocked;
+    };
+    Point landing = goal;
+    if (count && localEnemyWalk(mesh.m, ai, cell) && mesh.locate(actor, mesh.network(cell)) == cell &&
+        valid(landing) && std::abs(landing.z - goal.z) <= 0.1f && blocked()) {
+        for (unsigned i = 0; i < count; ++i) {
+            // Bisect the convex segment to within 0.021 units of its edge.
+            float low = 0, high = 1;
+            for (int j = 0; j < 5; ++j) {
+                const float mid = (low + high) * 0.5f;
+                if (mesh.inside(cell, toward(actor, outside[i], mid)))
+                    low = mid;
+                else
+                    high = mid;
+            }
+            auto step = toward(actor, outside[i], low);
+            if (!low || !valid(step))
+                continue;
+            // Check the entire return leg. Prefer a shorter escape with
+            // equal room so the next update cannot reverse across the post.
+            const float room = std::min(freeSpace(mesh.m, ai, actor, step, now),
+                                        freeSpace(mesh.m, ai, step, goal, now));
+            if (room < 0 || room < best || (room == best && xy(actor, step) >= xy(actor, choice)) ||
+                !clearDetour(mesh.m, ai, actor, step) || !clearDetour(mesh.m, ai, step, goal))
+                continue;
+            choice = step;
+            best = room;
         }
+    }
+    if (best >= 0) {
+        write(mesh.m, objective, choice);
+        return;
     }
 
     // A short wall can separate the walker from a nearby corner of the
