@@ -5,6 +5,7 @@
 #include "Scenery.hpp"
 #include "ScriptLayout.hpp"
 #include <array>
+#include <cstdlib>
 
 namespace enhanced::navigation {
 namespace npc = layout::ai;
@@ -128,6 +129,33 @@ inline float soldierRadius(Memory m, Address ai) {
         }
     }
     return 0.3f;
+}
+
+inline bool torsoEnabled = !std::getenv("RISING_SUN_ORIGINAL_TORSO");
+
+// Check only optional detours, never an authored walk or a weapon ray.
+// The upper sphere in SoldierInit has a broad one-unit radius. Use its
+// current height but keep the lower sphere's scaled width for doorways.
+// Offset both endpoints equally so every leg follows its own floor grade.
+inline bool clearDetour(Memory m, Address ai, Point from, Point to) {
+    const float radius = soldierRadius(m, ai);
+    if (!scenery::clearPath(m, from, to, radius))
+        return false;
+    if (!torsoEnabled || !Memory::contains(ai, npc::IdentityEnd))
+        return true;
+    const auto kind = m.word(ai + npc::Team) >> 16;
+    if (kind != 0x0104 && kind != 0x0204)
+        return true;
+    const auto node = m.word(ai + npc::SceneNode);
+    if (!Memory::contains(node, npc::SphereEnd))
+        return false;
+    const float lift = m.number(node + offsetof(npc::SoldierObject, world2.center.z)) -
+                       m.number(node + offsetof(npc::SoldierObject, world1.center.z));
+    if (!(lift >= 0 && lift <= 4 * radius))
+        return false;
+    from.z += lift;
+    to.z += lift;
+    return scenery::clearPath(m, from, to, radius);
 }
 
 // A negative score rejects the step. Cap the bonus to avoid steering

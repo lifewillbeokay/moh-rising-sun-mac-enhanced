@@ -216,7 +216,7 @@ inline RetreatResult stepAside(const Mesh &mesh, Address start, Point actor, Poi
     const float gap = xy(actor, player);
     if (gap >= 6)
         return RetreatResult::Unsupported;
-    const float now = mesh.m.number(AIClock), foot = soldierRadius(mesh.m, ai);
+    const float now = mesh.m.number(AIClock);
     std::array<Address, 64> queue{start};
     unsigned end = 1;
     float best = -1;
@@ -245,7 +245,7 @@ inline RetreatResult stepAside(const Mesh &mesh, Address start, Point actor, Poi
                 // the guest routes around corners, so check only the landing.
                 const auto from = a == start ? actor : p;
                 if (freeSpace(mesh.m, ai, from, p, now) < 0 ||
-                    !scenery::clearPath(mesh.m, from, p, foot))
+                    !clearDetour(mesh.m, ai, from, p))
                     continue;
                 metDistance = away >= 6;
                 best = score;
@@ -478,8 +478,8 @@ inline void steer(const Mesh &mesh, Address cell, Point actor, Address objective
                 continue;
             const float room = std::min(freeSpace(mesh.m, ai, actor, step, now),
                                         freeSpace(mesh.m, ai, step, next, now));
-            if (room < 0 || room <= best || !scenery::clearPath(mesh.m, actor, step, radius) ||
-                !scenery::clearPath(mesh.m, step, next, radius))
+            if (room < 0 || room <= best || !clearDetour(mesh.m, ai, actor, step) ||
+                !clearDetour(mesh.m, ai, step, next))
                 continue;
             choice = step;
             best = room;
@@ -499,14 +499,14 @@ inline void steer(const Mesh &mesh, Address cell, Point actor, Address objective
         return;
     Point floor = goal;
     if (!floorHeight(mesh, cell, floor) || std::abs(floor.z - goal.z) > 0.1f ||
-        scenery::clearPath(mesh.m, actor, goal, radius))
+        clearDetour(mesh.m, ai, actor, goal))
         return;
 
     // Back up by one body radius, then check a wider turn past the end
     // of the wall. Issue only the first step. Recheck on the next update.
     const auto clear = [&](Point from, Point to) {
         return freeSpace(mesh.m, ai, from, to, now) >= 0 &&
-               scenery::clearPath(mesh.m, from, to, radius);
+               clearDetour(mesh.m, ai, from, to);
     };
     for (float side : {1.f, -1.f}) {
         Point step{actor.x - radius * dx - side * 0.65f * dy,

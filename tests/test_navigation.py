@@ -102,6 +102,12 @@ class NavigationTests(unittest.TestCase):
     def test_solid_pass_through_and_blocked_sides(self):
         subprocess.run([self.binary, "barriers"], check=True)
 
+    def test_detour_torso_height_on_slopes_and_scaled_soldiers(self):
+        subprocess.run([self.binary, "torso-clearance"], check=True)
+
+    def test_raised_obstacles_at_selection_handoff_and_return(self):
+        subprocess.run([self.binary, "torso-movement"], check=True)
+
     def test_stalled_ramp_corner_turn_and_guards(self):
         subprocess.run([self.binary, "ramp"], check=True)
 
