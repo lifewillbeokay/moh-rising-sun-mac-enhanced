@@ -70,7 +70,129 @@ struct Fixture {
     }
 };
 
+constexpr Address Player = 0x80800000, Previous = Trigger + 0x100, OldData = Data + 0x100,
+                  Follow = 0x80810000, Enemy = 0x80818000;
+
+struct Combat : Fixture {
+    Combat() {
+        wall(0, 2, 4);
+        m.putWord(companions::Follow, Follow);
+        m.putWord(Follow, Follow + 64);
+        std::memcpy(ram.data() + (Follow - 0x80000000) + 72, "BuddyFollow", 12);
+        m.putWord(AI + 12, Follow + 256);
+        m.putWord(AI + 16, 4);
+        m.putWord(AI + 0x258, 1);
+        m.putWord(AI + 0x344, 1);
+        m.putWord(AI + 0x360, Player);
+        m.putWord(AI + companions::Offset, AI);
+        m.putWord(AI + companions::Offset + 8, 1);
+        m.putWord(AI + companions::Offset + 12, 0x802e7d28);
+        m.putWord(AI + offsetof(npc::Object, targetAI), Enemy);
+        m.putWord(AI + 0xd8, 1);
+        m.putWord(Enemy + 0x598, 0x02040000);
+        m.put(Enemy + 0x730, 15);
+        navigation::write(m, Enemy + 0x30, {1, 12, 5});
+        m.putWord(Player + 0xd4c, 0x80000000);
+        m.putWord(Player + 0xd44, 0x08000000);
+        navigation::write(m, Player + 0x80, {1, 0, 5});
+        navigation::write(m, Player + 0x11d0, {1, 0, 6.2f});
+        navigation::write(m, Player + 0x11b0, {0, 1, 0});
+        navigation::write(m, AI + 0x30, {1, 1, 5});
+        cpu.gpr[24] = Previous;
+        point(Previous, 2, 1);
+        point(Trigger, 1, 2);
+    }
+    void point(Address marker, float x, unsigned pose) {
+        const auto data = marker == Trigger ? Data : OldData;
+        m.putWord(marker, 0x40000000);
+        m.putWord(marker + 8, data);
+        m.putWord(data + 8, 96);
+        m.putWord(data + 80, pose);
+        navigation::write(m, data + 24, {0, 1, 0});
+        navigation::write(m, data + 48, {x + (pose == 1 ? -.25f : .25f), 2.275f, 5});
+        if (marker == Trigger)
+            navigation::write(m, Stack + 8, {x, 2, 5});
+    }
+};
+
+void aimedChoices() {
+    Combat f;
+    for (float side : {-1.f, 1.f}) {
+        f.point(Previous, 1 + side, side < 0 ? 2 : 1);
+        f.point(Trigger, 1, side < 0 ? 1 : 2);
+        assert(f.rejects() && f.cpu.gpr[24] == Previous);
+        // In the opposite order, let a closer off-axis replacement win.
+        f.point(Previous, 1, 1);
+        f.point(Trigger, 1 + side, 2);
+        navigation::write(f.m, AI + 0x30, {1 + side, 1, 5});
+        assert(!f.rejects());
+        navigation::write(f.m, AI + 0x30, {1, 1, 5});
+    }
+    assert(counters.laneHolds == 2 && counters.alternatives == 4 && counters.rejected == 0);
+    f.point(Trigger, 1, 2);
+    for (float x : {1.1f, 1.6f, 4.f}) {
+        f.point(Previous, x, 1); // another blocker, too close to the shot, too far to travel
+        assert(!f.rejects());
+    }
+    f.point(Previous, 2, 1);
+    assert(f.rejects());
+    // The raw marker is clear of the lane, but the right peek is not.
+    f.point(Previous, 1.5f, 2);
+    assert(!f.rejects());
+    f.point(Previous, 2, 1);
+    companions::yieldEnabled = false;
+    assert(!f.rejects());
+    companions::yieldEnabled = true;
+    f.m.putWord(Player + 0xd44, 0x8000);
+    assert(!f.rejects()); // no active mount
+    f.m.putWord(Player + offsetof(layout::player::PlayerPrefix, mountedWeapon), 0x8080b000);
+    assert(f.rejects());
+    for (auto value : {0u, Trigger, 0x817ffffcu}) {
+        f.cpu.gpr[24] = value; // sole candidate, duplicate or malformed
+        assert(!f.rejects());
+    }
+    f.cpu.gpr[24] = Previous;
+    assert(!f.rejects(Blocked));
+    for (auto address : {Previous, OldData + 8, OldData + 28, Trigger, Data + 28, Player + 0xd44,
+                         Player + 0x11b4, AI + 16, AI + 0x258, AI + 0x360, AI + 0xd8, Enemy + 0x730,
+                         AI + companions::Offset + 8, 0x803e6da8u}) {
+        const auto old = f.m.word(address);
+        f.m.putWord(address, 0);
+        assert(!f.rejects());
+        f.m.putWord(address, old);
+    }
+    for (auto address : {AI + 0xcc4, AI + 0xcc8, AI + 0xd28, AI + 0xd60, AI + 0x378,
+                         AI + npc::NextBehavior, AI + companions::Offset + npc::MovingAway}) {
+        f.m.putWord(address, Follow);
+        assert(!f.rejects());
+        f.m.putWord(address, 0);
+    }
+    for (auto address : {Data + 80, OldData + 80}) {
+        const auto old = f.m.word(address);
+        f.m.putWord(address, 3); // preserve low cover
+        assert(!f.rejects());
+        f.m.putWord(address, old);
+    }
+    f.m.putWord(AI + 0x598, 0x02040000);
+    assert(!f.rejects());
+    f.m.putWord(AI + 0x598, 0x01040001);
+    f.m.put(Data + 48, 1); // computed point no longer matches adjusted destination
+    assert(!f.rejects());
+    f.point(Trigger, 1, 2);
+    f.wall(0, 2, 1); // old choice obstructed
+    assert(!f.rejects());
+    f.m.putWord(scenery_fixture::Object + 4, 0x817ffffc); // cannot verify old choice
+    assert(!f.rejects());
+    scenery_fixture::wall(f.m, 0, 1, 3, 1, 5, 7); // wall between player and cover
+    assert(!f.rejects());
+    f.m.putWord(scenery_fixture::Object + 4, 0x817ffffc); // cannot verify fire lane
+    assert(!f.rejects());
+    f.wall(0, 2, 4);
+    assert(f.rejects());
+}
+
 void choices() {
+    aimedChoices();
     Fixture f;
     for (auto pc : {Provided, Blocked}) {
         assert(boundary(pc) && !dispatch::routed(pc));
@@ -170,8 +292,8 @@ void translated(const char *path) {
     assert(module && module->abi_version == STATICRECOMP_ABI_VERSION);
     assert(module->cpu_abi_version == GXRUNTIME_CPU_ABI_VERSION && module->cpu_state_size == sizeof(CPUState));
     assert(!std::strcmp(module->game_id, "GR8E69"));
-    Fixture f;
-    constexpr Address previous = Trigger + 0x100, it = Trigger + 0x200,
+    Combat f;
+    constexpr Address it = Trigger + 0x200,
                       end = Trigger + 0x300, stop = 0x800fbd00;
     f.m.putWord(0x8031d030, end);
     f.m.putWord(it, end);
@@ -179,9 +301,10 @@ void translated(const char *path) {
         const bool targeted = pc == Provided;
         const auto frame = targeted ? 0x98 : 0x50;
         f.m.putWord(Stack + frame + 4, stop);
-        for (bool blocked : {false, true}) {
+        for (unsigned test = 0; test < (targeted ? 3u : 2u); ++test) {
+            f.m.putWord(Player + 0xd44, test == 2 ? 0x08000000 : 0);
             f.m.putWord(Stack + (targeted ? 0x38 : 0x18), it);
-            f.wall(.8f, 1.f, blocked ? .1f : .4f);
+            f.wall(.8f, 1.f, test == 1 ? .1f : .4f);
             CPUState c{};
             f.prepare(c, pc);
             c.ram = f.ram.data();
@@ -189,16 +312,17 @@ void translated(const char *path) {
             c.msr = 0x2000;
             c.pc = pc - 4;
             c.lr = 0;
-            c.gpr[targeted ? 24 : 26] = previous;
+            c.gpr[targeted ? 24 : 26] = Previous;
             assert(module->dispatch(&c, c.pc));
             assert(c.pc == (targeted ? 0x800e1e8cu : 0x800e1a54u) && c.lr == pc);
             c.pc = c.lr;
             assert(boundary(c.pc) && !intercept(c));
             for (int i = 0; i < 8 && c.pc != stop; ++i)
                 assert(module->dispatch(&c, c.pc) && !c.exception);
-            assert(c.pc == stop && c.gpr[1] == Stack + frame && c.gpr[3] == (blocked ? previous : Trigger));
+            assert(c.pc == stop && c.gpr[1] == Stack + frame && c.gpr[3] == (test ? Previous : Trigger));
         }
     }
+    assert(counters.laneHolds == 1 && counters.rejected == 2);
     dlclose(lib);
 }
 #endif

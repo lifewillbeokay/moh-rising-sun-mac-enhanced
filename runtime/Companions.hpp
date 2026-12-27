@@ -24,6 +24,10 @@ constexpr bool boundary(Address pc) {
            pc == CoverScore || pc == Chase || pc == MovePoint ||
            pc == navigation::Retreat || pc == awareness::UpdateAnimation;
 }
+constexpr bool supportedLevel(unsigned level) {
+    return level == 3 || level == 4 || level == 5 || level == 7 || level == 8 || level == 9;
+}
+
 inline bool retryEnabled = true, yieldEnabled = true, followEnabled = true;
 struct Counters {
     unsigned expired = 0, retries = 0, checks = 0, yields = 0, steps = 0;
@@ -87,48 +91,6 @@ inline bool walkable(const navigation::Mesh &mesh, Address start, Point actor, P
            floorHeight(mesh, goal, p) && std::abs(p.z - actor.z) <= 0.65f && mesh.locate(p, net) == goal;
 }
 
-inline bool sidestep(Memory m, Observation &o, Point player, float now, bool retry = false, bool aimed = false) {
-    navigation::Mesh mesh{m};
-    auto start = m.word(o.ai + offsetof(npc::Object, path.currentNode));
-    const auto actor = navigation::read(m, o.ai + npc::Position);
-    const float gap = xy(actor, player);
-    if (!mesh.valid() || !mesh.enabled(start) || !m.word(o.ai + npc::OnNetwork) ||
-        !actor.valid() || !player.valid() || gap < 0.05f || navigation::distance(actor, player) >= 5.95f ||
-        !mesh.inside(start, actor))
-        return false;
-    const float dx = (actor.x - player.x) / gap, dy = (actor.y - player.y) / gap;
-    for (float length : {1.35f, 1.05f, 1.75f}) {
-        Point choice{};
-        float best = -1;
-        for (int side : {1, -1}) {
-            const float offset = side * length;
-            Point p{actor.x - dy * offset + dx * 0.3f, actor.y + dx * offset + dy * 0.3f, actor.z};
-            // Do not send a pinned buddy back to the same failed side.
-            if (retry && (p.x - actor.x) * (o.destination.x - actor.x) +
-                             (p.y - actor.y) * (o.destination.y - actor.y) > 0)
-                continue;
-            if (!walkable(mesh, start, actor, p))
-                continue;
-            const float room = navigation::freeSpace(m, o.ai, actor, p, now);
-            if (room < 0 || room <= best || !navigation::clearDetour(m, o.ai, actor, p))
-                continue;
-            choice = p;
-            best = room;
-        }
-        if (best >= 0) {
-            o.destination = choice;
-            o.until = now + 1.5f;
-            const auto p = m.player();
-            o.step = {p, mountedWeapon(m, p), m.word(o.ai + offsetof(npc::Object, targetAI)),
-                      m.word(o.ai + npc::State), aimed, false, actor};
-            if (!aimed)
-                o.aimRequests = 0;
-            return true;
-        }
-    }
-    return false;
-}
-
 inline bool blocks(Point eye, Point front, Point feet, float limit) {
     const float dx = feet.x - eye.x, dy = feet.y - eye.y;
     const float horizontal = front.x * front.x + front.y * front.y;
@@ -139,6 +101,65 @@ inline bool blocks(Point eye, Point front, Point feet, float limit) {
     const float side = dx * front.y - dy * front.x, height = eye.z + t * front.z - feet.z;
     return t > 0.15f && t < limit && side * side <= 0.34f * 0.34f * horizontal &&
            height > 0.15f && height < 1.8f;
+}
+
+inline bool sidestep(Memory m, Observation &o, Point player, float now, bool retry = false, bool aimed = false) {
+    navigation::Mesh mesh{m};
+    auto start = m.word(o.ai + offsetof(npc::Object, path.currentNode));
+    const auto actor = navigation::read(m, o.ai + npc::Position);
+    const float gap = xy(actor, player);
+    if (!mesh.valid() || !mesh.enabled(start) || !m.word(o.ai + npc::OnNetwork) ||
+        !actor.valid() || !player.valid() || gap < 0.05f || navigation::distance(actor, player) >= 5.95f ||
+        !mesh.inside(start, actor))
+        return false;
+    const float dx = (actor.x - player.x) / gap, dy = (actor.y - player.y) / gap;
+    // The mounted camera can be offset from the player's body. Compare
+    // both landings with the actual sightline, leaving bump retreats alone.
+    const auto owner = m.player();
+    if (!owner)
+        return false;
+    const auto eye = aimed ? navigation::read(m, owner + layout::player::CameraEye) : Point{};
+    const auto front = aimed ? navigation::read(m, owner + layout::player::CameraForward) : Point{};
+    if (aimed && !blocks(eye, front, actor, 5.5f))
+        return false;
+    const auto lateral = [&](Point point) {
+        return (point.x - eye.x) * front.y - (point.y - eye.y) * front.x;
+    };
+    const float offsetFromAim = lateral(actor);
+    for (float length : {1.35f, 1.05f, 1.75f}) {
+        Point choice{};
+        float best = -1;
+        for (int side : {1, -1}) {
+            const float offset = side * length;
+            Point p{actor.x - dy * offset + dx * 0.3f, actor.y + dx * offset + dy * 0.3f, actor.z};
+            // Do not send a pinned buddy back to the same failed side.
+            if (retry && (p.x - actor.x) * (o.destination.x - actor.x) +
+                             (p.y - actor.y) * (o.destination.y - actor.y) > 0)
+                continue;
+            if (!walkable(mesh, start, actor, p) || (aimed && blocks(eye, front, p, 5.5f)))
+                continue;
+            const float room = navigation::freeSpace(m, o.ai, actor, p, now);
+            // Only break a tie. Preserve the existing order near dead center
+            // and prefer more space around soldiers and reserved positions.
+            const bool stay = aimed && room == best && std::abs(offsetFromAim) > 0.05f &&
+                              offsetFromAim * lateral(p) > 0 && offsetFromAim * lateral(choice) <= 0;
+            if (room < 0 || room < best || (room == best && !stay) ||
+                !navigation::clearDetour(m, o.ai, actor, p))
+                continue;
+            choice = p;
+            best = room;
+        }
+        if (best >= 0) {
+            o.destination = choice;
+            o.until = now + 1.5f;
+            o.step = {owner, mountedWeapon(m, owner), m.word(o.ai + offsetof(npc::Object, targetAI)),
+                      m.word(o.ai + npc::State), aimed, false, actor};
+            if (!aimed)
+                o.aimRequests = 0;
+            return true;
+        }
+    }
+    return false;
 }
 
 inline bool obstructs(Memory m, Address player, Address ai) {
@@ -476,6 +497,11 @@ inline bool stillRequested(Memory m, const Observation &o, Address p) {
     if (step.aimed) {
         if (!yieldEnabled || (!step.redirected && !obstructs(m, p, ai)))
             return false;
+        // A pan can leave the buddy in the sights while covering the landing
+        // too. Do not start a new retreat into the player's line of fire.
+        if (!step.redirected && blocks(navigation::read(m, p + layout::player::CameraEye),
+                                      navigation::read(m, p + layout::player::CameraForward), o.destination, 5.5f))
+            return false;
         // Repeated contact can renew a retreat already handed to the
         // follower. Keep the same short point while still in contact,
         // subject to the same terrain, expiry and ownership checks.
@@ -601,7 +627,7 @@ template <class Guest> bool intercept(Guest &cpu) {
     const auto progress = m.progress();
     const auto p = m.player(), level = progress.level;
     if (!p || m.word(layout::player::Multiplayer) || progress.mission != 1 ||
-        !(level == 3 || level == 4 || level == 5 || level == 7 || level == 8 || level == 9))
+        !supportedLevel(level))
         return false;
     if (cpu.pc == awareness::UpdateAnimation) {
         const auto soldier = cpu.gpr[3];
