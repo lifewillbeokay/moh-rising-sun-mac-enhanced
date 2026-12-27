@@ -130,7 +130,7 @@ struct ViewHistory {
     }
 
     void record(unsigned index, const Mesh &mesh, const Draw &d, const Skeleton *actor, Bytes ram,
-                uintptr_t image = 0) {
+                uintptr_t image = 0, const SkinBounds *bounds = nullptr) {
         // Transient quads have separate vertex history. Never move HUD
         // elements, update the game camera or run simulation twice.
         if (!limit || d.orthographic || d.method == ParticleVertex ||
@@ -168,9 +168,15 @@ struct ViewHistory {
         for (float value : d.projection)
             mix(std::bit_cast<unsigned>(value));
 
+        if (!actor || !mesh.src.format.skinned || !bounds || !bounds->signature)
+            bounds = nullptr;
+        if (bounds)
+            key ^= bounds->signature;
+
         auto track = [&](unsigned slot, const Matrix &matrix) {
             if (d.motionOwner) {
-                objects.add(d.motionOwner, actor != nullptr || d.attachment, key, index, slot, matrix);
+                objects.add(d.motionOwner, actor != nullptr || d.attachment, key, index, slot, matrix,
+                            bounds && bounds->slots[slot].count ? &bounds->slots[slot] : nullptr);
                 return;
             }
             auto pose = std::bit_cast<motion::Pose>(matrix);

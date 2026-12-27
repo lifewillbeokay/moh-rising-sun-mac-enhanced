@@ -46,6 +46,8 @@ struct Buffers {
     id<MTLBuffer> vertices, indices;
     unsigned count = 0, vertexOffset = 0, indexOffset = 0;
 
+    const SkinBounds *bounds = nullptr;
+
     Buffers() = default;
     Buffers(id<MTLDevice> device, const Mesh &m, UploadPage *page) {
         std::array<uint16_t, 3 * MaxVertices> data;
@@ -67,6 +69,15 @@ struct Buffers {
                                        options:MTLResourceStorageModeShared];
         indices = [device newBufferWithBytes:data.data() length:count * sizeof(uint16_t)
                                       options:MTLResourceStorageModeShared];
+    }
+};
+
+// Only the persistent skin upload needs local joint bounds. Keep them
+// in its existing allocation, out of transient particles and UI batches.
+struct SkinBuffers final : Buffers {
+    SkinBounds local;
+    SkinBuffers(id<MTLDevice> device, const Mesh &mesh) : Buffers(device, mesh, nullptr), local(mesh) {
+        bounds = &local;
     }
 };
 
@@ -1234,7 +1245,10 @@ bool encode(Scene &s, Mesh &mesh, const Draw &draw, Bytes ram, const Skeleton *s
         // change on the next batch, even within this same frame.
         std::shared_ptr<Buffers> gpu = transient ? nullptr : mesh.gpu;
         if (!gpu || gpu->vertices.device != s.device) {
-            gpu = std::make_shared<Buffers>(s.device, mesh, page);
+            if (mesh.src.format.skinned)
+                gpu = std::make_shared<SkinBuffers>(s.device, mesh);
+            else
+                gpu = std::make_shared<Buffers>(s.device, mesh, page);
             if (!gpu->vertices || !gpu->indices)
                 return false;
             if (!transient)
@@ -1269,7 +1283,7 @@ bool encode(Scene &s, Mesh &mesh, const Draw &draw, Bytes ram, const Skeleton *s
         if (s.motion.limit)
             s.motion.effects.record(s.frame.packets.size() - 1, mesh, draw);
         s.motion.record(s.frame.parameters.size(), mesh, draw, mesh.src.format.skinned ? skin : nullptr, ram,
-                        draw.count ? reinterpret_cast<uintptr_t>((__bridge void *)images[0]) : 0);
+                        draw.count ? reinterpret_cast<uintptr_t>((__bridge void *)images[0]) : 0, packet.mesh->bounds);
         s.look.record(s.frame.parameters.size(), draw, ram);
         s.frame.parameters.emplace_back().value = p;
         if (fast)

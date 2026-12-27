@@ -3042,6 +3042,8 @@ int main(int argc, char **argv) {
         effectViews(true);
     } else if (action == "actor-owner")
         sharedActorPalette();
+    else if (action == "bounded-skin")
+        boundedSkinMotion();
     else if (action == "bodies")
         frozenBodies();
     else if (action == "stress")

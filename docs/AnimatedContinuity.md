@@ -19,7 +19,7 @@ frame at `0x801da0ac` and has two primitive loops.
 backlinks, the three saved return addresses and the saved node address.
 The addresses are identity tokens only. If validation fails, the
 original pose still renders and the actor takes no part in matching.
-Grouped strips keep the existing distance, rotation and camera checks.
+Grouped strips share the distance, rotation and camera checks.
 A failed joint still rejects every strip of that actor. Other characters
 can continue to move independently. Game timing, the GPU budget,
 real poses and the original executable are unchanged.
@@ -48,6 +48,66 @@ kept both attached during the turn. This check used a close crop of
 the near guard at the dock (capture labels 262 and 263). The Pearl
 Harbor check covered the mounted guns and smoke at labels 899 and 900.
 Readbacks pause the GPU queue and were disabled for timing.
+
+## Fast turns in small skin regions
+
+A joint's transform can change sharply while the skin close to its
+pivot barely moves. In a Guadalcanal replay, this made Gunny jump to
+his destination pose for one intermediate view while his surroundings
+kept moving. All 287 skin slots and both pieces of equipment matched.
+
+The [Metal upload](../apple/EaglScene.mm) now caches a local box and
+vertex count per occupied skin slot, plus a signature of the decoded
+positions and palette indices. Reusing an address for different skin
+geometry breaks the match. The cache uses the same allocation as the
+mesh buffers. The renderer never scans vertices again on a cache hit.
+
+[ObjectHistory](../runtime/EaglObjects.hpp) keeps its ordinary fast
+path. Only a complete pair with both camera observations can retry a
+failed skin turn. The retry requires all of the following.
+
+- Squared basis change above 1 and at most 1.75 on the affected slots.
+  Their combined share must be at most 1/32 of the skin vertex records.
+  Repeated palette entries count by the geometry each actually drives.
+- Positive orientation throughout the linear blend. The four cubic
+  determinant coefficients in Bernstein form must all lie between
+  0.125 and 1.125. This includes both endpoints and guards all phases
+  without assuming that weighted skin transforms are pure rotations.
+- At most 0.5 units of travel for the body and every affected box corner
+  in a common camera space. Body travel uses the vertex-weighted mean
+  motion of the other box centers. Relative to this motion each corner
+  can move up to 0.15 units at rest, increasing with movement up to
+  0.32 units. Neither distance to the camera nor render scale changes
+  these limits.
+
+An unpaired strip, changed lens or owner, camera cut, load, teleport
+or failed equipment check still holds the entire group. Vehicles,
+equipment and ordinary rigid objects never get the wider turn limit.
+
+### Muted quick-save check
+
+US Disc 1, Midnight Raid on Guadalcanal, Direct, Adaptive, 16:9, 4×
+and 2× MSAA. Restore a private checkpoint at update 15454. Hold the
+left stick at (0, −1) for relative updates 3–69, then release. Repeat
+with neutral controls. Compare movement in world units after removing
+camera motion. Each row below uses 5,040 skin vertex records including
+strip duplicates.
+
+| Update | Records over turn limit | Largest squared turn | Actual step on affected vertices | Box bound | Bound relative to body |
+| --- | ---: | ---: | ---: | ---: | ---: |
+| 15463 | 37 | 1.675 | 0.120 | 0.134 | 0.101 |
+| 15509 | 52 | 1.060 | 0.399 | 0.446 | 0.290 |
+
+An offline comparison moved the whole previous pose by half the
+estimated body displacement. At 15509 that left up to 0.330 units
+of movement for the second half of the interval. Blending the matched
+poses split the maximum step evenly at 0.200 units per half. The
+renderer keeps the current pose whenever the blend fails validation.
+
+The instrumented offscreen replay accepted all 289 samples together
+at 15463, 15509, 15694 and 15839 on the movement route and at 15519,
+15664 and 15749 on the neutral route. The renderer generated an extra
+view at each event. Physical display timing requires a separate test.
 
 ## Reproducing the comparison
 

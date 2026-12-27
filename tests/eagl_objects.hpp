@@ -400,6 +400,143 @@ void fogBudget() {
     assert(!smoke.shareFog());
 }
 
+// Two strips share a palette. Four vertices per strip use the two
+// fast-turning slots. The rest move with the body, rifle and helmet.
+void boundedSkinMotion() {
+    enum Case {
+        Walk, Idle, Pan, Distant, Wide, FastBody, LargeTurn, TooMany, Mirror, Collapse, Invalid,
+        UnknownCamera, Cut, Restore, Skip, Owner, Missing, Swap, Lens, Reused, Remapped, Teleport,
+        RifleJump, RifleTurn, Dropped, NoBounds
+    };
+    auto run = [](Case fault, unsigned hz = 60u) {
+        Fixture f;
+        auto gear = f.build();
+        auto src = f.source();
+        src.format.skinned = true;
+        src.bases[2] = src.bases[0];
+        src.size = 544;
+        std::fill_n(f.ram.begin() + f.list, src.size, 0);
+        f.ram[f.list] = 0x98;
+        f.ram[f.list + 2] = 128;
+        for (unsigned i = 0; i < 128; ++i) {
+            auto p = f.ram.data() + f.list + 3 + i * 4;
+            p[0] = i < (fault == TooMany ? 5u : 4u) ? 3 * (1 + i % 2) : 0;
+            p[1] = i < 2 ? 0 : 1;
+        }
+        // In model space the joint turns around (1,0,0). Keep one point
+        // at the pivot. A distant second point must still veto the turn.
+        f.word(Base + 512, 0x04000000);
+        f.word(Base + 516, fault == Distant ? 0x00000800 : 0x00000450);
+        f.word(Base + 520, 0);
+        auto mesh = Mesh::build(src, f.ram);
+        assert(mesh.slots == 3 && mesh.vertices == 128);
+        SkinBounds boxes(mesh);
+        assert(boxes.signature && boxes.slots[2].count == 2 && boxes.slots[1].low[0] == 1);
+        ViewHistory view;
+        const float travel = fault == Idle ? 0 : fault == FastBody ? .6f : .125f;
+        const float camera = fault == Pan ? 1.5f : fault == Cut ? 10 : 0;
+        auto frame = [&](bool next) {
+            view.start(next ? (fault == Restore ? 1 : fault == Skip ? 3 : 2) : 1, hz);
+            auto eye = immediate::Identity;
+            if (next)
+                eye[3] = camera;
+            if (fault != UnknownCamera)
+                view.history.camera.observe(std::bit_cast<enhanced::motion::Pose>(eye));
+            Draw d{};
+            d.method = 0x801d75d0;
+            d.motionOwner = Base + (next && fault == Owner ? 8192 : 4096);
+            d.model = eye;
+            d.model[3] += next ? travel : 0;
+            if (next && fault == Lens)
+                d.projection[0] = 2;
+            Skeleton actor{};
+            actor.rows[0] = actor.rows[1] = actor.rows[2] = d.model;
+            if (next) {
+                auto &joint = actor.rows[1];
+                // cos = .6 gives squared basis change 1.6. Compensating
+                // translation means the vertices actually travel very little.
+                joint[0] = joint[5] = fault == LargeTurn ? 0 : .6f;
+                joint[4] = fault == LargeTurn ? 1 : .8f;
+                joint[1] = -joint[4];
+                joint[3] += 1 - joint[0];
+                joint[7] = -joint[4];
+                if (fault == Wide)
+                    joint[7] += .28f;
+                if (fault == Invalid)
+                    joint[0] = NAN;
+                if (fault == Mirror)
+                    actor.rows[0][10] = -.01f;
+                if (fault == Teleport)
+                    actor.rows[0][3] += 10;
+                actor.rows[2] = joint;
+            }
+            // Even a different slot below the old turn limit can reverse
+            // orientation, or fold at a midpoint with proper endpoints.
+            if (fault == Mirror && !next)
+                actor.rows[0][10] = .5f;
+            if (fault == Collapse) {
+                actor.rows[0][0] = actor.rows[0][5] = next ? -.35f : .35f;
+                actor.rows[0][10] = 1.1f;
+                assert(ObjectHistory::oriented(actor.rows[0], actor.rows[0]));
+            }
+            if (next && (fault == Reused || fault == Remapped)) {
+                if (fault == Reused)
+                    f.word(Base + 516, 0x00000460);
+                else
+                    f.ram[f.list + 3] = 6;
+                mesh = Mesh::build(src, f.ram);
+                boxes = SkinBounds(mesh);
+            }
+            for (unsigned j = 0; j < (next && fault == Missing ? 1u : 2u); ++j) {
+                mesh.src.address = 4096 + 64 * (next && fault == Swap ? 1-j : j);
+                view.record(j, mesh, d, &actor, f.ram, 0, fault == NoBounds ? nullptr : &boxes);
+            }
+            d.method = 0x801c8554;
+            d.attachment = true;
+            for (unsigned j = 0; j < (next && fault == Dropped ? 1u : 2u); ++j) {
+                gear.src.address = 8192 + 64 * j;
+                if (next && fault == RifleJump)
+                    d.model[7] = 9;
+                if (next && fault == RifleTurn)
+                    d.model = actor.rows[1];
+                view.record(2 + j, gear, d, nullptr, f.ram);
+            }
+            return view.finish(true, true);
+        };
+        assert(!frame(false));
+        auto extra = frame(true);
+        if (fault != Walk && fault != Idle && fault != Pan) {
+            assert(!extra && view.moves.empty() && !view.objects.actors);
+            return;
+        }
+        assert(extra == enhanced::motion::extraViews(hz) && view.objects.actors == 1);
+        assert(view.moves.size() == (fault == Idle ? 4 : 8));
+        for (auto &move : view.moves) {
+            assert(move.previous == immediate::Identity);
+            const auto &samples = view.objects.prior.samples;
+            const auto sample = std::find_if(samples.begin(), samples.end(), [&](const auto &s) {
+                return s.draw == move.draw && s.slot == move.slot;
+            });
+            assert(sample != samples.end());
+            assert((move.slot == ViewHistory::Model) == (move.draw >= 2));
+            for (unsigned i = 0; i < extra; ++i) {
+                const auto t = enhanced::motion::phase(i, extra);
+                const auto mid = ViewHistory::at(move.previous, sample->pose, t);
+                // The rotating pivot tracks the body's movement at every
+                // phase. Neither a held limb nor a frozen weapon can pass.
+                assert(std::abs(mid[0] + mid[3] - (1 + t*(travel + camera))) < 1e-5f);
+                assert(std::abs(mid[4] + mid[7]) < 1e-5f);
+            }
+        }
+    };
+    for (auto hz : {60, 90, 120})
+        run(Walk, hz);
+    for (auto c : {Idle, Pan, Distant, Wide, FastBody, LargeTurn, TooMany, Mirror, Collapse, Invalid,
+                   UnknownCamera, Cut, Restore, Skip, Owner, Missing, Swap, Lens, Reused, Remapped, Teleport,
+                   RifleJump, RifleTurn, Dropped, NoBounds})
+        run(c);
+}
+
 void rigidAttachmentOwner() {
     Fixture f;
     f.ram.resize(16384);
