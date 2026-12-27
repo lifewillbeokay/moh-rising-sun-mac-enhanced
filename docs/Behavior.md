@@ -222,12 +222,12 @@ names and active script objects. The game still executes the mission scripts.
 
 ### Singapore Sling
 
-Shooting either guard through the open interrogation doorway used to count
-as a hit while the guard ignored the damage. Enhanced now starts the same
-fight as walking into the room. Both guards leave the interrogation and
-the original damage handler processes the shot once. A miss, a sound or
-simply standing outside does not trigger this change. Approach the
-prisoner inside the room to advance the rescue objective.
+At the first interrogation doorway and on the rooftop, shots could count
+as hits while the guards ignored the damage. A direct hit on either waiting
+guard now starts that encounter's usual fight. Both guards leave the
+interrogation and the game processes the shot once. Misses and ordinary
+detection keep their existing behavior. Approach each prisoner for rescue
+credit. The third prisoner has a separate closet encounter.
 
 The two hotel kitchen doors use an original in-game save format that stores
 only changed transform components. Enhanced decodes them against the map's
@@ -253,8 +253,8 @@ RISING_SUN_ORIGINAL_INTERROGATION=1 ./scripts/run.sh
 
 Muted, offscreen slot 1 checks used a copy of a Singapore Sling instant
 state on Disc 1 with Direct, 1× resolution, 16:9 and Performance timing.
-The slot number is local to this test. The fix identifies the two named
-guards and the waiting interrogation script in the level.
+Slot numbers refer to local test states. The fix pairs each set of named
+guards with its own waiting interrogation script.
 
 - From the hall, stop just short of the doorway. Fire one suppressed
   pistol shot at either guard in separate runs. Each took 10 damage
@@ -269,6 +269,16 @@ guards and the waiting interrogation script in the level.
 - Repeat with a miss, with no shot, and by walking through the doorway
   before firing. Only the last case started combat, through the normal
   doorway trigger. All three logged `interrogation=0`.
+
+Muted rooftop checks used a later slot 2 state with the first POW rescued.
+Fire once without moving, then reload, strafe right and fire at the other
+guard. In each run the hit took the intended guard from 17 health to zero
+and the other targeted the player. Each shot added one hit and left the
+rescue count at one. Walking up to the prisoner after firing advanced the
+count to two after either shot and on an approach without firing. A miss
+and a no-input replay both logged `interrogation=0`. In a delayed shot
+test, the second guard still took damage after the first spotted the player.
+The later slot 3 state near Tanaka already had all three rescues credited.
 
 Controlled local checks ran the translated game routines against copies of
 Philippines and Singapore gameplay memory. The gate test delayed the second

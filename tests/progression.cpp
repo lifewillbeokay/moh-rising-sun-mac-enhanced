@@ -422,11 +422,14 @@ struct InterrogationFixture : Fixture {
     static constexpr Address Info = Reg, Bullet = Reg + 0x2000, AI = Node + 0x2000;
     static constexpr Address Hash = Reg + 0x3000, Timer = Hash + 960, Handler = Reg + 0x5000;
     Address guard;
-    explicit InterrogationFixture(unsigned index) : guard(index ? Left : Right) {
+    explicit InterrogationFixture(unsigned index, unsigned scene = 0) : guard(index ? Left : Right) {
         m.putWord(Profile + 0x31664, 0x01050400);
         m.putWord(TriggerCount, 1688);
-        actor(Goal, Interrogation, "GagTrigger", 5);
-        actor(guard, Interrogators[index], "NPC", 13, true);
+        actor(Goal, Interrogations[scene].trigger, "GagTrigger", 5);
+        // The other encounter must stay armed even after this one ends.
+        actor(Door, Interrogations[1 - scene].trigger, "GagTrigger", 5);
+        m.putWord(Door + 40, 1);
+        actor(guard, Interrogations[scene].guards[index], "NPC", 13, true);
         actor(Sensor, PlayerStart, "Player", 1);
         m.putWord(Goal + 40, 1);
         m.putWord(guard + 40, 1);
@@ -470,9 +473,9 @@ struct InterrogationFixture : Fixture {
     }
 };
 
-void interrogation() {
+void interrogation(unsigned scene) {
     for (unsigned index : {0, 1}) {
-        InterrogationFixture f(index);
+        InterrogationFixture f(index, scene);
         auto &cpu = f.cpu;
         auto m = f.m;
         assert(intercept(cpu) && cpu.pc == 0x8011e034 && cpu.lr == 0x800f6ec0);
@@ -497,9 +500,12 @@ void interrogation() {
         assert(cpu.gpr[3] == Goal && cpu.gpr[4] == 262 && !cpu.gpr[5]);
         assert(cpu.gpr[6] == Sensor && cpu.gpr[7] == 1 && counters.interruptions == 1);
         assert(m.number(f.AI + 0x730) == 17 && m.word(f.Info + 32) == 1 && state(m, Goal) == 5);
-        f.set(Goal, 7); // normal doorway event has run
+        f.set(Goal, 7); // normal approach event has run
         f.dispatch(true);
         assert(!intercept(cpu) && counters.interruptions == 1);
+        f.dispatch(false);
+        m.putWord(f.Info + 32, 0);
+        assert(!intercept(cpu) && state(m, Door) == 5);
     }
 }
 
@@ -521,6 +527,11 @@ void interrogationGuards() {
     reject(f.guard + 0x11c, 34 << 16);
     reject(f.guard + 0x13c, 0);
     reject(f.guard + 8, PlayerStart.address);
+    // A waiting POW also uses the NPC script. Even with a matching state
+    // and a live factory it must never identify a guard encounter.
+    f.actor(Left, {0x80326d8c, "SB_Ally_POW_Xtra172_Gag11_01"}, "NPC", 13, true);
+    assert(!waitingInterrogation(m, Left));
+    assert(!waitingInterrogation(m, 0x817ffffc));
     reject(Stack + 60, 0x800b310c); // other damage caller
     reject(Stack + 32, 0x817ffffc);
     reject(f.Bullet + 0xe0, Node);
@@ -709,7 +720,8 @@ int main(int argc, char **argv) {
     else if (arg == "escort") escort();
     else if (arg == "contact") contact();
     else if (arg == "doors") doors();
-    else if (arg == "interrogation") interrogation();
+    else if (arg == "interrogation") interrogation(0);
+    else if (arg == "rooftop") interrogation(1);
     else if (arg == "interrogation-guards") interrogationGuards();
     else if (arg == "guards") guards();
 #ifdef CHECK_GAME_MODULE
