@@ -51,6 +51,9 @@ Run `./scripts/run.sh --classic` to compare. Each app has its own memory card.
   Mounted gunners now measure how close you are to the gun.
   The [hotel tank](docs/Behavior.md#7-hotel-tank-in-fall-of-the-philippines)
   can aim at its scripted target even if it stops just short of its marker.
+- **[Reinforcements](docs/Behavior.md#soldier-capacity).** Newly loaded solo
+  missions have room for 20 soldiers instead of 15. This reduces enemies
+  disappearing and reappearing during crowded battles like the Burma finale.
 - **Movement and cover.** Soldiers can [sidestep obstacles](docs/ObstacleAvoidance.md),
   retry stalled routes and avoid cover where scenery blocks their position.
 - **[Mission progression](docs/Behavior.md#mission-progression).** Fixes

@@ -285,6 +285,11 @@ before quitting. Use the same build and disc setup when restoring. State files
 are private machine snapshots and can include the current virtual card state.
 Continue to use the original profile saves for long-term progress.
 
+Older states keep the soldier capacity they had when you saved. Restarting
+from the pause menu also reuses that capacity. To get the
+[20-soldier limit](Behavior.md#soldier-capacity), load the mission from the
+game's campaign menu or continue into the next mission.
+
 Enhanced keeps states under `~/Library/Application Support/Rising Sun Enhanced/StateSaves/`.
 It retains the previous file as `.bak` when replacing a state or memory card
 save. On startup it can recover a structurally damaged Rising Sun card file

@@ -35,7 +35,8 @@ inline constexpr Range Hot[] = {
     {0x800e86a0, 0x800ea6a0}, // path bounds and traversal
     // Keep the two chunks containing the Enhanced navigation hooks static.
     {0x800ec6a0, 0x800ed6a0},
-    {0x801236a0, 0x801276a0}, // proximity walks, volumes and flex positions
+    // Keep the object creator chunk static for the shared soldier script pool.
+    {0x801236a0, 0x801266a0}, // proximity walks, volumes and flex positions
     {0x8012d6a0, 0x801336a0},
     // Keep MathFunRandomReal static for the Native 60 muzzle flash clock.
     {0x801346a0, 0x8014b6a0}, // lighting, culling, collision sweeps and projectiles
