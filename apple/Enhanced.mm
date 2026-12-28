@@ -1954,7 +1954,7 @@ Pad readPad(GCExtendedGamepad *p) {
         pauseFor(*session, shouldPause);
     [self refreshLabels:now];
     // Read AppKit display properties on the main thread, including after a window move.
-    if (session->presentation == motion::Native) {
+    if (session->presentation == motion::Native || session->timing == Timing::Native60) {
         const int hz = int(window.screen.maximumFramesPerSecond);
         session->displayHz = hz > 0 ? hz : 60;
     }

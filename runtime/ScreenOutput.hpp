@@ -14,11 +14,16 @@ static MRCOwned<CAMetalLayer *> surface;
 static MRCOwned<id<CAMetalDrawable>> immediateDrawable;
 static MRCOwned<id<MTLCommandBuffer>> immediateCommand;
 
+static NativePresentation pacing;
+static bool pacedDrawable{};
+
 static void setSurface(CAMetalLayer *layer) {
     if (!layer || surface.Get() != layer ||
         (display.worker && display.format != layer.pixelFormat) ||
         (display.screen.pipeline && (display.screen.outputFormat != layer.pixelFormat ||
                                      display.screen.pipeline.Get().device != layer.device))) {
+        pacing = {};
+        pacedDrawable = false;
         immediateCommand.Reset();
         immediateDrawable.Reset();
         display.drain();
@@ -132,6 +137,8 @@ bool composeScreen(std::uint64_t serial, const ScreenLayout &layout,
                 return false;
             }
             perf::Timer timer(perf::local.drawable);
+            static const bool offscreen = std::getenv("RISING_SUN_OFFSCREEN") != nullptr;
+            pacedDrawable = pacing.begin(!offscreen && NativePresentation::eligible(*play::session));
             drawable = MRCRetain([surface.Get() nextDrawable]);
         }
         auto dest = worker ? display.begin(surface, offered->count) : drawable.Get().texture;
@@ -209,10 +216,19 @@ void submitScreen(const ScreenLayout &layout, bool timed, bool compared, bool eq
         if (immediateDrawable) {
             auto cmd = std::move(immediateCommand);
             auto drawable = std::move(immediateDrawable);
-            if (play::session->profiling)
+            const bool paced = pacedDrawable && timed && NativePresentation::eligible(*play::session);
+            if (play::session->profiling) {
                 observe(drawable, play::session->logical, false, true);
-            // Match the backend's vsync policy and presentation timing.
-            if (g_ActiveConfig.iUsePresentDrawable == TriState::On ||
+                std::fprintf(stderr, "[native-offer] update=%u us=%lld paced=%d\n",
+                             play::session->logical.load(), (long long)(CACurrentMediaTime() * 1e6), int(paced));
+            }
+            if (paced) {
+                auto ticket = pacing.submit();
+                [drawable.Get() addPresentedHandler:^(id<MTLDrawable> result) {
+                    ticket->presented(result.presentedTime);
+                }];
+                [cmd.Get() presentDrawable:drawable afterMinimumDuration:NativePresentation::minimum];
+            } else if (g_ActiveConfig.iUsePresentDrawable == TriState::On ||
                 (g_ActiveConfig.iUsePresentDrawable == TriState::Auto && g_ActiveConfig.bVSyncActive))
                 [cmd.Get() presentDrawable:drawable];
             else

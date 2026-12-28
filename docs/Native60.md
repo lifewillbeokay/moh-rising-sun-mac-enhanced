@@ -81,7 +81,81 @@ Missing display timestamps are reported separately on visible runs.
 A short checkpoint comparison cannot establish identical AI behavior,
 every weapon script or full mission completion.
 
-## M1 campaign measurements
+## Pacing on 60 Hz displays
+
+When a visible solo scene is running at Native 60 on a reported 60 Hz
+screen, Enhanced asks Metal to keep each frame on screen for at least
+16.5 ms and allows up to two pending presentations. Waiting for the first
+of two callbacks leaves a refresh for uneven workloads. A missing signal
+after 26 ms or a zero timestamp releases the wait and skips pacing for
+60 submissions. This keeps a locked or disconnected display from stalling
+the game. Other refresh rates, hidden windows, offscreen tests and Adaptive
+Smooth Motion use their existing paths.
+
+Add `--require-paced` to the on-screen command on a 60 Hz display. The
+extra checks flag a missing or duplicate submission, an unmatched timestamp,
+fewer than 95% paced submissions, under 58 displayed FPS or a 95th percentile
+above 20 ms between consecutive game frames. The benchmark checks display
+times in presentation order even when Metal delivers callbacks out of order.
+Gaps over 25 ms include holes in the trace. The consecutive interval
+percentile excludes pairs with missing frames.
+
+### M1 measurements with pacing
+
+One paired, muted pass used the settings and field window above. Rates are
+frames per second. Shown is the number of distinct Metal timestamps over
+real submissions. Paced counts frames submitted through the new queue.
+The last two time columns measure the 95th percentile between consecutive
+frames and the median from final submission to presentation, in milliseconds.
+Submission time excludes input sampling, simulation and most scene rendering.
+
+| Mission | Performance | Native 60 | Display | Shown | Paced | Gaps | p95 interval | Median wait | Review |
+| --- | ---: | ---: | ---: | ---: | ---: | ---: | ---: | ---: | --- |
+| Day of Infamy | 29.97 | 59.70 | 59.67 | 360/360 | 360 | 2 | 16.67 | 32.8 | — |
+| Pearl Harbor | 29.97 | 56.65 | 56.68 | 359/359 | 359 | 16 | 16.67 | 32.8 | display pacing, performance |
+| Fall of the Philippines | 29.97 | 59.81 | 59.84 | 360/360 | 360 | 1 | 16.67 | 32.7 | yaw |
+| Midnight Raid on Guadalcanal | 29.97 | 60.03 | 60.00 | 358/358 | 358 | 0 | 16.67 | 32.7 | — |
+| Pistol Pete Showdown | 29.92 | 59.97 | 60.00 | 360/360 | 360 | 0 | 16.67 | 32.8 | — |
+| Singapore Sling | 29.97 | 60.02 | 59.65 | 360/360 | 353 | 3 | 16.67 | 32.7 | — |
+| In Search of Yamashita’s Gold | 29.16 | 59.64 | 59.34 | 359/359 | 352 | 4 | 16.67 | 32.7 | — |
+| A Bridge on the River Kwai | 29.97 | 59.89 | 59.84 | 359/359 | 359 | 1 | 16.67 | 32.7 | — |
+| Supercarrier Sabotage | 29.97 | 58.70 | 58.69 | 359/359 | 359 | 8 | 16.67 | 32.7 | — |
+
+Metal reported all 3,234 real frames, including 14 submitted without
+pacing. There were 35 gaps over 25 ms across the nine checkpoints,
+compared with 290 in the earlier second pass below. These were separate
+runs on one Mac, with other gameplay fixes between builds. This measures
+visible cadence and cannot establish controller latency.
+
+The queue length is a compromise. In separate six-second checks, allowing
+one pending frame gave about 16 ms from final submission to presentation
+in Singapore but dropped the boat to 50.5 displayed FPS. Two pending frames
+kept the median near 33 ms. The change prioritizes even spacing at the cost
+of extra time in the queue.
+
+Two results needed review.
+
+- In Fall of the Philippines, both modes started firing at the same
+  angle, fired 17 times, had three rounds left and ended with the same
+  actor counts. Horizontal aim differed by 0.028 radians (1.6°) after
+  the burst. The one-degree flag stays in place. Matching recoil with
+  controlled random draws does not reproduce the order of all other
+  random events during a mission.
+- On the boat, one 112 ms field coincided with a 117 ms presentation
+  gap. The CPU thread used 19.7 ms and spent under 0.1 ms acquiring the
+  drawable on that update. The trace does not identify the source of
+  the rest of the delay.
+  A second muted pair using `--require-paced` passed with 29.96 and
+  59.82 updates/s respectively. Metal reported all 359 frames at
+  59.84 displayed FPS with one gap over 25 ms.
+
+A separate sustained-fire check at the Guadalcanal tank showed 57.7
+displayed FPS, one missing timestamp and 14 long gaps. The repeat showed
+60.0 displayed FPS, all 358 timestamps and zero long gaps. Both runs
+recorded 89 mounted firing updates. The 4× selection is a ceiling.
+These checks used mostly 2× scene rendering.
+
+## Earlier M1 campaign measurements
 
 An initial on-screen pass on a 60 Hz M1 compared one muted checkpoint
 per mission at a 4× ceiling. Both columns count game updates. Display

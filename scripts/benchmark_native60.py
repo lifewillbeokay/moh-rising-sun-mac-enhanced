@@ -86,6 +86,51 @@ def check_handoff(fields, native):
     return fields[win]["field"]
 
 
+def presentation(text, start, end):
+    # Presentation callbacks can arrive out of order. Sort by display time
+    # and retain the update IDs so a missing timestamp cannot look like a
+    # slow adjacent frame. Still report all gaps and fail incomplete runs.
+    reports = [r for r in rows(text, "shown") if start < r["update"] <= end]
+    displayed = sorted((r["us"], r["update"]) for r in reports if r["us"] > 0 and not r["middle"])
+    times = sorted({t for t, _ in displayed})
+    count = end - start
+    complete = (len(reports) == len(times) == count and
+                [i for _, i in displayed] == list(range(start + 1, end + 1)))
+    gaps = [b - a for a, b in zip(times, times[1:])]
+    adjacent = [b - a for (a, i), (b, j) in zip(displayed, displayed[1:]) if j == i + 1 and b > a]
+    # This is a compositor interval only. It omits input handling,
+    # simulation and the scene passes before submitScreen.
+    offers = [r for r in rows(text, "native-offer") if start < r["update"] <= end]
+    unique = collections.Counter(r["update"] for r in offers)
+    offered = {r["update"]: r["us"] for r in offers if unique[r["update"]] == 1}
+    paced = sum(r.get("paced") == 1 for r in offers if unique[r["update"]] == 1)
+    latency = [t - offered[i] for t, i in displayed if 0 < offered.get(i, 0) <= t]
+
+    def ms(values, quantile):
+        return sorted(values)[math.ceil(quantile * len(values)) - 1] / 1000 if values else None
+
+    return dict(shown=len(times), complete=complete, offers=len(offered), paced=paced,
+                unpaced=len(offered) - paced,
+                display_fps=round(1e6 * len(gaps) / sum(gaps), 2) if gaps else None,
+                gaps25=sum(g > 25000 for g in gaps), adjacent=len(adjacent),
+                adjacent_gaps25=sum(g > 25000 for g in adjacent), interval_p95_ms=ms(adjacent, .95),
+                submit_samples=len(latency), submit_p50_ms=ms(latency, .50), submit_p95_ms=ms(latency, .95))
+
+
+def pacing_issues(trial):
+    # Opt in on a 60 Hz screen. Controls and higher refresh rates use the
+    # normal presentation path. Allow a few startup frames during recovery.
+    count = trial["real_frames"]
+    issues = []
+    if trial["offers"] != count or trial["submit_samples"] != count:
+        issues.append("incomplete submission timing")
+    if trial["paced"] < .95 * count:
+        issues.append("insufficient paced frames")
+    if (trial["display_fps"] or 0) < 58 or (trial["interval_p95_ms"] or math.inf) > 20:
+        issues.append("display pacing")
+    return issues
+
+
 def measure(text, mission, track, native, scale):
     if "[test-audio] muted=1" not in text:
         raise ValueError("Expected a muted test")
@@ -112,11 +157,6 @@ def measure(text, mission, track, native, scale):
             if row["samples"] != 2 or not 640 <= row["width"] <= 640 * scale:
                 raise ValueError("Unexpected MSAA or raster size")
             widths[row["width"]] += 1
-    displays = [r for r in rows(text, "shown") if start < r["update"] <= end and r["us"] > 0]
-    shown = sorted(set(r["us"] for r in displays))
-    complete = (len(shown) == count and not any(r["middle"] for r in displays) and
-                sorted(r["update"] for r in displays) == list(range(start + 1, end + 1)))
-    gaps = [b - a for a, b in zip(shown, shown[1:])]
     cpu = sorted(r["cpu"] for r in perf.records(text, "timing", window))
     # Record the turn before the first shot. Recoil draws random yaw
     # offsets, so the final angle alone cannot diagnose stick sensitivity.
@@ -137,8 +177,7 @@ def measure(text, mission, track, native, scale):
     win_field = check_handoff(fields, native) if track == "sweep" else None
     return dict(win_field=win_field, updates=count, real_frames=len(frames) - 1, fps=round(count / elapsed, 2),
                 speed=round(SECONDS / elapsed, 4), cpu_p95_ms=cpu[math.ceil(.95 * count) - 1] / 1000,
-                shown=len(shown), complete=complete, display_fps=round(1e6 * len(gaps) / sum(gaps), 2) if gaps else None,
-                gaps25=sum(g > 25000 for g in gaps), widths=dict(widths), fields=t,
+                **presentation(text, start, end), widths=dict(widths), fields=t,
                 shots=game[-1]["shots"] - game[0]["shots"], ammo=game[-1]["ammo"],
                 mounted=sum(r["mountedShot"] for r in game[1:]),
                 won=fields[LAST - 1]["won"], previous=previous,
@@ -194,7 +233,11 @@ def main():
     parser.add_argument("--binary", type=Path, default=perf.BINARY)
     parser.add_argument("--scale", type=int, choices=range(1, 5), default=4)
     parser.add_argument("--onscreen", action="store_true")
+    parser.add_argument("--require-paced", action="store_true",
+                        help="Check Native 60 display cadence and queue coverage on a visible 60 Hz screen")
     args = parser.parse_args()
+    if args.require_paced and not args.onscreen:
+        parser.error("--require-paced needs --onscreen")
     cases = sorted(perf.library(perf.LIBRARY, args.names), key=lambda c: c["mission"])
     directory = Path(tempfile.mkdtemp(dir=perf.BUILD, prefix="native60-"))
     print(f"Muted comparisons in {directory}", flush=True)
@@ -219,6 +262,8 @@ def main():
                 issues.append("performance")
             if args.onscreen and any(not r["complete"] for r in (control, trial)):
                 issues.append("incomplete display timestamps")
+            if args.require_paced:
+                issues.extend(pacing_issues(trial))
         failed |= bool(issues)
         (directory / (case["name"] + ".json")).write_text(json.dumps(result, indent=2) + "\n")
         rates = [result.get(v, {}).get("fps", "failed") for v in ("control", "native")]
