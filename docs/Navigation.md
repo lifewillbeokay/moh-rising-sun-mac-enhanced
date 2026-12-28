@@ -137,6 +137,19 @@ waits for the player before proceeding.
 The synthetic ramp test mirrors the geometry and checks the floor,
 occupancy, partition, closed wall, clear approach and unchanged destination.
 
+At Native 60 an intermediate stride on the scripted walk put the 0.9-unit
+turn outside the polygon. Eight path retries left Harrison pinned to the
+same wall. When he is inside the cell and that turn falls outside,
+Enhanced tries a 0.8-unit turn with the same floor, occupancy and collision
+checks. The fix keeps the original step and requested destination. A
+mirrored regression test checks the intermediate stride and rejects an
+occupied return leg.
+
+In a muted slot 2 replay, Harrison left the ramp at script field 61963
+versus 61962 in Performance. The charge, escort and bridge transitions
+fired at relative fields 780, 1202 and 1715 in Native 60, compared with
+784, 1210 and 1744 in Performance. The corrected run had zero path retries.
+
 ## Follow companions and sustained aim
 
 [Companions.hpp](../runtime/Companions.hpp) runs in the six solo missions

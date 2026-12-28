@@ -193,6 +193,72 @@ void scheduleGuards() {
     m.putWord(GameSettings + offsetof(SettingsPrefix, profile), 0);
     const auto before = f.ram;
     assert(deferSchedule(c) && c.pc == c.lr && c.downcount == 9 && f.ram == before);
+
+    c.downcount = 10;
+    c.pc = ScheduleUpdate;
+    const auto search = c.gpr[3] = 0x80326224;
+    m.putWord(search, 1);
+    m.putWord(search + 12, 0x8011ab0c);
+    m.putWord(search + 20, 1);
+    m.putWord(search + 24, 5);
+    reject(); // target check return
+    c.lr = 0x800f9584;
+    m.putWord(search + 24, 3); // co-op batch
+    reject();
+    m.putWord(search + 24, 5);
+    m.putWord(search + 12, 0x8011ac10);
+    reject();
+    m.putWord(search + 12, 0x8011ab0c);
+    assert(deferSchedule(c) && c.pc == c.lr);
+}
+
+void threatGuards() {
+    using namespace layout::ai;
+    Fixture f;
+    auto &c = f.cpu;
+    auto m = f.m;
+    assert(native60::boundary(ThreatUpdate) && !dispatch::routed(ThreatUpdate));
+    constexpr unsigned List = BehaviorPtr + offsetof(SoldierAI, threats);
+    c.pc = ThreatUpdate;
+    c.lr = SoldierReturn;
+    c.gpr[3] = List;
+    c.gpr[31] = BehaviorPtr;
+    c.fpr[1] = c.fpr[31] = 1;
+    m.putWord(List + offsetof(ThreatEvaluation, owner), BehaviorPtr);
+    m.putWord(List + offsetof(ThreatEvaluation, count), 1);
+    m.put(ScriptTime, 3);
+    m.put(0x802c51ec, 1);
+    auto reject = [&] {
+        assert(!deferThreat(c) && c.pc == ThreatUpdate && c.downcount == 10);
+    };
+    reject(); // no player
+    f.player();
+    f.session.native60Active = false;
+    reject();
+    f.session.native60Active = true;
+    for (auto *reg : {&c.lr, &c.gpr[3], &c.gpr[31]}) {
+        *reg += 4;
+        reject();
+        *reg -= 4;
+    }
+    for (unsigned reg : {1, 31}) {
+        c.fpr[reg] = 2;
+        reject();
+        c.fpr[reg] = 1;
+    }
+    for (unsigned addr : {List + 4, List + 0x3d0, 0x802c51ecu}) {
+        const auto old = m.word(addr);
+        m.putWord(addr, ~0u);
+        reject();
+        m.putWord(addr, old);
+    }
+    for (float t : {0.f, 2.f, 3.5f}) {
+        m.put(ScriptTime, t);
+        reject();
+    }
+    m.put(ScriptTime, 5);
+    const auto before = f.ram;
+    assert(deferThreat(c) && c.pc == c.lr && c.downcount == 9 && f.ram == before);
 }
 
 void shakeGuards() {
@@ -394,15 +460,118 @@ void translated(const char *file) {
         }
         assert(deliveries == 1 && std::abs(poseTime - 3) < 0.00001);
     }
-    // Run BSUtilUpdate, all eleven schedule calls and BSUpdateTimer. Stub
-    // only the external work and the individual registered checks.
+    // CAISoldierObject's last call runs the original 15-slot decay loop
+    // including ClearSlot. Compare scores, count, reaction and top pointer.
+    f.player();
+    auto threats = [&](bool native, std::vector<unsigned> deltas) {
+        constexpr unsigned Soldier = 0x80e00000, List = Soldier + 0x7b0;
+        constexpr unsigned First = List + 0x10, Top = First + 14 * 64;
+        f.session.native60Active = native;
+        m.put(0x802a4ec0, 0.01f);
+        m.putWord(List + 4, Soldier);
+        m.putWord(List + 0x3d0, 2);
+        m.putWord(List + 0x3d4, Top);
+        for (unsigned slot : {First, Top}) {
+            m.putWord(slot, 1);
+            m.putWord(slot + 0x34, 1);
+            m.put(slot + 0x3c, slot == Top ? 2.f : 0.01f);
+        }
+        unsigned tick = 0;
+        float score = 2;
+        for (unsigned i = 0; tick < 420; ++i) {
+            const auto dt = deltas[i % deltas.size()];
+            tick += dt;
+            m.put(ScriptTime, tick);
+            m.put(0x802c51ec, dt);
+            begin(ThreatUpdate, List, dt);
+            cpu.lr = SoldierReturn;
+            cpu.fpr[31] = dt;
+            cpu.gpr[31] = Soldier;
+            for (int j = 0; j < 96 && cpu.pc != SoldierReturn; ++j)
+                step();
+            assert(cpu.pc == SoldierReturn && cpu.gpr[1] == Stack);
+            if (!native || dt == 2 || !(tick & 1))
+                score -= 0.01f;
+            const auto calls = native ? tick / 2 : i + 1;
+            assert(m.word(First) == (calls < 2)); // strict negative expiry
+            assert(m.word(Top) == (score >= 0) && m.word(Top + 0x34) == m.word(Top));
+            assert(m.number(Top + 0x3c) == (score < 0 ? 0.f : score));
+            assert(m.word(List + 0x3d0) == m.word(First) + m.word(Top));
+            assert(m.word(List + 0x3d4) == (score >= 0 ? Top : 0));
+            if (score < 0)
+                return tick;
+        }
+        return 0u;
+    };
+    const auto expiry = threats(false, {2});
+    assert(expiry == 402 && threats(false, {1}) == expiry / 2);
+    assert(threats(true, {1}) == expiry);
+    assert(threats(true, {1, 1, 2}) == expiry);
+    assert(threats(true, {1, 2, 1, 1, 2, 2, 1}) == expiry + 1); // jumps 401 -> 403
+
+    // Run a real projectile sweep through a synthetic static plane. This
+    // covers the local and world fibers and the extents used by broadphase.
+    // As in CScene, retry the contact at its fractional collision time.
+    auto sweep = [&](bool native, std::vector<unsigned> deltas) {
+        constexpr unsigned Bullet = 0x80d00000, Extents = Bullet + 0x200;
+        constexpr float Speed = 2, Plane = 11.5f;
+        f.session.native60Active = native;
+        for (unsigned i = 0; i < 4; ++i) {
+            m.putWord(Bullet + 32 + 4 * i, Extents + 16 * i);
+            m.put(Bullet + 112 + 20 * i, 1); // identity transform
+        }
+        m.put(0x802a8db8, -1);
+        m.put(0x802a8dc0, 3.4028235e38f);
+        m.put(0x802a8dc8, 3.4028235e38f);
+        m.put(Bullet + 164, 0);
+        m.put(Bullet + 176, 20);
+        m.put(Bullet + 252, Speed);
+        m.put(Bullet + 260, 20);
+        m.put(Bullet + 264, -1);
+        auto run = [&](unsigned pc, float dt) {
+            begin(pc, Bullet, 0);
+            cpu.fpr[1] = dt;
+            for (int i = 0; i < 48 && cpu.pc != UpdateReturn; ++i)
+                step();
+            assert(cpu.pc == UpdateReturn && cpu.gpr[1] == Stack);
+        };
+        unsigned tick = 0;
+        for (unsigned n = 0; tick < 6; ++n) {
+            const auto dt = deltas[n % deltas.size()];
+            run(0x8014de04, dt);
+            const float start = Speed * tick;
+            assert(m.number(Bullet + 84) == start && m.number(Bullet + 100) == start);
+            assert(m.number(Bullet + 176) == 20 - tick - dt && m.number(Bullet + 260) == 20 - tick - dt);
+            run(0x8014df18, dt);
+            const float low = m.number(Extents + 40), high = m.number(Extents + 56);
+            assert(low == start && high == start + dt * Speed && m.number(Bullet + 164) == high);
+            if (low < Plane && high >= Plane) {
+                const float contact = (Plane - low) / Speed;
+                run(0x8014df18, contact);
+                assert(m.number(Extents + 40) == start && m.number(Extents + 56) == Plane);
+                assert(m.number(Bullet + 164) == Plane && tick + contact == 5.75f);
+                return;
+            }
+            run(0x8014e0a8, dt);
+            assert(m.number(Bullet + 84) == high);
+            tick += dt;
+        }
+        assert(false);
+    };
+    sweep(false, {2});
+    sweep(true, {1});
+    sweep(true, {1, 2, 1, 2});
+
+    // Run BSUtilUpdate, all eleven schedule calls and BSUpdateTimer.
+    // Eight guards sharing five sight checks per batch exercise rotation
+    // and the original DoTargetSearch one-shot reaction delay.
     f.player();
     m.put(0x802a54b4, 6);
     auto schedules = [&](bool native, std::vector<unsigned> deltas) {
         f.session.native60Active = native;
         constexpr unsigned Search = 0x80326224, Check = 0x80326240, Corpse = 0x8032625c;
         auto setup = [&](unsigned addr, unsigned callback, unsigned interval) {
-            auto reg = Scene + 0x3000 + (addr - Search) * 2;
+            auto reg = Scene + 0x3000 + (addr - Search) * 16;
             m.putWord(addr, 1);
             m.putWord(addr + 4, 1);
             m.putWord(addr + 8, reg);
@@ -414,18 +583,65 @@ void translated(const char *file) {
             m.putWord(reg + 4, m.word(Actor + 36));
             m.putWord(reg + 28, reg);
         };
-        setup(Search, 0x800e28ec, 1);
+        setup(Search, 0x8011ab0c, 1);
         setup(Check, 0x8011ac10, 7);
         setup(Corpse, 0x8011ae78, 29);
+        constexpr unsigned Guards = Scene + 0x4000, Records = Scene + 0x3000;
+        constexpr unsigned VTable = Scene + 0x5000;
+        m.putWord(VTable + 44, Query);
+        m.putWord(VTable + 516, Score);
+        m.putWord(Search + 4, 8);
+        for (unsigned i = 0; i < 8; ++i) {
+            const auto reg = Records + i * 44, object = Guards + i * 64;
+            m.putWord(reg, object);
+            m.putWord(reg + 4, i);
+            m.putWord(reg + 8, 2 + (i & 1)); // alternate FOV and line of sight
+            m.putWord(reg + 28, Records + ((i + 1) % 8) * 44);
+            m.putWord(reg + 32, Records + ((i + 7) % 8) * 44);
+            m.putWord(reg + 36, 1); // unregister on detection
+            m.putWord(reg + 40, 49 << 16);
+            m.putWord(object, VTable);
+            m.putWord(object + 8, object);
+            m.putWord(object + 32, object);
+            m.putWord(object + 36, i);
+        }
         m.put(Time, 0);
         m.putWord(Bucket, 0);
-        unsigned elapsed = 0, checks = 0, searches = 0, corpses = 0;
+        unsigned elapsed = 0, checks = 0, searches = 0, corpses = 0, reactions = 0;
         for (unsigned n = 0; n < 120; ++n) {
             const unsigned dt = deltas[n % deltas.size()];
             begin(0x800f8a2c, 0, dt);
-            for (int i = 0; i < 160 && cpu.pc != UpdateReturn; ++i) {
+            for (int i = 0; i < 320 && cpu.pc != UpdateReturn; ++i) {
                 switch (cpu.pc) {
-                case 0x800e28ec: ++searches; break;
+                case Query: case Score: // synthetic scene and AI getters return this
+                    cpu.pc = cpu.lr;
+                    continue;
+                case 0x800db430: case 0x800dbdc8: {
+                    const unsigned index = searches < 8 ? searches : (searches - 8) % 7;
+                    assert(cpu.gpr[3] == Guards + index * 64);
+                    assert(cpu.pc == (index & 1 ? 0x800dbdc8u : 0x800db430u));
+                    ++searches;
+                    if (index != 7)
+                        break;
+                    m.putWord(cpu.gpr[4], 1);
+                    m.putWord(cpu.gpr[4] + 8, Actor);
+                    cpu.gpr[3] = 1;
+                    cpu.pc = cpu.lr;
+                    continue;
+                }
+                case 0x801339dc: // deterministic random multiplier
+                    assert(cpu.gpr[4] == 1 && cpu.gpr[6] == 9);
+                    cpu.gpr[4] = 4;
+                    break;
+                case 0x80122844: // scripted ReactionDelay
+                    cpu.gpr[3] = 3;
+                    cpu.pc = cpu.lr;
+                    continue;
+                case 0x8011e034: // capture the original timer request
+                    assert(cpu.gpr[3] == 12 && cpu.gpr[4] == 49 && cpu.gpr[5] == Guards + 7 * 64);
+                    assert(cpu.gpr[6] == Actor && cpu.gpr[7] == 1);
+                    ++reactions;
+                    break;
                 case 0x8011ac10: ++checks; break;
                 case 0x8011ae78: ++corpses; break;
                 case 0x8011d920: case 0x800f7b50: // Event and message pumps
@@ -441,7 +657,8 @@ void translated(const char *file) {
             elapsed += dt;
             assert(cpu.pc == UpdateReturn && m.number(Time) == elapsed);
             const auto samples = native ? elapsed / 2 : n + 1;
-            assert(checks == samples / 7 && corpses == samples / 29 && searches == n + 1);
+            assert(checks == samples / 7 && corpses == samples / 29 && searches == samples * 5);
+            assert(reactions == (samples >= 2) && m.word(Search + 4) == 8 - reactions);
         }
     };
     schedules(false, {2});
@@ -546,6 +763,7 @@ int main(int argc, char **argv) {
 int main() {
     guards();
     scheduleGuards();
+    threatGuards();
     shakeGuards();
     thresholds();
 }

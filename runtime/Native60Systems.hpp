@@ -13,8 +13,10 @@ inline constexpr uint32_t FrequencyReturn = 0x800e2898, UpdateReturn = 0x800da09
 inline constexpr uint32_t MovementReturn = 0x800af480;
 inline constexpr uint32_t ScheduleUpdate = 0x8011e914, ScriptTime = 0x80326d58;
 inline constexpr uint32_t ShakeCamera = 0x800b4470, MountedReturn = 0x800aed94;
+inline constexpr uint32_t ThreatUpdate = 0x800f3ad4, SoldierReturn = 0x800dd8bc;
 inline constexpr bool boundary(uint32_t pc) {
-    return pc == FrequencyReturn || pc == MovementReturn || pc == ScheduleUpdate || pc == ShakeCamera;
+    return pc == FrequencyReturn || pc == MovementReturn || pc == ScheduleUpdate ||
+           pc == ShakeCamera || pc == ThreatUpdate;
 }
 
 template <class Guest> inline bool active(const Guest &cpu) {
@@ -30,6 +32,28 @@ inline bool wholeField(float time) {
 inline bool playing(play::Memory m, uint32_t player) {
     return player && !m.inMenu() && !m.letterboxed(player) && !m.dying(player) &&
            !m.leavingLevel() && !m.progress().won;
+}
+
+// CAISoldierObject passes elapsed fields, but CAIThreatEvaluation::Update
+// subtracts 0.01 per call. Keep the original floating-point subtraction
+// and strict expiry test together, once per two fields after BSUpdateTimer.
+template <class Guest> inline bool deferThreat(Guest &cpu) {
+    using namespace layout::ai;
+    if (cpu.pc != ThreatUpdate || cpu.lr != SoldierReturn || !active(cpu) ||
+        cpu.fpr[1] != 1 || cpu.fpr[31] != 1)
+        return false;
+    play::Memory m{cpu.ram};
+    const auto soldier = cpu.gpr[31], list = cpu.gpr[3];
+    if (!m.contains(soldier, sizeof(SoldierAI)) || list != soldier + offsetof(SoldierAI, threats) ||
+        m.word(list + offsetof(ThreatEvaluation, owner)) != soldier ||
+        m.word(list + offsetof(ThreatEvaluation, count)) > 15 || m.number(0x802c51ec) != 1)
+        return false;
+    const float time = m.number(ScriptTime);
+    if (!wholeField(time) || !(uint32_t(time) & 1) || !playing(m, m.player()))
+        return false;
+    cpu.pc = cpu.lr;
+    --cpu.downcount;
+    return true;
 }
 
 // Only the mounted BeginUpdate caller runs once per logical update.
@@ -80,9 +104,10 @@ template <class Guest> inline bool mountedShake(Guest &cpu) {
     return true;
 }
 
-// BSSchedule::Update counts invocations. Keep the target check and corpse
-// search at their original 7 and 29 two-field periods. Leave the one-update
-// proximity, target acquisition and position checks at full responsiveness.
+// BSSchedule::Update counts invocations. Each target-search batch can
+// test five soldiers and request a randomized reaction timer for each hit.
+// Keep sight, target checks and corpse searches on the two-field cadence.
+// Range, proximity and position triggers still run on every update.
 struct Schedule {
     uint32_t active, count, head, callback, frame, interval, limit;
 };
@@ -93,13 +118,23 @@ template <class Guest> inline bool deferSchedule(Guest &cpu) {
     if (cpu.pc != ScheduleUpdate || cpu.fpr[31] != 1 || !active(cpu))
         return false;
     const auto schedule = cpu.gpr[3], stack = cpu.gpr[1];
-    const bool target = schedule == 0x80326240 && cpu.lr == 0x800f9590;
-    const bool corpse = schedule == 0x8032625c && cpu.lr == 0x800f959c;
     play::Memory m{cpu.ram};
-    const auto interval = target ? 7u : 29u;
-    if ((!target && !corpse) || !m.contains(stack, 16) || m.word(stack + 12) != 0x800f8a6c ||
+    uint32_t callback, interval;
+    if (schedule == 0x80326224 && cpu.lr == 0x800f9584 && m.word(schedule + offsetof(Schedule, limit)) == 5) {
+        callback = 0x8011ab0c; // DoTargetSearch
+        interval = 1;
+    } else if (schedule == 0x80326240 && cpu.lr == 0x800f9590) {
+        callback = 0x8011ac10; // DoTargetCheck
+        interval = 7;
+    } else if (schedule == 0x8032625c && cpu.lr == 0x800f959c) {
+        callback = 0x8011ae78; // DoCorpseSearch
+        interval = 29;
+    } else {
+        return false;
+    }
+    if (!m.contains(stack, 16) || m.word(stack + 12) != 0x800f8a6c ||
         m.word(schedule + offsetof(Schedule, active)) != 1 ||
-        m.word(schedule + offsetof(Schedule, callback)) != (target ? 0x8011ac10u : 0x8011ae78u) ||
+        m.word(schedule + offsetof(Schedule, callback)) != callback ||
         m.word(schedule + offsetof(Schedule, interval)) != interval ||
         m.word(schedule + offsetof(Schedule, frame)) >= interval)
         return false;

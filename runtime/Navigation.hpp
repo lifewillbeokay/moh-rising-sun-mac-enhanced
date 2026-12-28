@@ -577,8 +577,16 @@ inline void steer(const Mesh &mesh, Address cell, Point actor, Address objective
     for (float side : {1.f, -1.f}) {
         Point step{actor.x - radius * dx - side * 0.65f * dy,
                    actor.y - radius * dy + side * 0.65f * dx, actor.z};
-        Point turn{actor.x + 0.4f * dx - side * 0.9f * dy,
-                   actor.y + 0.4f * dy + side * 0.9f * dx, actor.z};
+        // At one-field updates a partially completed sidestep can put
+        // the next wide turn outside this cell before the actor clears
+        // the corner. Retry a narrower turn with all three sweeps.
+        const auto turnAt = [&](float width) {
+            return Point{actor.x + 0.4f * dx - side * width * dy,
+                         actor.y + 0.4f * dy + side * width * dx, actor.z};
+        };
+        Point turn = turnAt(0.9f);
+        if (play::session && play::session->native60Active && inside && !mesh.inside(cell, turn))
+            turn = turnAt(0.8f);
         if (valid(step) && valid(turn) && clear(actor, step) && clear(step, turn) && clear(turn, goal)) {
             write(mesh.m, objective, step);
             return;

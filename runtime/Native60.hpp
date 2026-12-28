@@ -28,6 +28,8 @@ template <class Guest> inline bool intercept(Guest &cpu) {
     if (!s || !s->native60Active || !dispatch::active || !cpu.ram ||
         cpu.ram_size < 0x01800000 || cpu.exception || cpu.host_call)
         return false;
+    if (cpu.pc == systems::ThreatUpdate)
+        return systems::deferThreat(cpu);
     if (cpu.pc == systems::ShakeCamera)
         return systems::mountedShake(cpu);
     if (cpu.pc == systems::ScheduleUpdate)
