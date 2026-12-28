@@ -2,6 +2,8 @@
 #pragma once
 
 #include "MenuPointer.hpp"
+#include "Rumble.hpp"
+#include <cstdio>
 #include <algorithm>
 #include <array>
 #include <atomic>
@@ -339,6 +341,7 @@ struct Input {
         return result;
     }
     double lookGain = 1;
+    int rumbleStrength = rumble::DefaultStrength;
     double sensitivity = 1, deadzone = 0.14, dx = 0, dy = 0, mx = 0, my = 0, last = 0;
 
     void disconnectPad() {
@@ -542,6 +545,11 @@ struct Session {
     bool profiling = false;
     std::string_view fieldReplay;
     std::atomic<unsigned> testField{0};
+    rumble::Signal motor;
+    void setMotor(int port, double power) {
+        if (motor.set(port, power) && testing && profiling)
+            std::fprintf(stderr, "[pad-motor] field=%u on=%d\n", testField.load(), power > 0);
+    }
     std::atomic<bool> native60Active{false};
     bool sustainedFire = false;
     unsigned actionStart = 0, campaignSeed = 0;

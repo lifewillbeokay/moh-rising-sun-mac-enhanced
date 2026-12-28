@@ -1222,10 +1222,98 @@ void testBudget() {
     }
 }
 
+void testMotor() {
+    struct Sink {
+        bool available = true;
+        int gain = 0, starts = 0;
+        bool ready() const { return available; }
+        bool start(float value) {
+            assert(!gain && value > 0 && value <= 1);
+            gain = int(std::round(value * 100));
+            ++starts;
+            return true;
+        }
+        void stop() {
+            assert(gain);
+            gain = 0;
+        }
+    };
+    // Every suppression path must consume stale ON commands until the game
+    // actually cycles the motor, even when both edges land in a single tick.
+    for (int mode = 0; mode < 7; ++mode) {
+        Sink sink;
+        Session game;
+        rumble::Bridge gate;
+        rumble::State state{true, false, false, 0, 1, 50};
+        auto tick = [&](unsigned ms) { gate.tick(game.motor, state, ms, sink); };
+        tick(0);
+        game.setMotor(1, 1);
+        tick(1);
+        assert(!sink.gain);
+        game.setMotor(0, 1);
+        tick(2);
+        assert(sink.gain == 50);
+        switch (mode) {
+        case 0: state.paused = true; break;
+        case 1: state.focused = false; break;
+        case 2: state.testing = true; break;
+        case 3: state.strength = 0; break;
+        case 4: sink.available = false; break;
+        case 5: ++state.restore; break;
+        case 6: gate.clear(game.motor, sink); break;
+        }
+        tick(3);
+        assert(!sink.gain);
+        state = {true, false, false, state.restore, 2, 25};
+        sink.available = true;
+        tick(4);
+        game.setMotor(0, 1);
+        tick(5);
+        assert(!sink.gain);
+        game.setMotor(0, 0);
+        game.setMotor(0, 1);
+        tick(6);
+        assert(sink.gain == 25);
+        state.strength = 150;
+        tick(7);
+        assert(sink.gain == 100);
+        tick(254); // No game progress for 250 ms.
+        assert(!sink.gain);
+        ++state.update;
+        tick(255);
+        assert(!sink.gain);
+    }
+
+    Sink sink;
+    rumble::Signal signal;
+    rumble::Bridge bridge;
+    rumble::State state{true, false, false, 0, 1, 75};
+    auto step = [&](unsigned ms, bool on) {
+        ++state.update;
+        signal.set(0, on);
+        bridge.tick(signal, state, ms, sink);
+    };
+    // Two seven-field shots, with polling at every field.
+    for (unsigned field = 0; field < 240; ++field) {
+        const bool on = (field >= 62 && field < 69) || (field >= 175 && field < 182);
+        step(field * 1001 / 60, on);
+        assert(sink.gain == (on ? 75 : 0));
+    }
+    assert(sink.starts == 2);
+    for (unsigned ms = 4000; ms < 24000; ms += 16) {
+        step(ms, true);
+        assert(sink.gain == 75);
+    }
+    assert(sink.starts == 2 + 25); // Renew every 800 ms.
+    step(24000, true);
+    step(24016, true);
+    assert(!sink.gain);
+}
+
 void testControllerCapture() {
     Options options;
     options.select(Controller);
-    assert(options.rows() == Buttons + 4);
+    assert(options.rows() == Buttons + 5);
     Input in;
     options.mode = Listening;
     options.loseFocus();
@@ -1249,10 +1337,16 @@ void testControllerCapture() {
     assert(!options.assign(in, X) && options.assign(in, options.pending));
     in.physical = west;
     assert(in.poll(1).buttons[A] && !in.poll(2).buttons[X]);
+    options.row = Options::RumbleStrength;
+    for (int level : {75, 100, 0, 25}) {
+        options.adjust(in);
+        assert(in.rumbleStrength == level);
+    }
     in.lookGain = 2;
     in.sensitivity = 0.75;
     options.restore(in);
     assert(in.mapping == DefaultPad && in.lookGain == 1 && in.sensitivity == 0.75);
+    assert(in.rumbleStrength == 50);
     options.select(KeyboardMouse);
     options.mode = Listening;
     options.loseFocus();
@@ -1836,6 +1930,7 @@ int main() {
     testCampaign();
     testMenuPointer();
     testBudget();
+    testMotor();
     testControllerCapture();
     testLookGain();
     testFullScreenFlash();

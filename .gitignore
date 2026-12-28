@@ -21,6 +21,7 @@
 !/config/
 !/config/*.json
 !/apple/*.mm
+!/apple/ControllerHaptics.hpp
 !/apple/*.cmake
 !/tests/worker.cpp
 !/tests/enhanced.cpp
@@ -54,4 +55,5 @@
 !/tests/eagl_transport.mm
 !/tests/eagl_scene.mm
 !/tests/renderer_options.mm
+!/tests/rumble.mm
 !tests/fresh_look.hpp

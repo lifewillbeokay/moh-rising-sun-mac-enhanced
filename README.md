@@ -150,7 +150,9 @@ your Mac. Metal handles rendering.
 Yes. Connect a macOS extended gamepad or open **F1 → Keyboard & Mouse**
 and switch **Mouse aiming** to **Direct** for on-foot play. The default
 mouse setting emulates the C-stick. Adjust right-stick response with
-**F1 → Controller → Look sensitivity**.
+**F1 → Controller → Look sensitivity**. On compatible controllers, leave
+**Vibrate** on in the game and set **Rumble strength** in the same
+Controller tab.
 
 **How do I switch discs and keep my progress?**
 

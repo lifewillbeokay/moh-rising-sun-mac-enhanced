@@ -235,6 +235,12 @@ to 200%. Start at 100%. Lower values help with small aiming adjustments.
 Higher values turn faster with less stick travel. Full deflection still
 reaches the same maximum turn rate. Movement and mouse aim are independent.
 
+**Controller → Rumble strength** starts at 50%. Choose **Off**, 25%, 50%,
+75% or 100%. Leave **Vibrate** enabled in the game's own options. Enhanced
+uses the game's vibration cues on the controller shown for port 1 when
+macOS supports its haptics. Pausing, switching apps or loading a state
+stops the current vibration. It takes a fresh cue to start another one.
+
 Choose **Keyboard & Mouse → Preferences** for sensitivity, Y inversion
 and aiming options. Choose **Mouse aiming → Direct** for
 displacement-based mouse look on foot. Set **Direct zoom sensitivity** to

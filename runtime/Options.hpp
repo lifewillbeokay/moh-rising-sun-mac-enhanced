@@ -11,7 +11,7 @@ enum Mode { Browse, Listening, Conflict, ConfirmReset, ConfirmSave };
 // only after a complete assignment under Session::mutex.
 struct Options {
     enum { Sensitivity = Count, InvertY, Aiming, Zoom, CycleWheel, CrouchMode, Restore };
-    enum { StickDeadZone = Buttons, LookSensitivity, PadCrouchMode, PadRestore };
+    enum { StickDeadZone = Buttons, LookSensitivity, PadCrouchMode, RumbleStrength, PadRestore };
     enum {
         Resolution, FitWindow, FullScreen, Aspect, FieldOfView,
         AntiAliasing, Anisotropy, MediaFilter, PersistentBodies,
@@ -158,6 +158,8 @@ struct Options {
                 advance(in.deadzone, zones);
             else if (row == LookSensitivity)
                 advance(in.lookGain, gains);
+            else if (row == RumbleStrength)
+                in.rumbleStrength = (in.rumbleStrength + 25) % 125;
         } else if (page == KeyboardMouse) {
             if (row == Sensitivity)
                 advance(in.sensitivity, gains);
@@ -191,6 +193,7 @@ struct Options {
             in.stance = {};
             in.deadzone = Input{}.deadzone;
             in.lookGain = Input{}.lookGain;
+            in.rumbleStrength = rumble::DefaultStrength;
             break;
         default:
             break;

@@ -145,6 +145,18 @@ class EnhancedTests(unittest.TestCase):
             subprocess.run([exe], check=True)
 
     @unittest.skipUnless(sys.platform == "darwin", "Requires AppKit")
+    def test_controller_haptics_without_hardware(self):
+        root = Path(__file__).resolve().parents[1]
+        with tempfile.TemporaryDirectory() as tmp:
+            exe = Path(tmp) / "rumble"
+            subprocess.run([
+                "c++", "-std=c++20", "-fobjc-arc", "-Wall", "-Wextra", "-Werror",
+                "-I", root / "runtime", root / "tests/rumble.mm", "-o", exe,
+                "-framework", "Foundation", "-framework", "GameController", "-framework", "CoreHaptics",
+            ], check=True)
+            subprocess.run([exe], check=True)
+
+    @unittest.skipUnless(sys.platform == "darwin", "Requires AppKit")
     def test_renderer_preference_and_launch_overrides(self):
         root = Path(__file__).resolve().parents[1]
         env = {k: v for k, v in os.environ.items() if not k.startswith("RISING_SUN_")}
@@ -155,6 +167,7 @@ class EnhancedTests(unittest.TestCase):
                 "c++", "-std=c++20", "-fobjc-arc", "-Wall", "-Wextra", "-Werror",
                 "-I", root / "runtime", root / "tests/renderer_options.mm", "-o", exe,
                 "-framework", "AppKit", "-framework", "GameController", "-framework", "CoreGraphics",
+                "-framework", "CoreHaptics",
                 "-framework", "QuartzCore", "-framework", "Foundation",
             ], check=True)
             subprocess.run([exe, "direct"], env=env, check=True)

@@ -39,6 +39,7 @@ int main(int argc, char **argv) {
                                       @"presentation" : @(int(motion::Native))} forKey:@"EnhancedSettings"];
                 Session saved;
                 configure(saved);
+                assert(saved.input.rumbleStrength == 50);
                 const bool native = timing == Timing::Native60 && direct;
                 assert(saved.directRenderer == direct);
                 assert(saved.timing == (timing == Timing::Native60 && !direct ? Timing::Performance : timing));
@@ -155,6 +156,7 @@ int main(int argc, char **argv) {
         configure(disabled);
         assert(!disabled.input.wheelEnabled && disabled.input.holdCrouch);
         assert(!disabled.input.padHoldCrouch);
+        assert(disabled.input.rumbleStrength == 50);
         [panel navigate:121];
         assert(panel->options.row == A);
         [panel navigate:121];
@@ -164,6 +166,13 @@ int main(int argc, char **argv) {
         panel->options.select(Controller);
         [panel navigate:116]; // Wrap to controller preferences.
         assert(panel->options.row == Options::StickDeadZone);
+        panel->options.row = Options::RumbleStrength;
+        assert([[panel row:Options::RumbleStrength][0] isEqual:@"Rumble strength"]);
+        for (NSString *level in @[ @"50%", @"75%", @"100%" ]) {
+            assert([[panel row:Options::RumbleStrength][1] isEqual:level]);
+            [panel choose];
+        }
+        assert([[panel row:Options::RumbleStrength][1] isEqual:@"Off"]);
         panel->options.row = Options::PadCrouchMode;
         assert([[panel row:Options::PadCrouchMode][0] isEqual:@"Crouch behavior"]);
         assert([[panel row:Options::PadCrouchMode][1] isEqual:@"Toggle"]);
@@ -177,6 +186,7 @@ int main(int argc, char **argv) {
         Session both;
         configure(both);
         assert(both.input.holdCrouch && both.input.padHoldCrouch);
+        assert(both.input.rumbleStrength == 0);
         panel->options.row = Options::PadRestore;
         [panel choose];
         assert(panel->options.mode == ConfirmReset);
@@ -185,6 +195,7 @@ int main(int argc, char **argv) {
         Session reset;
         configure(reset);
         assert(reset.input.holdCrouch && !reset.input.padHoldCrouch);
+        assert(reset.input.rumbleStrength == 50);
         panel->options.select(Display);
         for (NSString *name in @[ @"Render resolution", @"Anti-aliasing", @"Ammo and compass", @"Game timing" ]) {
             assert([[panel row:panel->options.row][0] isEqual:name]);
