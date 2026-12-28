@@ -4,6 +4,7 @@
 #include "Dispatch.hpp"
 #include "Play.hpp"
 #include "Native60Systems.hpp"
+#include "Native60Weapons.hpp"
 
 namespace enhanced::native60 {
 // US GR8E69 revision 0. Independently gated waits in screen_eagl_vsync
@@ -20,7 +21,7 @@ inline bool eligible(const Session &s, play::Memory mem, uint32_t player, bool d
 }
 
 inline bool boundary(uint32_t pc) {
-    return pc == VSync || pc == WaitForRetrace || systems::boundary(pc);
+    return pc == FlashRandom || pc == VSync || pc == WaitForRetrace || systems::boundary(pc);
 }
 
 template <class Guest> inline bool intercept(Guest &cpu) {
@@ -28,6 +29,8 @@ template <class Guest> inline bool intercept(Guest &cpu) {
     if (!s || !s->native60Active || !dispatch::active || !cpu.ram ||
         cpu.ram_size < 0x01800000 || cpu.exception || cpu.host_call)
         return false;
+    if (cpu.pc == FlashRandom)
+        return muzzleFlash(cpu);
     if (cpu.pc == systems::ThreatUpdate)
         return systems::deferThreat(cpu);
     if (cpu.pc == systems::ShakeCamera)

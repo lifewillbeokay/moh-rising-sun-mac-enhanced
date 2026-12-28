@@ -18,13 +18,13 @@ class Native60WeaponTests(unittest.TestCase):
                         self.src, "-o", self.exe], check=True)
         subprocess.run([self.exe], check=True)
 
-    def test_translated_cooldown_and_single_shots(self):
+    def test_translated_cadence_recoil_and_damage(self):
         build = self.src.parents[1] / ".build"
         module = build / "module/gGR8E69_recomp.dylib"
         if not module.is_file():
             self.skipTest("Build the game module to check translated weapon timing")
         core = build / "deps/ModernGekko/vendor/dolphin"
-        subprocess.run(["c++", "-std=c++17", "-DCHECK_GAME_MODULE",
+        subprocess.run(["c++", "-std=c++17", "-O2", "-DCHECK_GAME_MODULE",
                         "-I", core / "Source/Core/Core/PowerPC/StaticRecomp",
                         "-I", core / "GXRuntime/include", self.src, "-o", self.exe], check=True)
         subprocess.run([self.exe, module], check=True)
