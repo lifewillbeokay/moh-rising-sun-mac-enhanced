@@ -74,7 +74,58 @@ void geometry() {
     assert(!requested());
 }
 
+void nativePacing() {
+    Session s;
+    s.visible = true;
+    assert(!NativePresentation::eligible(s));
+    s.native60Active = true;
+    assert(NativePresentation::eligible(s));
+    s.displayHz = 120;
+    assert(!NativePresentation::eligible(s));
+    s.displayHz = 60;
+    s.visible = false;
+    assert(!NativePresentation::eligible(s));
+
+    NativePresentation queue;
+    assert(queue.minimum > .016 && queue.minimum < 1. / 60);
+    assert(queue.begin(true));
+    for (int i = 0; i < 120; ++i) {
+        auto ticket = queue.submit();
+        ticket->presented(10 + i / 60.);
+        assert(queue.begin(true));
+    }
+    auto immediate = std::chrono::milliseconds(0);
+    auto late = queue.submit();
+    assert(queue.begin(true, immediate));
+    auto second = queue.submit();
+    // No callback from either slot. Fail open for one second of updates.
+    assert(!queue.begin(true, immediate));
+    for (int i = 0; i < 60; ++i)
+        assert(!queue.begin(true));
+    assert(queue.begin(true));
+    auto lost = queue.submit();
+    assert(queue.begin(true, immediate));
+    auto fresh = queue.submit();
+    late->presented(15);
+    second->presented(16);
+    // Late callbacks cannot change the new queue's pending count.
+    assert(fresh->pending == 2);
+    fresh->presented(17);
+    assert(queue.begin(true, immediate));
+    assert(!queue.begin(false) && queue.begin(true));
+    queue.submit()->presented(0);
+    assert(!queue.begin(true));
+    queue = {};
+    lost->presented(20);
+    assert(queue.begin(true));
+    auto old = queue.submit();
+    assert(!queue.begin(false) && queue.begin(true));
+    old->presented(21);
+    assert(queue.begin(true));
+}
+
 void pacing() {
+    nativePacing();
     Cadence c;
     double first = c.next(10, true);
     assert(first > 10 + c.step && first < 10 + 2*c.step);

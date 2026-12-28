@@ -49,6 +49,45 @@ class Native60BenchmarkTests(unittest.TestCase):
         self.assertFalse(complete(records[:-1] + [records[-2].replace("update=419", "update=420")]))
         self.assertFalse(complete(records[:-1] + [records[-1].replace("middle=0", "middle=1")]))
 
+    def test_presentation_timing_reorders_callbacks_and_marks_holes(self):
+        text = """[shown] update=4 us=65000 middle=0
+[shown] update=1 us=10000 middle=0
+[shown] update=2 us=26000 middle=0
+[native-offer] update=1 us=1000
+[native-offer] update=2 us=15000
+[native-offer] update=4 us=66000"""
+        partial = bench.presentation(text, 0, 4)
+        self.assertFalse(partial["complete"])
+        self.assertEqual(partial["gaps25"], 1)
+        self.assertEqual(partial["adjacent_gaps25"], 0)
+        self.assertEqual(partial["interval_p95_ms"], 16)
+        self.assertEqual(partial["submit_samples"], 2)
+        self.assertEqual(partial["submit_p50_ms"], 9)
+        self.assertEqual(partial["submit_p95_ms"], 11)
+        full = text + "\n[shown] update=3 us=36000 middle=0"
+        self.assertTrue(bench.presentation(full, 0, 4)["complete"])
+        self.assertEqual(bench.presentation(full, 0, 4)["interval_p95_ms"], 29)
+        self.assertFalse(bench.presentation(full.replace("36000", "25000"), 0, 4)["complete"])
+        self.assertFalse(bench.presentation(full.replace("36000", "0"), 0, 4)["complete"])
+
+    def test_pacing_review_requires_real_coverage_and_matching_offers(self):
+        offers = [f"[native-offer] update={i} us={16667*i-1000} paced=1" for i in range(1, 101)]
+        shown = [f"[shown] update={i} us={16667*i} middle=0" for i in range(1, 101)]
+
+        def review(lines):
+            sample = bench.presentation("\n".join(lines + shown), 0, 100)
+            return bench.pacing_issues(dict(sample, real_frames=100))
+
+        self.assertEqual(review(offers), [])
+        unpaced = [s.replace("paced=1", "paced=0") for s in offers]
+        self.assertIn("insufficient paced frames", review(unpaced))
+        self.assertEqual(review(unpaced[:2] + offers[2:]), [])
+        self.assertIn("incomplete submission timing", review(offers[1:]))
+        self.assertIn("incomplete submission timing", review(offers + offers[:1]))
+        self.assertIn("incomplete submission timing", review([offers[0].replace("15667", "17000")] + offers[1:]))
+        shown = [f"[shown] update={i} us={33333*i} middle=0" for i in range(1, 101)]
+        self.assertIn("display pacing", review(offers))
+
     def test_platform_alignment_requires_the_same_level_timer(self):
         a = bench.measure(log(False), 1, "action", False, 4)
         b = bench.measure(log(True), 1, "action", True, 4)

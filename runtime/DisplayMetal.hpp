@@ -7,6 +7,10 @@
 #import <QuartzCore/CAMetalLayer.h>
 #include <atomic>
 #include <cstdio>
+#include <chrono>
+#include <memory>
+#include <mutex>
+#include <condition_variable>
 
 namespace enhanced::motion {
 using Texture = MRCOwned<id<MTLTexture>>;
@@ -143,6 +147,59 @@ struct DisplayCopies {
     Copy take(id<MTLTexture> source) {
         auto *copy = find(source);
         return copy ? std::exchange(*copy, Copy{}) : Copy{};
+    }
+};
+
+// Keep up to two real drawables in flight. This gives Metal one refresh
+// of slack when a frame runs long. The callback retains only its queue,
+// so late signals after a reset cannot affect another queue or session.
+struct NativePresentation {
+    struct Queue {
+        std::mutex mutex;
+        std::condition_variable cv;
+        unsigned pending{};
+        bool lost{};
+        void presented(double time) {
+            std::lock_guard lock(mutex);
+            lost |= !(time > 0);
+            --pending;
+            cv.notify_one();
+        }
+    };
+    std::shared_ptr<Queue> queue;
+    unsigned cooldown{};
+    static constexpr double minimum = .99 / 60;
+
+    static bool eligible(const Session &s) {
+        return s.native60Active && s.visible && s.displayHz == 60;
+    }
+    bool begin(bool enabled, std::chrono::milliseconds limit = std::chrono::milliseconds(26)) {
+        if (!enabled) {
+            *this = {};
+            return false;
+        }
+        if (cooldown) {
+            --cooldown;
+            return false;
+        }
+        // Allow a short catch-up during startup. A locked or disconnected
+        // screen may send zero or no timestamp. Never wait indefinitely.
+        if (auto q = queue) {
+            std::unique_lock lock(q->mutex);
+            if (!q->cv.wait_for(lock, limit, [&] { return q->pending < 2 || q->lost; }) || q->lost) {
+                queue.reset();
+                cooldown = 60;
+                return false;
+            }
+        }
+        return true;
+    }
+    auto submit() {
+        if (!queue)
+            queue = std::make_shared<Queue>();
+        std::lock_guard lock(queue->mutex);
+        ++queue->pending;
+        return queue;
     }
 };
 
