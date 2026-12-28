@@ -4,6 +4,7 @@
 #import <CoreGraphics/CoreGraphics.h>
 #import <IOKit/hidsystem/IOLLEvent.h>
 #include "Options.hpp"
+#include "ControllerHaptics.hpp"
 #include "Play.hpp"
 #include "Motion.hpp"
 #include "Saves.hpp"
@@ -323,6 +324,7 @@ Pad readPad(GCExtendedGamepad *p) {
     NSWindow *window;
     NSMenuItem *settings, *displaySettings, *fps, *performancePanel, *capture;
     NSString *deviceName;
+    rumble::ControllerMotor haptics;
     GCController *controller;
     RisingOverlay *overlay;
     Options options;
@@ -393,6 +395,7 @@ Pad readPad(GCExtendedGamepad *p) {
         @"directRenderer" : @(nextDirectRenderer),
         @"persistentBodies" : @(nextPersistentBodies),
         @"lookGain" : @(in.lookGain),
+        @"rumbleStrength" : @(in.rumbleStrength),
         @"panel" : @(session->panel),
         @"prompts" : @(session->prompts),
         @"aspect" : @(session->aspect),
@@ -567,6 +570,9 @@ Pad readPad(GCExtendedGamepad *p) {
     }
     if (row == Options::LookSensitivity && options.page == Controller)
         return @[ @"Look sensitivity", [NSString stringWithFormat:@"%.0f%%", in.lookGain * 100] ];
+    if (row == Options::RumbleStrength && options.page == Controller)
+        return @[ @"Rumble strength", in.rumbleStrength ?
+            [NSString stringWithFormat:@"%d%%", in.rumbleStrength] : @"Off" ];
     if (row == Options::StickDeadZone && options.page == Controller)
         return @[ @"Stick dead zone", [NSString stringWithFormat:@"%.0f%%", in.deadzone * 100] ];
     if (options.page == KeyboardMouse) {
@@ -1050,6 +1056,7 @@ Pad readPad(GCExtendedGamepad *p) {
     }
 }
 - (void)usePad:(GCController *)pad {
+    haptics.disconnect(session->motor);
     controller.extendedGamepad.valueChangedHandler = nil;
     controller = pad;
     padActive = false;
@@ -1123,6 +1130,7 @@ Pad readPad(GCExtendedGamepad *p) {
     [self refresh];
 }
 - (void)clear:(NSNotification *)note {
+    haptics.gate.clear(session->motor, haptics.sink);
     recapture = false;
     [self releasePointer];
     if (note)
@@ -1482,12 +1490,15 @@ Pad readPad(GCExtendedGamepad *p) {
         options.row = Options::PadCrouchMode;
         [self choose];
         ok &= session->input.padHoldCrouch && !session->input.holdCrouch;
+        options.row = Options::RumbleStrength;
+        [self choose];
+        ok &= session->input.rumbleStrength == 75;
         options.row = Options::PadRestore;
         [self choose];
         options.choice = 0;
         [self choose];
         ok &= !session->input.padHoldCrouch && session->input.mapping == DefaultPad &&
-              session->input.lookGain == 1 &&
+              session->input.lookGain == 1 && session->input.rumbleStrength == 50 &&
               session->input.deadzone == Input{}.deadzone;
         options.select(Display);
         const int original = session->presentation;
@@ -1964,6 +1975,12 @@ Pad readPad(GCExtendedGamepad *p) {
         if (session->testing)
             std::fprintf(stderr, "[window] visible=%d\n", visible);
     }
+    if (controller) {
+        const rumble::State state{focus && visible, shouldPause || session->pause.owned ||
+            session->startMenu || session->shell, session->testing, session->restoreEpoch.load(),
+            session->logical.load(), session->input.rumbleStrength};
+        haptics.update(session->motor, state, uint64_t(now * 1000), controller);
+    }
     if (session->benchmark || focus) {
         auto *pad = controller.extendedGamepad;
         [self pad:readPad(pad) back:pad.buttonOptions.pressed];
@@ -2068,6 +2085,7 @@ Pad readPad(GCExtendedGamepad *p) {
 }
 - (void)stop {
     [timer invalidate];
+    haptics.disconnect(session->motor);
     controller.extendedGamepad.valueChangedHandler = nil;
     [stats removeFromSuperview];
     [hintBar removeFromSuperview];
@@ -2152,6 +2170,11 @@ void configure(Session &session) {
     session.filterMedia = [prefs[@"filterMedia"] boolValue];
     if (prefs[@"lookGain"])
         in.lookGain = std::clamp([prefs[@"lookGain"] doubleValue], 0.5, 2.0);
+    if ([prefs[@"rumbleStrength"] isKindOfClass:NSNumber.class]) {
+        const int value = [prefs[@"rumbleStrength"] intValue];
+        if (value >= 0 && value <= 100 && value % 25 == 0)
+            in.rumbleStrength = value;
+    }
     if (prefs[@"autoPause"])
         session.autoPause = [prefs[@"autoPause"] boolValue];
     if (prefs[@"prompts"])

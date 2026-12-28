@@ -10,7 +10,8 @@ function(add_rising_sun)
         "${CMAKE_SOURCE_DIR}/vendor/dolphin/Source/Core"
         "${CMAKE_SOURCE_DIR}/vendor/dolphin/GXRuntime/include")
     target_link_libraries(RisingSun PRIVATE ModernGekko::Runtime core uicommon
-        "-framework Foundation" "-framework Metal" "-framework AppKit" "-framework GameController" "-framework CoreGraphics")
+        "-framework Foundation" "-framework Metal" "-framework AppKit" "-framework GameController"
+        "-framework CoreHaptics" "-framework CoreGraphics")
     set_source_files_properties("${port}/apple/Main.mm" "${port}/apple/Enhanced.mm"
         "${port}/apple/Eagl.mm" "${port}/apple/EaglScene.mm" PROPERTIES COMPILE_OPTIONS "-fobjc-arc")
     set_target_properties(RisingSun PROPERTIES RUNTIME_OUTPUT_DIRECTORY "${CMAKE_BINARY_DIR}/classic")
@@ -418,6 +419,18 @@ cmake_language(DEFER CALL enhanced_pause_title)
 # Enhanced receives gamepad input through GameController and hotplug
 # notifications in AppKit. Leave SDL's separate device loop to Classic.
 function(enhanced_input)
+    # Forward the original port motor commands to the AppKit controller.
+    # Keep the host's configured output path intact, including Classic.
+    enhanced_source(core Core/HW/GCPad.cpp
+        4fde53bf33c8c24bae506dc560246df988e033022ddff45e13421eb1e947cf20 Play.hpp
+        [=[  static_cast<GCPad*>(s_config.GetController(pad_num))->SetOutput(strength);]=]
+        [=[  if (auto* session = enhanced::play::session)
+    session->setMotor(pad_num, strength);
+  static_cast<GCPad*>(s_config.GetController(pad_num))->SetOutput(strength);]=]
+        [=[  static_cast<GCPad*>(s_config.GetController(pad_num))->SetOutput(0.0);]=]
+        [=[  if (auto* session = enhanced::play::session)
+    session->setMotor(pad_num, 0.0);
+  static_cast<GCPad*>(s_config.GetController(pad_num))->SetOutput(0.0);]=])
     enhanced_source(inputcommon InputCommon/ControllerInterface/ControllerInterface.cpp
         380b8111dfe886d5db759306bc5bcf58b8b022a9426dc6ff2aa77d23636ed1d6 Play.hpp
         "m_input_backends.emplace_back(ciface::SDL::CreateInputBackend(this));"
