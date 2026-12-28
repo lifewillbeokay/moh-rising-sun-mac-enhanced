@@ -25,7 +25,7 @@ struct WeaponClock {
     static constexpr uint32_t Reloading = 0x80000000, Fired = 0x40000000;
 
     unsigned last{}, epoch{}, active{};
-    bool carry{}, firing{};
+    bool carry{}, firing{}, overshot{};
 
     static uint32_t selected(play::Memory m, uint32_t player, bool mounted) {
         if (mounted)
@@ -65,29 +65,40 @@ struct WeaponClock {
             *this = {};
             return;
         }
-        if (last + 1 != tick || epoch != restore || active != gun)
-            carry = firing = false;
+        const bool contiguous = last + 1 == tick && epoch == restore && active == gun;
+        if (!contiguous)
+            carry = firing = overshot = false;
         last = tick;
         epoch = restore;
         active = gun;
 
         // Shoot types 2 and 3 switch to type 1 on the triggering update.
-        // Only correct a successful, held type-0 shot at a single field.
+        // During sustained fire a missed retrace can make one update span
+        // two fields. Keep the odd-interval carry across that update.
+        const auto fields = m.number(NumTicks);
         const auto flags = m.word(gun + offsetof(weapon::FiringWeaponPrefix, status));
         const bool wasFiring = firing;
+        const int overrun = overshot ? 1 : 0;
         firing = flags & Fired;
-        if (m.word(gun + offsetof(WeaponTiming, shootType)) || (flags & Reloading) || m.number(NumTicks) != 1.f) {
+        overshot = false;
+        if (m.word(gun + offsetof(WeaponTiming, shootType)) || (flags & Reloading) ||
+            !(fields == 1 || (contiguous && fields == 2))) {
             carry = false;
             return;
         }
-        if (!firing || wasFiring)
+        const auto addr = gun + offsetof(WeaponTiming, cooldown);
+        if (!firing || wasFiring) {
+            // A two-field decrement from one leaves -1. FireBullet adds
+            // that remainder on its next update. Keep the one-field debt
+            // without dropping the correction for the entire next shot.
+            overshot = !firing && fields == 2 && m.number(addr) == -1;
             return;
+        }
         const auto props = m.word(gun + offsetof(weapon::WeaponPrefix, properties));
         if (!m.contains(props, sizeof(weapon::WeaponPropertiesPrefix)))
             return;
         const auto rate = m.word(props + offsetof(WeaponRates, clipSize)) & 0xffff;
-        const auto addr = gun + offsetof(WeaponTiming, cooldown);
-        if (!rate || rate > 0x7fff || m.number(addr) != float(rate))
+        if (!rate || rate > 0x7fff || m.number(addr) != float(int(rate) - overrun))
             return;
 
         // FireBullet adds refire to the remaining cooldown. A firing update
@@ -96,7 +107,8 @@ struct WeaponClock {
         const int effective = int(rate) - int(carry);
         carry = effective & 1;
         const auto ammo = m.word(gun + offsetof(weapon::WeaponPrefix, reserveAmmo));
-        m.put(addr, float(effective + int(carry) + 1 + reloadDelay(ammo, mounted)));
+        const int credit = 2 - int(fields) - overrun;
+        m.put(addr, float(effective + int(carry) + credit + reloadDelay(ammo, mounted)));
     }
 };
 } // namespace enhanced::native60

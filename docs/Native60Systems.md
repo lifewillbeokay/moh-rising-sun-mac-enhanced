@@ -7,9 +7,9 @@ fields measure game time. Both remain available to the game.
 
 ## Changes in Enhanced
 
-`runtime/Native60Systems.hpp` adjusts register values at two points in
-the single-player update. Both hooks require the active native mode.
-Neither keeps a second simulation clock or adds state to saves.
+The adjustments in `runtime/Native60Systems.hpp` run only during active
+single-player Native 60 gameplay. They use the game's existing clocks and
+add no state to saves.
 
 - **AI decisions.** `CBehavior::Update` adds elapsed fields, evaluates when
   the total is *greater than* the threshold, then resets the counter. With
@@ -18,6 +18,21 @@ Neither keeps a second simulation clock or adds state to saves.
   return (`0x800e2898`), Enhanced defers that early comparison by one field.
   This includes buddy follow and weapon scoring. Forced state changes bypass
   the query. A threshold of 1 still evaluates every two fields.
+- **Scripted checks.** `BSSchedule::Update` counts calls. Target checks run
+  every seven calls and corpse searches every 29. At one field per update
+  this would double the frequency. Enhanced uses the script timer just
+  before it advances to run those schedules once per two elapsed fields.
+  A two-field update always advances them, even after a missed retrace.
+  The game still handles all registrations, checks and events. Target
+  acquisition, range and position checks continue to run every update.
+  The adjustment stops when leaving gameplay or winning the mission.
+- **Mounted camera shake.** A mounted weapon samples random camera offsets
+  once in each player update. At one field per update, Enhanced holds the
+  last offsets between two-field boundaries and gives the original shake
+  function both fields on the next boundary. This preserves the impulse
+  cadence and fade time. The script timer has already advanced when the
+  camera runs. Two-field updates pass through unchanged. The on-foot
+  camera already runs in one-field physics slices and stays unchanged.
 - **Air steering.** `CPlayerObject::BeginUpdate` adds a horizontal steering
   impulse each time it runs in the air. On a one-field update, Enhanced
   halves both axis contributions at `0x800af480` before the game caps the
@@ -49,8 +64,18 @@ Run `python3 -m unittest discover -s tests -p test_native60_systems.py -v`.
 The guard tests use synthetic records. With a locally built US game module,
 the translated tests also run the original comparison and movement code,
 the AI filter clock, the call up to pose evaluation, a script timer across
-a wheel wrap and the scene collision schedule. The tests stub external
-callbacks and use an empty scene for the collision schedule.
+a wheel wrap and the scene collision schedule. A separate test runs the
+script update through all eleven built-in schedules for 120 updates at a
+time. It counts target and corpse callbacks after each update at both
+rates and with a mix of one-field and two-field updates. The tests stub
+external callbacks and use an empty scene for the collision schedule.
+
+For a steady mounted shake over 60 fields, the translated test counts
+60 random values in the reference and 120 with raw one-field updates.
+The adjusted path consumes 60 at both steady and mixed rates. The test
+uses a fixed value within the requested random range and checks both
+output angles and effect timers. Live combat can still change which
+random values reach the camera.
 
 In muted local replays, sustained tank fire exercised 277 early decision
 comparisons, all deferred. A jump with lateral movement in the aim scene

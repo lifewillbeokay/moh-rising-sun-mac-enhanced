@@ -55,7 +55,7 @@ between sections.
 | Pause on focus loss | Pause while another app has focus. Settings always pause play. |
 | Show FPS · ⌘F | Show the frame rate. |
 | Performance panel · F9 | Show FPS, game speed, internal width, active samples, frame interval, CPU time on the game thread and the count of gameplay intervals of at least 50 ms. Pauses and state loads can add to that count. |
-| Game timing | Enhanced is the default. Try Performance if a solo mission drops to 20 FPS. Original restores GameCube timing. |
+| Game timing | Enhanced is the default. Try Performance if a solo mission drops to 20 FPS. Original restores GameCube timing. Direct also offers Native 60 for solo gameplay. |
 | Smooth Motion | Off by default. Adaptive adds frames up to 120 FPS. With Direct on a 60 Hz screen, it can trade a little fine detail for steadier motion. |
 | Renderer | Reference by default. Direct is experimental. Quit and reopen Enhanced to apply a change. |
 
@@ -77,6 +77,18 @@ skips the new copy. Copies have no collision, items or AI. Unloading an
 area clears its copies. Loading a save clears them all. Launch normally
 to turn the experiment off.
 
+**[Native 60 · Experimental](Native60.md)** targets 59.94 game updates per
+second. Choose **Renderer → Direct** and restart Enhanced if needed. Then
+cycle **Game timing** past **Performance** to **Native 60**. Selecting
+Native 60 switches Smooth Motion off. Selecting Adaptive switches game
+timing back to Performance. To return to the previous game rate without
+interpolation, cycle Game timing back to Performance.
+
+Busy scenes can temporarily render at 2× or 3× when you select 4×.
+**F9** shows the actual width with an asterisk during a reduction.
+Menus, movies and transitions retain their own timing. Use Performance
+if you see unusual mission behavior or prefer consistent detail.
+
 **Performance** gives the game more time to finish CPU and graphics commands
 between video updates. The timing setting itself leaves resolution and anti-aliasing alone.
 It can cost more CPU time on the Mac. If a mission behaves differently, try
@@ -90,11 +102,11 @@ In solo play, the black panels behind objectives and dialogue fit the
 visible lines. A single subtitle takes up one row. The yellow flash after
 defending the California covers the full widescreen view.
 
-**Smooth Motion** has two settings. **Off** shows the original game frames.
+**Smooth Motion** has two settings. **Off** shows only game frames.
 [Adaptive](NativeRendering.md) adds intermediate frames to target 60, 90
 or 120 FPS on a 60, 90 or 120 Hz screen. This feature is experimental.
-If you previously selected Independent, Enhanced uses Off. If you selected
-60 FPS or Native, Enhanced uses Adaptive.
+Old Smooth Motion preferences migrate to Off for Independent or Adaptive
+for the former 60 FPS and Native options. They never enable Native 60 game timing.
 
 With **Direct** on a **60 Hz** screen, Adaptive treats the selected resolution
 as a ceiling. If drawing the scene twice takes too long, it can draw both
@@ -112,7 +124,7 @@ in solo play on foot with the standard look axes. The mouse aiming setting
 is independent. Scopes, mounted guns and scripted views retain their usual
 timing. [How the controller preview works](SmoothMotion.md#controller-preview)
 
-The game continues to process input and simulate the world at about
+With Adaptive the game continues to process input and simulate the world at about
 30 updates per second. Some characters, effects and UI elements
 still move at that rate. The app skips intermediate views during heavy
 GPU load or scene changes. If motion looks uneven or controls feel late,

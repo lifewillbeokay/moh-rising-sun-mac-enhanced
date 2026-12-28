@@ -569,7 +569,8 @@ struct Probe {
                 const auto ms =
                     std::chrono::duration_cast<std::chrono::milliseconds>(elapsed).count();
                 const bool fieldReplay = desktop && !desktop->fieldReplay.empty();
-                if (sec >= duration || (fieldReplay ? desktop->testField >= 450 :
+                const unsigned limit = fieldReplay && desktop->fieldReplay == "sweep" ? 2220 : 450;
+                if (sec >= duration || (fieldReplay ? desktop->testField >= limit :
                                         target && desktop->logical.load() > target)) {
                     if (desktop && bench) {
                         // One-shot PNG dumping can wait for the encoder on
@@ -1011,8 +1012,6 @@ int run(const std::vector<fs::path> &discs, const Options &options) {
         if (desktop.profiling) {
             if (const auto *track = std::getenv("RISING_SUN_FIELD_REPLAY"))
                 desktop.fieldReplay = track;
-            if (const auto *mode = std::getenv("RISING_SUN_NATIVE60"))
-                desktop.native60 = std::string_view(mode) == "1";
             if (const auto *start = std::getenv("RISING_SUN_ACTION_START"))
                 desktop.actionStart = std::strtoul(start, nullptr, 10);
             desktop.sustainedFire = desktop.actionStart && std::getenv("RISING_SUN_HOLD_FIRE");
@@ -1026,6 +1025,9 @@ int run(const std::vector<fs::path> &discs, const Options &options) {
                 std::fprintf(stderr, "[enhanced] recovered %d card files\n", restored);
         enhanced::configure(desktop);
         if (desktop.profiling) {
+            if (const auto *mode = std::getenv("RISING_SUN_NATIVE60");
+                mode && std::string_view(mode) == "1" && desktop.timing == enhanced::Timing::Performance)
+                desktop.timing = enhanced::Timing::Native60;
             if (const auto *ratio = std::getenv("RISING_SUN_CAMPAIGN_RATIO")) {
                 desktop.campaignTrace = true;
                 desktop.requestedAspect = desktop.aspect = std::clamp(std::atoi(ratio), 0, 3);
@@ -1202,13 +1204,13 @@ int run(const std::vector<fs::path> &discs, const Options &options) {
                 }
                 current = target;
                 desktop.single = play.mission && player;
-                desktop.native60Active = desktop.native60 && enhanced::dispatch::active &&
+                desktop.native60Active = enhanced::dispatch::active &&
                     enhanced::native60::eligible(desktop, mem, player, enhanced::eagl::directPlay());
                 if (desktop.native60Active)
                     weapons.update(mem, player, play.logical, desktop.restoreEpoch);
                 else
                     weapons = {};
-                if (!desktop.fieldReplay.empty() && desktop.single)
+                if (!desktop.fieldReplay.empty() && mem.ram && (desktop.single || desktop.testField))
                     enhanced::native60::record(desktop, mem, play.logical,
                                                 clock_gettime_nsec_np(CLOCK_UPTIME_RAW) / 1000);
                 enhanced::presentation::panel = desktop.single ? enhanced::presentation::popup(mem)

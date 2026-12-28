@@ -1,5 +1,5 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
-#include "../runtime/Native60Systems.hpp"
+#include "../runtime/Native60.hpp"
 #include <array>
 #include <cassert>
 #include <cmath>
@@ -23,6 +23,7 @@ struct Guest {
     double fpr[32]{};
     unsigned char *ram{};
     unsigned ram_size{}, exception{}, host_call{};
+    int downcount{10};
 };
 #endif
 
@@ -138,6 +139,106 @@ void guards() {
     unchanged();
 }
 
+void scheduleGuards() {
+    using namespace layout::player;
+    Fixture f;
+    f.player();
+    auto &c = f.cpu;
+    auto m = f.m;
+    assert(native60::boundary(ScheduleUpdate));
+    c.pc = ScheduleUpdate;
+    c.lr = 0x800f9590;
+    c.fpr[31] = 1;
+    const auto check = c.gpr[3] = 0x80326240;
+    m.putWord(Stack + 12, 0x800f8a6c);
+    m.putWord(check, 1);
+    m.putWord(check + 12, 0x8011ac10);
+    m.putWord(check + 16, 6);
+    m.putWord(check + 20, 7);
+    auto reject = [&] {
+        assert(!deferSchedule(c) && c.pc == ScheduleUpdate && c.downcount == 10);
+    };
+    f.session.native60Active = false;
+    reject();
+    f.session.native60Active = true;
+    c.lr = 0x800f959c;
+    reject();
+    c.lr = 0x800f9590;
+    for (double dt : {0., 0.5, 2., 3.}) {
+        c.fpr[31] = dt;
+        reject();
+    }
+    c.fpr[31] = 1;
+    for (float t : {-2.f, 1.f, 2.5f, 16777216.f}) {
+        m.put(ScriptTime, t);
+        reject();
+    }
+    m.put(ScriptTime, 12);
+    for (unsigned addr : {Stack + 12, check, check + 12, check + 16, check + 20}) {
+        auto saved = m.word(addr);
+        m.putWord(addr, ~0u);
+        reject();
+        m.putWord(addr, saved);
+    }
+    for (auto addr : {Actor + offsetof(PlayerPrefix, hud.letterboxState),
+                      Actor + offsetof(PlayerPrefix, deathTimer),
+                      GameFlow + offsetof(FlowPrefix, levelEnding)}) {
+        m.put(addr, 1);
+        reject();
+        m.putWord(addr, 0);
+    }
+    m.putWord(GameSettings + offsetof(SettingsPrefix, profile), BehaviorPtr);
+    m.putWord(BehaviorPtr + offsetof(ProfilePrefix, save.mission), SavePrefix::LevelWon);
+    reject();
+    m.putWord(GameSettings + offsetof(SettingsPrefix, profile), 0);
+    const auto before = f.ram;
+    assert(deferSchedule(c) && c.pc == c.lr && c.downcount == 9 && f.ram == before);
+}
+
+void shakeGuards() {
+    Fixture f;
+    f.player();
+    auto &c = f.cpu;
+    auto m = f.m;
+    c.pc = ShakeCamera;
+    c.lr = MountedReturn;
+    c.gpr[3] = c.gpr[31] = Actor;
+    c.gpr[4] = Actor + 0x284;
+    c.gpr[5] = Actor + 0x288;
+    c.fpr[1] = c.fpr[27] = 1;
+    m.put(0x802c51ec, 1);
+    m.put(ScriptTime, 3);
+    const auto path = Actor + offsetof(play::PlayerPrefix, pathFlags);
+    auto reject = [&] {
+        assert(!mountedShake(c) && c.pc == ShakeCamera && c.downcount == 10 && c.fpr[1] == 1);
+    };
+    m.put(Actor + 0xd58, 0.5f);
+    reject(); // on foot
+    m.putWord(path, 0x8000);
+    c.lr = 0x800b0a70; // AttemptUpdateFacing already uses single-field substeps
+    reject();
+    c.lr = MountedReturn;
+    f.session.native60Active = false;
+    reject();
+    f.session.native60Active = true;
+    for (unsigned reg : {3, 4, 5, 31}) {
+        c.gpr[reg] += 4;
+        reject();
+        c.gpr[reg] -= 4;
+    }
+    m.put(0x802c51ec, 2); // slow motion
+    reject();
+    m.put(0x802c51ec, 1);
+    m.put(Actor + 0xd58, 0);
+    reject(); // inactive effect must still clear stale offsets
+    m.put(Actor + 0xd7c + 28, 0.125f);
+    const auto before = f.ram;
+    assert(mountedShake(c) && c.pc == c.lr && c.downcount == 9 && f.ram == before);
+    c.pc = ShakeCamera;
+    m.put(ScriptTime, 4);
+    assert(!mountedShake(c) && c.fpr[1] == 2 && c.fpr[27] == 1 && c.pc == ShakeCamera);
+}
+
 void thresholds() {
     Fixture f;
     for (unsigned frequency : {0, 1, 2, 9, 10, 60, 61}) {
@@ -175,8 +276,8 @@ void translated(const char *file) {
         cpu.lr = UpdateReturn;
     };
     auto step = [&] {
-        if (boundary(cpu.pc))
-            observe(cpu);
+        if (native60::boundary(cpu.pc) && native60::intercept(cpu))
+            return;
         assert(module->dispatch(&cpu, cpu.pc) && !cpu.exception);
     };
 
@@ -293,6 +394,61 @@ void translated(const char *file) {
         }
         assert(deliveries == 1 && std::abs(poseTime - 3) < 0.00001);
     }
+    // Run BSUtilUpdate, all eleven schedule calls and BSUpdateTimer. Stub
+    // only the external work and the individual registered checks.
+    f.player();
+    m.put(0x802a54b4, 6);
+    auto schedules = [&](bool native, std::vector<unsigned> deltas) {
+        f.session.native60Active = native;
+        constexpr unsigned Search = 0x80326224, Check = 0x80326240, Corpse = 0x8032625c;
+        auto setup = [&](unsigned addr, unsigned callback, unsigned interval) {
+            auto reg = Scene + 0x3000 + (addr - Search) * 2;
+            m.putWord(addr, 1);
+            m.putWord(addr + 4, 1);
+            m.putWord(addr + 8, reg);
+            m.putWord(addr + 12, callback);
+            m.putWord(addr + 16, 0);
+            m.putWord(addr + 20, interval);
+            m.putWord(addr + 24, 5);
+            m.putWord(reg, Actor);
+            m.putWord(reg + 4, m.word(Actor + 36));
+            m.putWord(reg + 28, reg);
+        };
+        setup(Search, 0x800e28ec, 1);
+        setup(Check, 0x8011ac10, 7);
+        setup(Corpse, 0x8011ae78, 29);
+        m.put(Time, 0);
+        m.putWord(Bucket, 0);
+        unsigned elapsed = 0, checks = 0, searches = 0, corpses = 0;
+        for (unsigned n = 0; n < 120; ++n) {
+            const unsigned dt = deltas[n % deltas.size()];
+            begin(0x800f8a2c, 0, dt);
+            for (int i = 0; i < 160 && cpu.pc != UpdateReturn; ++i) {
+                switch (cpu.pc) {
+                case 0x800e28ec: ++searches; break;
+                case 0x8011ac10: ++checks; break;
+                case 0x8011ae78: ++corpses; break;
+                case 0x8011d920: case 0x800f7b50: // Event and message pumps
+                case 0x801239c8: case 0x801272c4: // Proximity and object creation
+                    break;
+                default:
+                    step();
+                    continue;
+                }
+                cpu.gpr[3] = 0;
+                cpu.pc = cpu.lr;
+            }
+            elapsed += dt;
+            assert(cpu.pc == UpdateReturn && m.number(Time) == elapsed);
+            const auto samples = native ? elapsed / 2 : n + 1;
+            assert(checks == samples / 7 && corpses == samples / 29 && searches == n + 1);
+        }
+    };
+    schedules(false, {2});
+    schedules(false, {1});
+    schedules(true, {1});
+    schedules(true, {1, 2, 1, 1, 2, 2, 1});
+
     // Start at the return from the first movement axis query and drive
     // the actual CPlayerObject airborne branch to the speed clamp.
     f.player();
@@ -328,6 +484,54 @@ void translated(const char *file) {
         assert(stock[axis] > 0 && std::abs(raw[axis] - 2 * stock[axis]) < 0.000001f);
         assert(std::abs(corrected[axis] - stock[axis]) < 0.000001f);
     }
+    // Exercise ShakeCamera, both effect timers and Evaluate. Return the
+    // positive endpoint from the original random calls for repeatability.
+    assert(native60::boundary(ShakeCamera));
+    m.put(0x8029f4dc, 0.25f);
+    m.put(0x8029f4e8, 100000.f);
+    m.putWord(Actor + offsetof(play::PlayerPrefix, pathFlags), 0x8000);
+    auto shake = [&](bool native, std::vector<unsigned> deltas) {
+        f.session.native60Active = native;
+        m.put(Actor + 0x284, 0);
+        m.put(Actor + 0x288, 0);
+        for (unsigned offset : {0xd58, 0xd7c}) {
+            m.put(Actor + offset, offset == 0xd58 ? 0.125f : 0.f);
+            m.put(Actor + offset + 20, 100000.f);
+            m.put(Actor + offset + 24, 0);
+            m.put(Actor + offset + 28, 0);
+        }
+        unsigned elapsed = 0, draws = 0;
+        for (unsigned n = 0; elapsed < 60; ++n) {
+            const unsigned dt = deltas[n % deltas.size()];
+            elapsed += dt;
+            m.put(ScriptTime, elapsed);
+            m.put(0x802c51ec, dt);
+            begin(ShakeCamera, Actor, dt);
+            cpu.lr = MountedReturn;
+            cpu.gpr[4] = Actor + 0x284;
+            cpu.gpr[5] = Actor + 0x288;
+            cpu.gpr[31] = Actor;
+            cpu.fpr[27] = dt;
+            for (int i = 0; i < 40 && cpu.pc != MountedReturn; ++i) {
+                if (cpu.pc == 0x80133a54) {
+                    ++draws;
+                    assert(cpu.fpr[1] == -0.03125 && cpu.fpr[2] == 0.03125);
+                    cpu.fpr[1] = cpu.fpr[2];
+                    cpu.pc = cpu.lr;
+                } else {
+                    step();
+                }
+            }
+            const unsigned pairs = native ? elapsed / 2 : n + 1;
+            const unsigned ticks = native ? 2 * pairs : elapsed;
+            assert(cpu.pc == MountedReturn && cpu.gpr[1] == Stack && draws == 2 * pairs);
+            assert(m.number(Actor + 0xd58 + 24) == ticks && m.number(Actor + 0xd7c + 24) == ticks);
+            assert(m.number(Actor + 0x284) == 0.03125 * pairs && m.number(Actor + 0x288) == 0.03125 * pairs);
+        }
+        return draws;
+    };
+    assert(shake(false, {2}) == 60 && shake(false, {1}) == 120);
+    assert(shake(true, {1}) == 60 && shake(true, {1, 2, 1, 1, 1}) == 60);
     dlclose(lib);
 }
 #endif
@@ -341,6 +545,8 @@ int main(int argc, char **argv) {
 #else
 int main() {
     guards();
+    scheduleGuards();
+    shakeGuards();
     thresholds();
 }
 #endif

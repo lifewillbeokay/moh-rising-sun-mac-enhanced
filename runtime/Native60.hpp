@@ -13,8 +13,8 @@ inline constexpr uint32_t DriveReturn = 0x800587f0;
 inline constexpr uint32_t Retraces = 0x802c1bac, DrawsDone = 0x802cdb34;
 
 inline bool eligible(const Session &s, play::Memory mem, uint32_t player, bool direct) {
-    return s.native60 && direct && s.single && player && s.logical && mem.ram &&
-           s.timing == Timing::Performance && s.presentation == motion::Direct &&
+    return s.timing == Timing::Native60 && direct && s.presentation == motion::Direct &&
+           s.single && s.logical && mem.ram && mem.contains(player, sizeof(play::PlayerPrefix)) &&
            !mem.letterboxed(player) && !mem.dying(player) && !mem.leavingLevel() &&
            !mem.progress().won;
 }
@@ -28,6 +28,10 @@ template <class Guest> inline bool intercept(Guest &cpu) {
     if (!s || !s->native60Active || !dispatch::active || !cpu.ram ||
         cpu.ram_size < 0x01800000 || cpu.exception || cpu.host_call)
         return false;
+    if (cpu.pc == systems::ShakeCamera)
+        return systems::mountedShake(cpu);
+    if (cpu.pc == systems::ScheduleUpdate)
+        return systems::deferSchedule(cpu);
     if (systems::boundary(cpu.pc)) {
         systems::observe(cpu);
         return false;

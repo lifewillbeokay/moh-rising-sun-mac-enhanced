@@ -25,7 +25,22 @@ int main() {
     s.single = true;
     s.timing = Timing::Performance;
     assert(!eligible(s, m, player, true));
-    s.native60 = true;
+    s.cycleTiming();
+    assert(s.timing == Timing::Original);
+    for (int i = 0; i < 3; ++i)
+        assert(int(savedTiming(i, true)) == i && int(savedTiming(i, false)) == i);
+    assert(savedTiming(3, false) == Timing::Performance && savedTiming(3, true) == Timing::Native60);
+    assert(savedTiming(4, true) == Timing::Performance);
+    s.directRenderer = true;
+    s.timing = Timing::Performance;
+    s.presentation = motion::Native;
+    s.cycleTiming();
+    assert(s.timing == Timing::Native60 && s.presentation == motion::Direct && s.motionEpoch == 1);
+    assert(budget(s.timing, true, true).cpu == budget(Timing::Performance, true, true).cpu);
+    assert(budget(s.timing, false, true).cpu == 1);
+    s.toggleMotion();
+    assert(s.timing == Timing::Performance && s.presentation == motion::Native && s.motionEpoch == 2);
+    s.cycleTiming();
     assert(eligible(s, m, player, true) && !eligible(s, m, player, false));
     assert(!eligible(s, m, 0, true) && !eligible(s, {nullptr}, player, true));
     s.single = false;
@@ -38,7 +53,7 @@ int main() {
         s.timing = timing;
         assert(!eligible(s, m, player, true));
     }
-    s.timing = Timing::Performance;
+    s.timing = Timing::Native60;
     using namespace layout::player;
     for (auto address : {player + offsetof(PlayerPrefix, hud.letterboxState),
                          player + offsetof(PlayerPrefix, deathTimer),
@@ -51,6 +66,12 @@ int main() {
     m.putWord(GameSettings + offsetof(SettingsPrefix, profile), profile);
     m.putWord(profile + offsetof(ProfilePrefix, save.mission), SavePrefix::LevelWon);
     assert(!eligible(s, m, player, true));
+
+    play::Hud hud;
+    assert(!hud.hidden(1, true, 5) && hud.hidden(121, false, 5));
+    assert(!hud.hidden(500, false, 5, true));
+    assert(!hud.hidden(739, false, 5, true) && hud.hidden(740, false, 5, true));
+    assert(!hud.hidden(800, false, 5) && hud.hidden(920, false, 5));
 
     Guest g{ram.data()};
     assert(boundary(VSync) && boundary(WaitForRetrace) && !boundary(DriveReturn));
@@ -89,6 +110,14 @@ int main() {
     play::session = nullptr;
     dispatch::active = false;
 
+    assert(!controls("sweep", 0).buttons[RightTrigger]);
+    assert(controls("sweep", 1).cx > 0 && controls("sweep", 37).cx > 0);
+    assert(controls("sweep", 38).cx < 0 && controls("sweep", 114).cx > 0);
+    sweepStick = scan(684, 1, 0, 0);
+    assert(controls("sweep", 684).cx > 0 && controls("sweep", 684).cy < 0);
+    sweepStick = scan(750, 1, 0, -.6);
+    assert(controls("sweep", 750).cx < 0 && controls("sweep", 750).cy > 0);
+    assert(controls("sweep", 2099).buttons[RightTrigger] && !controls("sweep", 2100).buttons[RightTrigger]);
     for (unsigned step : {1u, 2u}) {
         unsigned fire = 0, jump = 0, move = 0, burst = 0;
         for (unsigned i = 0; i < 450; i += step) {
