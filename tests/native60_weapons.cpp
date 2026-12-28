@@ -127,6 +127,47 @@ void automatic(Fixture &f) {
     assert(f.burst(1, 2, 13, true) == mount);
 }
 
+// A long update during cooldown and another on the firing update itself.
+// Credit elapsed fields once. Neither may restart the alternating cadence.
+void mixedRetraces(Fixture &f) {
+    f.reset(1, 5, 100, true);
+    unsigned tick = 0;
+    std::vector<unsigned> shots;
+    for (unsigned field = 1; field <= 360;) {
+        // Cross from 3 to 5, missing the fourth field during cooldown.
+        // Cross from 14 to 16 instead of firing the third round on 15.
+        unsigned dt = field == 4 || field == 15 ? 2 : 1;
+        field += dt - 1;
+        f.m.put(Ticks, dt);
+        f.update(dt);
+        f.clock.update(f.m, Player, ++tick, 0);
+        if (f.m.word(Status) & Fired)
+            shots.push_back(field);
+        ++field;
+    }
+    auto reference = f.burst(2, 5, 100);
+    for (auto &field : reference)
+        ++field;
+    assert(reference[2] == 15);
+    ++reference[2]; // One delayed round, then back on the same schedule.
+    assert(shots == reference);
+
+    // A last cooldown value of 1 is crossed by a two-field update.
+    f.reset(1, 2, 100, true);
+    tick = 0;
+    shots.clear();
+    for (unsigned field = 1; field <= 17; ++field) {
+        const unsigned dt = field == 4 ? 2 : 1;
+        field += dt - 1;
+        f.m.put(Ticks, dt);
+        f.update(dt);
+        f.clock.update(f.m, Player, ++tick, 0);
+        if (f.m.word(Status) & Fired)
+            shots.push_back(field);
+    }
+    assert((shots == std::vector<unsigned>{1, 6, 9, 13, 17}));
+}
+
 void guards(Fixture &f) {
     auto m = f.m;
     auto reset = [&] {
@@ -202,4 +243,5 @@ int main(int argc, char **argv) {
 #endif
     guards(f);
     automatic(f);
+    mixedRetraces(f);
 }

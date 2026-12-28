@@ -700,7 +700,7 @@ void bodyFrame(Scene &s, play::Memory ram, unsigned tick) {
     if (r.repeat)
         return;
     r.tick = tick;
-    r.tracker.begin(ram, tick);
+    r.tracker.begin(ram, tick, play::session && play::session->native60Active);
     r.retire();
     std::erase_if(r.candidates, [&](Remains::Body &body) {
         const auto state = r.tracker.state(body.key);

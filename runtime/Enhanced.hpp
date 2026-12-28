@@ -505,7 +505,13 @@ inline Pad replayPad(unsigned update, unsigned start) {
     return pad;
 }
 
-enum class Timing { Original, Enhanced, Performance };
+// Values 0..2 are existing saved preferences.
+enum class Timing { Original, Enhanced, Performance, Native60 };
+constexpr Timing savedTiming(int value, bool direct) {
+    if (value == int(Timing::Native60) && direct)
+        return Timing::Native60;
+    return Timing(std::clamp(value, 0, int(Timing::Performance)));
+}
 
 struct Budget {
     float cpu, graphics;
@@ -513,7 +519,7 @@ struct Budget {
 constexpr Budget budget(Timing mode, bool soloView, bool accelerated) {
     if (!soloView || !accelerated || mode == Timing::Original)
         return {1, 1};
-    return mode == Timing::Performance ? Budget{3.5f, 3} : Budget{1.5f, 1};
+    return mode == Timing::Performance || mode == Timing::Native60 ? Budget{3.5f, 3} : Budget{1.5f, 1};
 }
 
 struct Session {
@@ -536,7 +542,6 @@ struct Session {
     bool profiling = false;
     std::string_view fieldReplay;
     std::atomic<unsigned> testField{0};
-    bool native60 = false;
     std::atomic<bool> native60Active{false};
     bool sustainedFire = false;
     unsigned actionStart = 0, campaignSeed = 0;
@@ -561,6 +566,23 @@ struct Session {
     // A pause invalidates motion history but must not cancel a pending save.
     std::atomic<unsigned> restoreEpoch{0};
     std::atomic<Timing> timing{Timing::Enhanced};
+    // Only one source of extra frames at a time. The Direct renderer is
+    // fixed at launch. Changing the renderer preference requires a restart.
+    void cycleTiming() {
+        const auto old = timing.load();
+        const auto next = Timing((int(old) + 1) % (directRenderer ? 4 : 3));
+        if (next == Timing::Native60)
+            presentation = motion::Direct;
+        timing = next;
+        if (old == Timing::Native60 || next == Timing::Native60)
+            ++motionEpoch;
+    }
+    void toggleMotion() {
+        if (timing == Timing::Native60)
+            timing = Timing::Performance;
+        presentation = presentation == motion::Native ? motion::Direct : motion::Native;
+        ++motionEpoch;
+    }
     std::atomic<bool> ready{false}, canSave{false}, filterMedia{false};
     std::atomic<bool> activity{false}, gateHint{false};
     // Zero means the game is drawing at the configured EFB width.

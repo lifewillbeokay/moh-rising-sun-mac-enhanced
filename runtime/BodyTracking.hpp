@@ -137,7 +137,8 @@ class Tracker {
     struct Area {
         unsigned object = 0, index = 0, db = 0, generation = 0;
     };
-    static constexpr unsigned StillTicks = 6;
+    // Hold the pose for roughly 200 ms at both gameplay rates.
+    static constexpr unsigned StillFields = 12;
     struct Track {
         unsigned node = 0, serial = 0, ai = 0, still = 0;
         Vec root{};
@@ -254,7 +255,7 @@ class Tracker {
                !m.word(t.node + offsetof(Node, mountedGun));
     }
 
-    void sample(Track &t, unsigned node, bool initial) {
+    void sample(Track &t, unsigned node, bool initial, unsigned fields) {
         const auto id = serial(m, node);
         if (!id) {
             if (t.node && !t.marked)
@@ -312,8 +313,10 @@ class Tracker {
             t.checked = t.marked = false;
             t.key = {};
             t.root = root;
-        } else if (t.still < StillTicks && ++t.still == StillTicks) {
-            ++stats.settled;
+        } else if (t.still < StillFields) {
+            t.still = std::min(StillFields, t.still + fields);
+            if (t.still == StillFields)
+                ++stats.settled;
         }
     }
 
@@ -347,7 +350,7 @@ public:
     }
     void insert(unsigned area) { evict(area); }
 
-    void begin(Memory memory, unsigned update) {
+    void begin(Memory memory, unsigned update, bool native60 = false) {
         const auto w = memory.ram ? memory.word(layout::world::WorldSlot) : 0;
         if (world != w || update < tick || memory.ram != m.ram)
             reset();
@@ -371,7 +374,7 @@ public:
             return;
         }
         for (unsigned i = 0; i < count; ++i)
-            sample(tracks[i], first + i * stride, initial);
+            sample(tracks[i], first + i * stride, initial, native60 ? 1 : 2);
     }
 
     Key capture(unsigned node) {
@@ -379,7 +382,7 @@ public:
         if (slot >= tracks.size())
             return {};
         auto &t = tracks[slot];
-        if (t.still != StillTicks || t.reject || t.serial != serial(m, node))
+        if (t.still != StillFields || t.reject || t.serial != serial(m, node))
             return {};
         if (!t.checked) {
             t.checked = true;

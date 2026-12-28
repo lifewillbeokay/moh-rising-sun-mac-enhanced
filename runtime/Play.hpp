@@ -190,11 +190,14 @@ inline bool saveEligible(PlayState state, bool soloView, bool inMenu) {
 struct Hud {
     unsigned last = 0;
     int rounds = -1;
-    bool hidden(unsigned tick, bool activity, int clip) {
-        if (!last || tick < last || activity || clip != rounds || (clip >= 0 && clip <= 3))
+    bool fields = false;
+    bool hidden(unsigned tick, bool activity, int clip, bool fieldClock = false) {
+        if (!last || tick < last || fields != fieldClock || activity || clip != rounds ||
+            (clip >= 0 && clip <= 3))
             last = tick;
+        fields = fieldClock;
         rounds = clip;
-        return tick - last >= 120;
+        return tick - last >= (fields ? 240u : 120u);
     }
 };
 inline Hud hud;
@@ -299,7 +302,11 @@ template <class Guest> bool intercept(Guest &cpu) {
         const auto hits = display + offsetof(guest::HudPrefix, hitStatus);
         for (unsigned i = 0; i < std::extent_v<decltype(guest::HudPrefix::hitStatus)>; ++i)
             show |= mem.number(hits + i * sizeof(float)) > 0;
-        if (hud.hidden(s->logical, show, mem.ammo(p))) {
+        // Four seconds of inactivity, including native frames that span
+        // more than one field. Preserve the original update clock elsewhere.
+        const bool native = s->native60Active;
+        const auto tick = native ? mem.progress().timer : s->logical.load();
+        if (hud.hidden(tick, show, mem.ammo(p), native)) {
             mark(*s, ammo ? Ammo : Compass);
             cpu.pc = lr;
             return true;

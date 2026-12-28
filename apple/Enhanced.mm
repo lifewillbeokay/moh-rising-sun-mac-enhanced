@@ -40,8 +40,8 @@ NSString *displayHelp(int row) {
     case Options::AutoPause: return @"Pause the game when you switch to another app.";
     case Options::ShowFPS: return @"Show how many frames the game and display produce each second.";
     case Options::PerformancePanel: return @"Show game speed, frame times and a count of long frames.";
-    case Options::GameTiming: return @"Give busy fights more processing time to help maintain game speed.";
-    case Options::SmoothMotion: return @"Adaptive adds frames for smoother movement. Busy scenes may lose some fine detail.";
+    case Options::GameTiming: return @"Performance helps busy fights. Direct also offers Native 60, which turns off Smooth Motion.";
+    case Options::SmoothMotion: return @"Adaptive adds frames between game updates. Selecting it exits Native 60.";
     case Options::Renderer: return @"Direct draws supported scenes in Metal. Try Reference if graphics look wrong. Restart to apply.";
     default: return @"";
     }
@@ -551,7 +551,8 @@ Pad readPad(GCExtendedGamepad *p) {
         case Options::PerformancePanel:
             return @[ @"Performance panel   ·   F9", session->panel ? @"On" : @"Off" ];
         case Options::GameTiming:
-            return @[ @"Game timing", @[ @"Original", @"Enhanced", @"Performance" ][int(session->timing.load())] ];
+            return @[ @"Game timing", @[ @"Original", @"Enhanced", @"Performance",
+                                      @"Native 60 · Experimental" ][int(session->timing.load())] ];
         case Options::SmoothMotion:
             return @[ @"Smooth Motion", session->presentation == motion::Native ? @"Adaptive" : @"Off" ];
         case Options::Renderer:
@@ -894,11 +895,10 @@ Pad readPad(GCExtendedGamepad *p) {
             [self togglePerformance:nil];
             return;
         case Options::GameTiming:
-            session->timing = Timing((int(session->timing.load()) + 1) % 3);
+            session->cycleTiming();
             break;
         case Options::SmoothMotion:
-            session->presentation = session->presentation == motion::Native ? motion::Direct : motion::Native;
-            ++session->motionEpoch;
+            session->toggleMotion();
             break;
         case Options::Renderer:
             nextDirectRenderer = !nextDirectRenderer;
@@ -1490,10 +1490,15 @@ Pad readPad(GCExtendedGamepad *p) {
               session->input.lookGain == 1 &&
               session->input.deadzone == Input{}.deadzone;
         options.select(Display);
+        const int original = session->presentation;
         options.row = Options::GameTiming;
         [self choose];
         ok &= session->timing == Timing::Performance;
         [self choose];
+        if (session->directRenderer) {
+            ok &= session->timing == Timing::Native60 && session->presentation == motion::Direct;
+            [self choose];
+        }
         ok &= session->timing == Timing::Original;
         [self choose];
         ok &= session->timing == Timing::Enhanced;
@@ -1504,7 +1509,6 @@ Pad readPad(GCExtendedGamepad *p) {
         [self choose];
         ok &= session->filterMedia == before;
         options.row = Options::SmoothMotion;
-        const int original = session->presentation;
         const auto start = playerMotion(original);
         session->presentation = start;
         [self choose];
@@ -2111,6 +2115,8 @@ void configure(Session &session) {
             session.fov = 100;
         }
         if (session.featureTest) {
+            if (const auto *renderer = std::getenv("RISING_SUN_EAGL"))
+                session.directRenderer = std::string_view(renderer) == "direct";
             session.samples = 2;
             session.aspect = 2;
             session.requestedAspect = 2;
@@ -2129,12 +2135,13 @@ void configure(Session &session) {
     if (!prefs)
         return;
     auto &in = session.input;
+    session.directRenderer = [prefs[@"directRenderer"] isEqual:@YES];
     if (prefs[@"timing"])
-        session.timing = Timing(std::clamp([prefs[@"timing"] intValue], 0, 2));
+        session.timing = savedTiming([prefs[@"timing"] intValue], session.directRenderer);
     else if (prefs[@"boost"] && ![prefs[@"boost"] boolValue])
         session.timing = Timing::Original;
-    session.presentation = playerMotion([prefs[@"presentation"] intValue]);
-    session.directRenderer = [prefs[@"directRenderer"] isEqual:@YES];
+    session.presentation = session.timing == Timing::Native60 ?
+        motion::Direct : playerMotion([prefs[@"presentation"] intValue]);
     session.persistentBodies = [prefs[@"persistentBodies"] isEqual:@YES];
     session.filterMedia = [prefs[@"filterMedia"] boolValue];
     if (prefs[@"lookGain"])

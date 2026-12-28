@@ -165,6 +165,18 @@ void hooks() {
 }
 
 void lifecycle() {
+    {
+        Fixture native;
+        native.step();
+        native.death();
+        for (unsigned i = 0; i < 12; ++i) {
+            native.tracker.begin(native.m, ++native.tick, true);
+            assert(!native.tracker.capture(Actor));
+        }
+        native.tracker.begin(native.m, ++native.tick, true);
+        assert(native.tracker.capture(Actor));
+        assert(native.tracker.stats.settled == 1);
+    }
     Fixture f;
     auto &t = f.tracker;
     f.step();

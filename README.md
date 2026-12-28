@@ -63,6 +63,10 @@ Run `./scripts/run.sh --classic` to compare. Each app has its own memory card.
 
 ### Optional experiments
 
+- **[Native 60](docs/Native60.md)** targets 59.94 game updates per second
+  during solo gameplay. With Direct active, choose **F1 → Display → Game
+  timing → Native 60**. This turns off interpolation. Internal resolution
+  can drop in busy scenes. The option is experimental and off by default.
 - **[Adaptive Smooth Motion](docs/SmoothMotion.md)** adds intermediate frames
   at up to 120 displayed FPS when the screen and GPU allow. Gameplay still
   targets 30 updates per second. Smooth Motion works with either renderer
@@ -120,7 +124,7 @@ keyboard and controller equivalents.
 
 ## Current status
 
-Enhanced targets **30 FPS** at normal game speed. A fresh build reached
+Enhanced defaults to **30 FPS** at normal game speed. A fresh build reached
 *Day of Infamy* from a new memory card. [Eleven short replays](docs/Scoring.md#validation)
 across all nine solo missions measured 29.96–29.98 FPS. Longer sessions,
 mission transitions and multiplayer still need more testing.
