@@ -62,6 +62,24 @@ int main() {
         assert(!eligible(s, m, player, true));
         m.putWord(address, 0);
     }
+    DeathHandoff death;
+    const auto timer = player + offsetof(PlayerPrefix, deathTimer);
+    m.put(timer, 1);
+    assert(death.hold(m, player, 1) && !eligible(s, m, player, true));
+    assert(death.hold(m, player, 1));
+    m.put(timer, 0);
+    assert(eligible(s, m, player, true) && death.hold(m, player, 1));
+    assert(death.hold(m, player, 1));
+    assert(!death.hold(m, player, 1));
+    m.put(timer, 1);
+    death.hold(m, player, 1);
+    m.put(timer, 0);
+    assert(!death.hold(m, player, 2));
+    m.put(timer, 1);
+    death.hold(m, player, 2);
+    assert(!death.hold(m, player + 0x8000, 2));
+    assert(!death.hold({nullptr}, player, 2));
+    m.put(timer, 0);
     constexpr auto profile = 0x80500000u;
     m.putWord(GameSettings + offsetof(SettingsPrefix, profile), profile);
     m.putWord(profile + offsetof(ProfilePrefix, save.mission), SavePrefix::LevelWon);

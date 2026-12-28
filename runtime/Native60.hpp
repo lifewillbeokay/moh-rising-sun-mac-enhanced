@@ -20,6 +20,27 @@ inline bool eligible(const Session &s, play::Memory mem, uint32_t player, bool d
            !mem.progress().won;
 }
 
+// The death timer can clear up to two VIs before levelEnding is set.
+// Keep ordinary timing through that gap, never across a restore.
+struct DeathHandoff {
+    unsigned actor{}, epoch{}, remaining{};
+    bool hold(play::Memory m, unsigned player, unsigned restore) {
+        const bool valid = player && m.ram && m.contains(player, sizeof(play::PlayerPrefix));
+        if (!valid || player != actor || restore != epoch)
+            remaining = 0;
+        actor = player;
+        epoch = restore;
+        if (valid && m.dying(player)) {
+            remaining = 2;
+            return true;
+        }
+        if (!remaining)
+            return false;
+        --remaining;
+        return true;
+    }
+};
+
 inline bool boundary(uint32_t pc) {
     return pc == FlashRandom || pc == VSync || pc == WaitForRetrace || systems::boundary(pc);
 }
