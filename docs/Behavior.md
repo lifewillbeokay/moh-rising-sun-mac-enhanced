@@ -129,6 +129,85 @@ logging. The packaged build also recorded one arrival adjustment and
 subsequent marker aim updates. The checkpoint starts after the drive
 into the square.
 
+## Soldier capacity
+
+In the Burma temple battle, a reinforcement can displace a soldier who
+still belongs to an active wave. The mission can then request another
+replacement almost immediately. Allies and soldiers waiting for cleanup
+also count toward the limit.
+
+[SoldierCapacity.hpp](../runtime/SoldierCapacity.hpp) gives solo levels
+that request 15 soldiers room for 20. The game still decides when to
+spawn or remove actors. Its original creation queue, removal priorities,
+mission timers and per-actor threat histories stay in place. The extra
+space can still fill up.
+
+### Level setup and saves
+
+Three allocations must agree before the original creator can admit a
+sixteenth soldier.
+
+- The animation factory reserves five more soldier objects.
+- The grenade response list registers every soldier, even outside of
+  grenade combat. The original allocator gets space for 20 nodes and
+  the list constructor links all 20.
+- Soldiers, tanks and animated objects share a script allocator. Its
+  capacity rises from 25 to 30 to preserve the room available for other
+  objects. Both passes that measure the script memory, the allocator
+  setup and the start of the next pool must agree.
+
+Enhanced checks the completed allocations before raising the active
+limit. No change is written to the level resource. A restored state keeps
+its own allocations. A quick restart reuses that storage, even when
+the old script allocator still counts actors during sizing. A full mission
+load creates the new pools. Classic and multiplayer retain original setup.
+
+### Burma replay
+
+The muted offscreen comparison started from a copy of a Disc 2 state,
+reloaded the mission checkpoint and used a local test route to move the
+player to the temple. Both runs mounted the gun and used the same aiming
+routine. Targets diverged as reinforcements arrived.
+
+| Measurement | Original capacity | Expanded capacity |
+| --- | ---: | ---: |
+| Peak soldier slots in use | 15 | 18 |
+| Peak pending creations | 14 | 0 |
+| Short-lived enemy identities | 708 | 0 |
+| Mounted shots | 725 | 725 |
+| Credited kills | 22 | 28 |
+| Player hits taken | 0 | 1 |
+| Main objectives completed at the end | 5 | 5 |
+| Mission clock at victory | 112707 | 112707 |
+
+A short-lived identity appeared for fewer than seven updates and
+disappeared with health remaining. This counts rapid replacements in
+the simulation. It does not measure the number of visible flashes.
+The gun sequence, plane, bomb and blast also triggered at the same game
+clock values. Tanaka and the rescued prisoner remained present until
+the end of the expanded replay. A second expanded run mounted the gun
+without firing and reached victory at the same clock value. Individual
+combat outcomes can change.
+
+A separate stress replay queued four requests with 17 slots occupied.
+At both 30 and 60 updates per second, three soldiers filled the remaining
+slots and the game queued the fourth. The queue drained and the soldier,
+response and shared script pools passed allocation and free-list checks.
+
+### Capacity checks
+
+Run `python3 -m unittest discover -s tests -p 'test_soldier_capacity.py' -v`.
+The [fixture](../tests/soldier_capacity.cpp) covers the setup calls, short
+allocations, mode guards and both generations of save states.
+
+The local replay checks used copies of private states. A full reload of each
+of the nine solo missions produced 20 soldier slots, 20 response nodes and
+30 shared script records. Checks of the first 225–252 sampled updates per
+mission found no inconsistent links, allocation counts or out-of-range
+accesses. These are opening checks only. Separate direct restores and
+quick restarts preserved the original 15-slot capacity in an older Burma
+state and 20 in a new state saved with 17 slots occupied.
+
 ## Verification
 
 Run `python3 -m unittest discover -s tests -p 'test_behavior.py' -v`.
