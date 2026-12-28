@@ -36,7 +36,11 @@ inline constexpr Range Hot[] = {
     // Keep the two chunks containing the Enhanced navigation hooks static.
     {0x800ec6a0, 0x800ed6a0},
     {0x801236a0, 0x801276a0}, // proximity walks, volumes and flex positions
-    {0x8012d6a0, 0x8014f6a0}, // lighting, culling, collision sweeps and projectiles
+    {0x8012d6a0, 0x801336a0},
+    // Keep MathFunRandomReal static for the Native 60 muzzle flash clock.
+    {0x801346a0, 0x8014b6a0}, // lighting, culling, collision sweeps and projectiles
+    // The ARM64 JIT can follow the branch to the random call within CWeapon::Update.
+    {0x8014c6a0, 0x8014f6a0},
     {0x801b66a0, 0x801cc6a0}, // mesh, compartment drawing and texture passes
     {0x801d56a0, 0x801f86a0}, // EAGL, matrix math and animation delta decoding
     {0x802056a0, 0x802076a0}, // sprite and shape lookup

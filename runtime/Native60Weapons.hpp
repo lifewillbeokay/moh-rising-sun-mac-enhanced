@@ -2,6 +2,7 @@
 #pragma once
 
 #include "Play.hpp"
+#include "Scoring.hpp"
 
 namespace enhanced::native60 {
 namespace weapon = layout::player;
@@ -111,4 +112,98 @@ struct WeaponClock {
         m.put(addr, float(effective + int(carry) + credit + reloadDelay(ammo, mounted)));
     }
 };
+
+// The flash at the tail of CWeapon::Update shares rand() with horizontal
+// recoil and helmet saves. Keep the firing update, then roll the angle once
+// per two elapsed fields, as the original does. Only this caller uses f29
+// for the flash timer after the random call. It restores f29 on return.
+inline constexpr uint32_t FlashRandom = 0x80133a54, FlashReturn = 0x8014c20c;
+struct FlashTiming {
+    weapon::FiringWeaponPrefix weapon;
+    float elapsed, duration, angle;
+};
+static_assert(offsetof(FlashTiming, elapsed) == 0x354 && offsetof(FlashTiming, angle) == 0x35c);
+
+
+// CSoldierObject::InitAI2 registers the first four weapon slots. Its
+// BeginUpdate invokes Update on the selected slot and a separate other
+// weapon. Limit pairing to that first call. A script switching weapons
+// can run another Update on the same tick, which must remain independent.
+struct SoldierGuns {
+    std::byte beforeGuns[0xb84];
+    uint32_t guns[4];
+    std::byte beforeSlot[0xf20 - 0xb94];
+    uint32_t slot;
+};
+static_assert(offsetof(SoldierGuns, guns) == 0xb84 && offsetof(SoldierGuns, slot) == 0xf20);
+
+struct FlashClock {
+    unsigned gun{}, serial{}, tick{}, epoch{};
+    bool held{};
+};
+inline constexpr unsigned SoldierFlashReturn = 0x800bd934;
+
+template <class Guest> inline bool muzzleFlash(Guest &cpu) {
+    if (cpu.lr != FlashReturn || cpu.pc != FlashRandom || cpu.fpr[29] != 1 ||
+        !play::session || !play::session->native60Active || !play::session->single ||
+        !cpu.ram || cpu.ram_size < 0x01800000 || cpu.exception || cpu.host_call)
+        return false;
+    play::Memory m{cpu.ram};
+    const auto gun = cpu.gpr[31], player = m.player();
+    if (!player || !m.contains(gun, sizeof(weapon::HeldWeaponPrefix)) || m.number(WeaponClock::NumTicks) != 1)
+        return false;
+    const auto owner = m.word(gun + offsetof(weapon::HeldWeaponPrefix, holder));
+    const auto flags = m.word(gun + offsetof(weapon::FiringWeaponPrefix, status));
+    const auto tick = m.word(weapon::LogicalFrame);
+    if (!tick || !(flags & 0x04000000))
+        return false;
+
+    // Player plus one entry per soldier pool slot. Reused actors and
+    // restored saves cannot consume an older pending field.
+    static thread_local std::array<FlashClock, 65> clocks{};
+    unsigned index = 64, serial = 0;
+    if (owner == player) {
+        if (WeaponClock::selected(m, player, m.pathFlags(player) & 0x8000) != gun)
+            return false;
+    } else {
+        // The 320-byte CWeapon::Update stack frame saves LR at +324.
+        const auto stack = cpu.gpr[1];
+        if (!m.contains(stack, 328) || m.word(stack + 324) != SoldierFlashReturn ||
+            !m.contains(owner, sizeof(SoldierGuns)))
+            return false;
+        const auto slot = m.word(owner + offsetof(SoldierGuns, slot));
+        if (slot >= 4 || m.word(owner + offsetof(SoldierGuns, guns) + 4 * slot) != gun)
+            return false;
+        index = scoring::soldierSlot(m, owner);
+        if (index >= 64)
+            return false;
+        serial = m.word(owner - sizeof(weapon::PoolRecord) + offsetof(weapon::PoolRecord, serial));
+    }
+
+    auto &clock = clocks[index];
+    const auto epoch = play::session->restoreEpoch.load();
+    const auto prior = clock;
+    clock = {gun, serial, tick, epoch, false};
+    const bool same = prior.gun == gun && prior.serial == serial && prior.epoch == epoch;
+    if ((flags & WeaponClock::Fired) || (same && prior.tick == tick))
+        return false;
+    // A scripted soldier emitter can start the flash without firing its
+    // selected weapon. Let its first roll run immediately, with the original
+    // two-field age increment. Bit 27 marks an angle that was already drawn.
+    const bool emitter = owner != player && !(flags & 0x08000000);
+    if (emitter || (same && prior.held && prior.tick + 1 == tick)) {
+        cpu.fpr[29] = 2;
+        return false;
+    }
+
+    const float angle = m.number(gun + offsetof(FlashTiming, angle));
+    if (!std::isfinite(angle))
+        return false;
+    clock.held = true;
+    cpu.fpr[29] = 0;
+    cpu.fpr[1] = angle;
+    cpu.pc = cpu.lr;
+    --cpu.downcount;
+    return true;
+}
 } // namespace enhanced::native60
