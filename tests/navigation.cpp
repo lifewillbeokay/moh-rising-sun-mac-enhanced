@@ -1630,6 +1630,25 @@ void rampCorner() {
             const auto z = step.z;
             assert(floorHeight(mesh, A, step) && z == step.z && z < actor.z);
         }
+        // One-field updates sample an intermediate point of the same
+        // sidestep. The wide turn has crossed the polygon edge before
+        // the actor is clear of the wall.
+        const Point mid{-0.11f, -0.05f * side, 9.98f};
+        assert(mesh.inside(A, mid));
+        auto midway = [&] {
+            write(m, Move + 16, goal);
+            steer(mesh, A, mid, Move + 16, 2);
+            return read(m, Move + 16);
+        };
+        assert(distance(midway(), goal) == 0);
+        f.session.native60Active = true;
+        const auto next = midway();
+        assert(next.x < -0.5f && mesh.inside(A, next) && scenery::clearPath(m, mid, next));
+        // A second actor on the return leg still blocks the detour.
+        m.putWord(0x802c344c, Enemy);
+        write(m, Enemy + 0x30, {0.48f, -1.2f * side, 10});
+        assert(distance(midway(), goal) == 0);
+        m.putWord(0x802c344c, 0);
         // Outside the guest edge tolerance or in a different partition.
         write(m, Move + 16, goal);
         write(m, Body + 16, {0.1f, 0, 10});
