@@ -1450,8 +1450,8 @@ static bool fitScene(Scene &s) {
     auto *session = play::session;
     const bool native60 = s.nativeRaster.tick != 0;
     if (!target.expand || !session || !s.depthClear || s.verifyViews ||
-        s.stats.historyCopies || s.stats.historyBlends ||
-        (!native60 && (!s.motion.panel60 || session->presentation != motion::Native)))
+        (!native60 && (s.stats.historyCopies || s.stats.historyBlends ||
+                       !s.motion.panel60 || session->presentation != motion::Native)))
         return false;
     const auto size = native60 ? s.nativeRaster.fit(s.size) :
         s.motion.sampling.fit(s.size, motion::picture, s.motion.tick, session->motionEpoch);
@@ -1486,8 +1486,7 @@ static bool upload(Scene &s) {
     const bool fitted = fitScene(s);
     s.step[s.next] = fitted ? s.motion.sampling.step : Supersampling::Selected;
     const auto width = fitted ? s.fittedWidth[s.next] : s.size.width;
-    s.rasterSamples[s.next] = {s.nativeRaster.tick ? s.nativeRaster.generation : 0,
-                              s.stats.historyCopies || s.stats.historyBlends ? 0 : width};
+    s.rasterSamples[s.next] = {s.nativeRaster.tick ? s.nativeRaster.generation : 0, width};
     const bool dense = !fitted && !turning && s.motion.limit && !s.stats.historyCopies &&
                        (s.stats.fastQuads >= MaxVertices / 4 || (!s.verifyViews && s.motion.shareFog())) &&
                        preparePair(s);
@@ -1672,7 +1671,12 @@ static bool renderView(Scene &s, bool general, id<MTLTexture> output, NSUInteger
         [s.encoder setDepthStencilState:s.depthState(7, false)];
         [s.encoder setCullMode:MTLCullModeNone];
         [s.encoder setFragmentTexture:s.history atIndex:0];
-        const unsigned params[] = {s.size.width, s.size.height, s.blur.alpha, unsigned(s.blur.half)};
+        // Fragment positions are in raster pixels. History stays at its original
+        // size and is updated from the expanded output once per real frame.
+        const auto width = s.fittedWidth[s.next];
+        const unsigned params[] = {width ? width : s.size.width,
+                                   width ? unsigned(s.fitted.resolve.height) : s.size.height,
+                                   s.blur.alpha, unsigned(s.blur.half)};
         [s.encoder setFragmentBytes:params length:sizeof(params) atIndex:0];
         [s.encoder drawPrimitives:MTLPrimitiveTypeTriangle vertexStart:0 vertexCount:3];
     }

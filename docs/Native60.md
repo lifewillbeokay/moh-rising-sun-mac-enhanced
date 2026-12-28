@@ -31,8 +31,11 @@ sessions and other displays need additional testing.
   Two consecutive GPU samples over 13 ms trigger a reduction. A sample
   of at least 22 ms on the second frame can take 4× directly to 2×.
   Recovery takes 30 consecutive samples with a projected cost below
-  11.5 ms at the next size. Output dimensions, MSAA and feedback passes
-  retain the selected settings. The 1× and 2× choices stay fixed.
+  11.5 ms at the next size. The same rules apply during motion blur.
+  The scene may soften briefly during an explosion. Metal blends the
+  previous frame at the current scene resolution, then expands the result
+  before saving it for the next frame. Output dimensions and MSAA stay
+  unchanged. The 1× and 2× choices stay fixed.
   **F9** shows the internal width and marks a reduction with an asterisk.
 - US automatic weapons consume one update when firing before counting
   down to the next round. Enhanced accounts for the missing field, keeps
