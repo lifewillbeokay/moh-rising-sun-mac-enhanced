@@ -3082,6 +3082,11 @@ int main(int argc, char **argv) {
             return 77;
         scrollPixels(1);
         scrollPixels(2);
+    } else if (action == "delayed-copies") {
+        if (!MTLCreateSystemDefaultDevice())
+            return 77;
+        delayedCopies(1);
+        delayedCopies(2);
     } else if (action == "transfer" || action == "recycle") {
         if (!MTLCreateSystemDefaultDevice())
             return 77;

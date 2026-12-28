@@ -851,6 +851,58 @@ struct ViewStrip : Fixture {
     }
 };
 
+// Pause can put a second EndFrame ahead of the first GXCopyDisp.
+// Check both real images, including a batch straddling the slot wrap.
+void delayedCopies(unsigned samples) {
+    auto device = MTLCreateSystemDefaultDevice();
+    auto queue = [device newCommandQueue];
+    auto scene = prepareDisplay({64, 32, samples});
+    assert(scene && attachQueue(*scene, (__bridge void *)queue));
+    ViewStrip strip;
+    Cache::Stream stream;
+    stream.direct = true;
+    std::array<uint32_t, 64 * 32> pixels{};
+    auto buffer = [device newBufferWithLength:sizeof(pixels) options:MTLResourceStorageModeShared];
+    for (unsigned batch : {2u, 3u}) {
+        for (unsigned i = 0; i < batch; ++i) {
+            assert(begin(*scene, i + 1, i < 2 ? 60 : 0, true));
+            strip.d.model[3] = -.75f + .75f * i;
+            for (unsigned j = 0; j < 8; ++j)
+                assert(encode(*scene, strip.mesh, strip.d, strip.ram));
+            stream.submit(*scene);
+            assert(!stream.failures);
+        }
+        bool reused = false;
+        id<MTLTexture> spare = nil;
+        for (unsigned i = 0; i < batch; ++i) {
+            // The overlapping-address fallback supplies its own spare.
+            auto image = (__bridge id<MTLTexture>)(spare ? exchangeOutput(*scene, (__bridge void *)spare) :
+                                                   rotateOutput(*scene, reused));
+            assert(image && bool(intermediate(*scene, 0)) == (i == 1));
+            ++stream.outputs;
+            auto cmd = [queue commandBuffer];
+            auto blit = [cmd blitCommandEncoder];
+            [blit copyFromTexture:image sourceSlice:0 sourceLevel:0 sourceOrigin:MTLOriginMake(0, 0, 0)
+                       sourceSize:MTLSizeMake(64, 32, 1) toBuffer:buffer destinationOffset:0
+                       destinationBytesPerRow:256 destinationBytesPerImage:sizeof(pixels)];
+            [blit endEncoding];
+            [cmd commit];
+            [cmd waitUntilCompleted];
+            assert(cmd.status == MTLCommandBufferStatusCompleted);
+            std::memcpy(pixels.data(), buffer.contents, sizeof(pixels));
+            for (unsigned j = 0; j < 3; ++j)
+                assert(bool(pixels[16 * 64 + 8 + 24 * j]) == (i == j));
+            if (i == batch - 1)
+                assert(recycleOutput(*scene, (__bridge void *)image));
+            else
+                spare = image;
+        }
+        assert(!rotateOutput(*scene, reused));
+    }
+    auto gpu = drain(*scene);
+    assert(gpu.completed == 5 && gpu.published == 5 && !gpu.failed);
+}
+
 int testFittedViews() {
     auto device = MTLCreateSystemDefaultDevice();
     if (![device supportsFamily:MTLGPUFamilyApple1])

@@ -170,6 +170,9 @@ class EaglTests(unittest.TestCase):
     def test_exchanged_metal_outputs_keep_locked_image_across_wraps_and_teardown(self):
         self.exercise("transfer")
 
+    def test_pause_transition_publishes_delayed_copies_and_their_views_in_order(self):
+        self.exercise("delayed-copies")
+
     def test_scroll_history_rejects_stops_wraps_cuts_swaps_and_hud(self):
         self.exercise("scroll-history")
 

@@ -10,6 +10,27 @@ across aspect ratios, seeds and builds.
 For AI collision fixtures and muted save replays, see
 [Obstacle avoidance in Enhanced](ObstacleAvoidance.md).
 
+## Rapid in-game pause
+
+In Singapore Sling, replay the hotel stairs and the hallway after the
+summit with Direct, Native 60, 16:9 and 2× MSAA. Use the game's Start
+button. Beginning at field 60, hold it for five fields every 49 fields
+at the stairs and every 21 fields in the hallway. Compare the images
+submitted during the switch to the pause menu with Direct's submitted
+and registered counts.
+
+In muted offscreen runs at 2× resolution, sampling five rows per image
+found two solid magenta frames in 11 pauses at the stairs and eight in
+41 pauses in the hallway. Each coincided with a missing registration.
+After preserving the pending image, the same inputs produced zero such
+frames and zero registration errors. The hallway also passed at 4×.
+The readback probe was local. These checks measure image content only.
+
+The Metal test `delayed-copies` submits two and then three distinct
+frames before requesting their display copies. It verifies pixel order,
+the corresponding intermediate views and completion counts across a
+slot wrap with both 1× and 2× sampling.
+
 ## Mission win and movie handoff
 
 The current slot 4 state was already in the outro. A private backup at

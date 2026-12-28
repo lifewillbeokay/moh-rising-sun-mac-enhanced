@@ -470,18 +470,22 @@ struct Scene {
     // A published image stays readable for diagnostics through the next
     // BeginFrame. Only the VI cache may recycle its backing allocation.
     id<MTLTexture> published;
+    unsigned publishedSlot = 0;
     id<MTLCommandBuffer> pending[3]{};
+    id<MTLTexture> delayed[3]{};
     bool exchanged[3]{};
     id<MTLBuffer> constants[3]{};
     UploadPage uploads[3]{};
     unsigned next = 0;
     Completions completions;
+    unsigned latestSlot() const { return (next + std::size(pending) - 1) % std::size(pending); }
     void retire(unsigned i) {
         auto buffer = pending[i];
         if (!buffer)
             return;
         [buffer waitUntilCompleted];
         pending[i] = nil;
+        delayed[i] = nil;
         const bool sent = std::exchange(exchanged[i], false);
         if (buffer.status != MTLCommandBufferStatusCompleted) {
             ++completions.failed;
@@ -834,6 +838,9 @@ static bool usableOutput(Scene &s, id<MTLTexture> array) {
         array.mipmapLevelCount != 1 || array.sampleCount != 1 || (array.usage & usage) != usage ||
         array.parentTexture || array == s.output.parentTexture)
         return false;
+    for (auto view : s.delayed)
+        if (view && array == view.parentTexture)
+            return false;
     return true;
 }
 
@@ -863,21 +870,66 @@ bool attachQueue(Scene &s, void *queue) {
     }
 }
 
-// Swap whole allocations with the VI pool. No pixel transfer or extra
-// command buffer. Recording the next pose may have started by this point.
-void *exchangeOutput(Scene &s, void *spare) {
+static id<MTLTexture> nextResolve(Scene &s, bool &reused) {
+    for (auto &spare : s.spares) {
+        if (!spare)
+            continue;
+        auto view = resolveView(s, spare);
+        if (view) {
+            spare = nil;
+            reused = true;
+        }
+        return view;
+    }
+    return resolveView(s, s.target(MTLPixelFormatRGBA8Unorm, 1, MTLStorageModePrivate, true));
+}
+
+// A pause can switch from one retrace to two while a display copy is
+// still queued. Keep the previous resolve in its own in-flight slot
+// before the following draw writes to the same target.
+static bool preserveOutput(Scene &s) {
+    const auto last = s.latestSlot();
+    if (!s.pending[last] || s.exchanged[last] || !s.output.parentTexture)
+        return false;
+    bool reused = false;
+    auto view = nextResolve(s, reused);
+    if (!view)
+        return false;
+    s.delayed[last] = s.output;
+    s.output = view;
+    return true;
+}
+
+// Present in submission order even when two EndFrame calls precede
+// the first display copy. Only the newest image still needs a swap.
+static void *publishOutput(Scene &s, id<MTLTexture> replacement, bool &reused) {
     @autoreleasepool {
-        const auto last = (s.next + std::size(s.pending) - 1) % std::size(s.pending);
+        const auto last = s.latestSlot();
         if (!s.pending[last] || s.exchanged[last] || !s.output.parentTexture)
             return nullptr;
-        auto view = resolveView(s, (__bridge id<MTLTexture>)spare);
-        if (!view)
-            return nullptr;
-        s.published = s.output;
-        s.output = view;
-        s.exchanged[last] = true;
+        auto slot = s.next;
+        while (slot != last && !s.delayed[slot])
+            slot = (slot + 1) % std::size(s.pending);
+        if (slot == last) {
+            auto view = replacement ?: nextResolve(s, reused);
+            if (!view)
+                return nullptr;
+            s.published = s.output;
+            s.output = view;
+        } else {
+            s.published = s.delayed[slot];
+            s.delayed[slot] = nil;
+        }
+        s.publishedSlot = slot;
+        s.exchanged[slot] = true;
         return (__bridge void *)s.published.parentTexture;
     }
+}
+
+void *exchangeOutput(Scene &s, void *spare) {
+    bool reused = false;
+    auto view = resolveView(s, (__bridge id<MTLTexture>)spare);
+    return view ? publishOutput(s, view, reused) : nullptr;
 }
 
 // The VI and compatibility cache can keep a frame past a ring wrap.
@@ -899,24 +951,12 @@ bool recycleOutput(Scene &s, void *image) {
 
 void *rotateOutput(Scene &s, bool &reused) {
     reused = false;
-    for (auto &spare : s.spares) {
-        if (!spare)
-            continue;
-        auto image = exchangeOutput(s, (__bridge void *)spare);
-        if (image) {
-            spare = nil;
-            reused = true;
-        }
-        return image;
-    }
-    auto array = s.target(MTLPixelFormatRGBA8Unorm, 1, MTLStorageModePrivate, true);
-    return exchangeOutput(s, (__bridge void *)array);
+    return publishOutput(s, nil, reused);
 }
 
-// Borrow the last completed submission's private resolves until its
-// display copy has been registered. BeginFrame may already have run.
+// Keep intermediate views paired with the image just handed to VI.
 void *intermediate(Scene &s, unsigned index) {
-    const auto last = (s.next + std::size(s.pending) - 1) % std::size(s.pending);
+    const auto last = s.published ? s.publishedSlot : s.latestSlot();
     if (!s.pending[last] || index >= s.counts[last])
         return nullptr;
     return (__bridge void *)s.views[last][index];
@@ -1337,7 +1377,7 @@ bool copyResolved(Scene &s, std::span<uint32_t> pixels, unsigned view) {
         for (auto command : s.pending)
             if (command)
                 return false;
-        const auto last = (s.next + std::size(s.pending) - 1) % std::size(s.pending);
+        const auto last = s.latestSlot();
         if (view > s.counts[last])
             return false;
         auto staging = s.target(MTLPixelFormatRGBA8Unorm, 1, MTLStorageModeShared);
@@ -1702,7 +1742,7 @@ static bool readPixels(Scene &s, id<MTLCommandBuffer> command, std::span<uint32_
     return true;
 }
 
-bool finish(Scene &s, SceneStats &stats, std::span<uint32_t> pixels) {
+bool finish(Scene &s, SceneStats &stats, std::span<uint32_t> pixels, bool preservePrevious) {
     @autoreleasepool {
         if (!std::exchange(s.recording, false))
             return false;
@@ -1722,6 +1762,8 @@ bool finish(Scene &s, SceneStats &stats, std::span<uint32_t> pixels) {
             if (fence.status != MTLCommandBufferStatusCompleted)
                 return false;
         }
+        if (preservePrevious && !preserveOutput(s))
+            return false;
         auto command = submit(s, false);
         if (!command)
             return false;
