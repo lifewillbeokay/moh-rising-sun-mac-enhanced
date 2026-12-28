@@ -8,6 +8,7 @@
 #include "Native.hpp"
 #include "Native60.hpp"
 #include "Native60Replay.hpp"
+#include "Native60Flow.hpp"
 #include "Native60Weapons.hpp"
 #include "Presentation.hpp"
 #include "UILayout.hpp"
@@ -398,7 +399,9 @@ static void connect_input(enhanced::Session &session) {
                 auto &in = session.input;
                 pad = in.poll(std::chrono::duration<double>(now).count(), session.onFoot, session.logical);
                 enhanced::menuInput(session.menus, pad);
-                if (!session.fieldReplay.empty())
+                if (session.profiling && enhanced::native60::flow::enabled(session.fieldReplay))
+                    pad = enhanced::native60::flow::controls(session.fieldReplay, session.testField);
+                else if (!session.fieldReplay.empty())
                     pad = enhanced::native60::controls(session.fieldReplay, session.testField);
                 else if (session.profiling)
                     pad = enhanced::campaign::controls(session.logical, session.actionStart,
@@ -569,7 +572,9 @@ struct Probe {
                 const auto ms =
                     std::chrono::duration_cast<std::chrono::milliseconds>(elapsed).count();
                 const bool fieldReplay = desktop && !desktop->fieldReplay.empty();
-                const unsigned limit = fieldReplay && desktop->fieldReplay == "sweep" ? 2220 : 450;
+                const unsigned limit = fieldReplay && enhanced::native60::flow::enabled(desktop->fieldReplay)
+                    ? enhanced::native60::flow::limit(desktop->fieldReplay)
+                    : fieldReplay && desktop->fieldReplay == "sweep" ? 2220 : 450;
                 if (sec >= duration || (fieldReplay ? desktop->testField >= limit :
                                         target && desktop->logical.load() > target)) {
                     if (desktop && bench) {
@@ -1154,6 +1159,7 @@ int run(const std::vector<fs::path> &discs, const Options &options) {
         {
             field = GetVideoEvents().vi_end_field_event.Register([&desktop, aspect = 0, menuFields = 0u,
                     weapons = enhanced::native60::WeaponClock{},
+                    death = enhanced::native60::DeathHandoff{},
                     prime = enhanced::eagl::directPlay(), current = enhanced::Budget{1, 1}]() mutable {
                 // Start on the CPU thread during boot. The first eligible
                 // BeginFrame still checks the target and qualifies two scenes.
@@ -1204,15 +1210,18 @@ int run(const std::vector<fs::path> &discs, const Options &options) {
                 }
                 current = target;
                 desktop.single = play.mission && player;
-                desktop.native60Active = enhanced::dispatch::active &&
+                const bool handoff = death.hold(mem, player, desktop.restoreEpoch);
+                desktop.native60Active = !handoff && enhanced::dispatch::active &&
                     enhanced::native60::eligible(desktop, mem, player, enhanced::eagl::directPlay());
                 if (desktop.native60Active)
                     weapons.update(mem, player, play.logical, desktop.restoreEpoch);
                 else
                     weapons = {};
-                if (!desktop.fieldReplay.empty() && mem.ram && (desktop.single || desktop.testField))
+                if (!desktop.fieldReplay.empty() && mem.ram && (desktop.single || desktop.testField)) {
                     enhanced::native60::record(desktop, mem, play.logical,
                                                 clock_gettime_nsec_np(CLOCK_UPTIME_RAW) / 1000);
+                    enhanced::native60::flow::record(desktop, mem);
+                }
                 enhanced::presentation::panel = desktop.single ? enhanced::presentation::popup(mem)
                                                                : enhanced::presentation::Panel{};
                 enhanced::presentation::dialogue = desktop.single && view
