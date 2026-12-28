@@ -55,9 +55,9 @@ between sections.
 | Pause on focus loss | Pause while another app has focus. Settings always pause play. |
 | Show FPS · ⌘F | Show the frame rate. |
 | Performance panel · F9 | Show FPS, game speed, internal width, active samples, frame interval, CPU time on the game thread and the count of gameplay intervals of at least 50 ms. Pauses and state loads can add to that count. |
-| Game timing | Enhanced is the default. Try Performance if a solo mission drops to 20 FPS. Original restores GameCube timing. Direct also offers Native 60 for solo gameplay. |
+| Game timing | Native 60 is the fresh-install default with Direct. Performance and Enhanced target 30 FPS. Original restores GameCube timing. |
 | Smooth Motion | Off by default. Adaptive adds frames up to 120 FPS. With Direct on a 60 Hz screen, it can trade a little fine detail for steadier motion. |
-| Renderer | Reference by default. Direct is experimental. Quit and reopen Enhanced to apply a change. |
+| Renderer | Direct by default. Use Reference for compatibility. Quit and reopen Enhanced to apply a change. |
 
 **Direct** draws supported solo gameplay scenes in Metal without decoding
 the GameCube graphics commands. Enhanced keeps the reference path for
@@ -77,7 +77,8 @@ skips the new copy. Copies have no collision, items or AI. Unloading an
 area clears its copies. Loading a save clears them all. Launch normally
 to turn the experiment off.
 
-**[Native 60 · Experimental](Native60.md)** targets 59.94 game updates per
+New installs use **[Native 60](Native60.md)**. Existing preferences are
+preserved. Native 60 targets 59.94 game updates per
 second. Choose **Renderer → Direct** and restart Enhanced if needed. Then
 cycle **Game timing** past **Performance** to **Native 60**. Selecting
 Native 60 switches Smooth Motion off. Selecting Adaptive switches game

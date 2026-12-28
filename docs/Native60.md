@@ -1,15 +1,21 @@
 # Native 60 for Enhanced
 
-With the **Direct** renderer active, open **F1 → Display → Game timing**
-and choose **Native 60 · Experimental**. If you just selected Direct, quit
-and reopen Enhanced first. Existing timing preferences and Classic keep
-their current behavior.
+New Enhanced installations use **Direct** and **Native 60** with Smooth
+Motion off. Existing preferences and Classic stay unchanged. To switch an
+existing installation, choose **F1 → Display → Renderer → Direct** and
+relaunch if the renderer changed. Then choose **Game timing → Native 60**.
 
 Native 60 targets one game update per video field in US single-player
 missions, about 59.94 per second. The game can read controls, run simulation
 and draw a new view on each update. **Adaptive** instead adds intermediate
 views between the usual game updates. Selecting Native 60 disables Smooth
 Motion. Turning Adaptive back on returns game timing to Performance.
+
+Use **Game timing → Performance** with Smooth Motion off to return to
+30 updates per second. Our checks cover [selected mission events](Native60Flow.md)
+and [short on-screen replays](#pacing-on-60-hz-displays) on a 60 Hz M1.
+Aiming after a burst, individual kills and AI decisions can vary. Long
+sessions and other displays need additional testing.
 
 ## Timing and picture quality
 

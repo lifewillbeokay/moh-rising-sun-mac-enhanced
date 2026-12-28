@@ -40,7 +40,7 @@ NSString *displayHelp(int row) {
     case Options::AutoPause: return @"Pause the game when you switch to another app.";
     case Options::ShowFPS: return @"Show how many frames the game and display produce each second.";
     case Options::PerformancePanel: return @"Show game speed, frame times and a count of long frames.";
-    case Options::GameTiming: return @"Performance helps busy fights. Direct also offers Native 60, which turns off Smooth Motion.";
+    case Options::GameTiming: return @"Native 60 runs solo gameplay at up to 60 FPS with Direct. Performance targets 30 FPS.";
     case Options::SmoothMotion: return @"Adaptive adds frames between game updates. Selecting it exits Native 60.";
     case Options::Renderer: return @"Direct draws supported scenes in Metal. Try Reference if graphics look wrong. Restart to apply.";
     default: return @"";
@@ -552,11 +552,11 @@ Pad readPad(GCExtendedGamepad *p) {
             return @[ @"Performance panel   ·   F9", session->panel ? @"On" : @"Off" ];
         case Options::GameTiming:
             return @[ @"Game timing", @[ @"Original", @"Enhanced", @"Performance",
-                                      @"Native 60 · Experimental" ][int(session->timing.load())] ];
+                                      @"Native 60" ][int(session->timing.load())] ];
         case Options::SmoothMotion:
             return @[ @"Smooth Motion", session->presentation == motion::Native ? @"Adaptive" : @"Off" ];
         case Options::Renderer:
-            return @[ @"Renderer", nextDirectRenderer ? @"Direct · Experimental" : @"Reference" ];
+            return @[ @"Renderer", nextDirectRenderer ? @"Direct" : @"Reference" ];
         }
     }
     if (row == options.rows() - 1)
@@ -2132,8 +2132,14 @@ void configure(Session &session) {
     }
     NSDictionary *prefs =
         [NSUserDefaults.standardUserDefaults dictionaryForKey:@"EnhancedSettings"];
-    if (!prefs)
+    // Apply the new defaults only on a fresh Enhanced launch. A legacy
+    // dictionary may contain controls without any video keys.
+    if (!prefs) {
+        session.directRenderer = true;
+        session.timing = Timing::Native60;
+        session.presentation = motion::Direct;
         return;
+    }
     auto &in = session.input;
     session.directRenderer = [prefs[@"directRenderer"] isEqual:@YES];
     if (prefs[@"timing"])
