@@ -158,7 +158,111 @@ void queuePolicy(Mesh &mesh, Draw draw, Bytes ram) {
     play::session = saved;
 }
 
+// Run the real renderer with deterministic width changes. Probe four corners,
+// two history formats, MSAA, alpha and target changes, and verify that the
+// history texture always has the requested guest half/full dimensions.
+static void native60Blur(unsigned samples, bool trueColor, Bytes ram) {
+    Session session{};
+    auto *saved = std::exchange(play::session, &session);
+    session.presentation = motion::Direct;
+    session.native60Active = true;
+    auto queue = [MTLCreateSystemDefaultDevice() newCommandQueue];
+    constexpr unsigned w = 2560, h = 1792;
+    auto scene = prepareDisplay({w, h, samples, trueColor});
+    assert(scene && attachQueue(*scene, (__bridge void *)queue));
+    std::vector<uint32_t> pixels(w * h);
+    unsigned tick = 0;
+    auto draw = [&](unsigned actual, int spot, Blur blur, bool blend, bool verify = false) {
+        assert(begin(*scene, ++tick, 0, verify));
+        // Ignore machine load but exercise width gating and feedback in Metal.
+        scene->nativeRaster.width = actual;
+        assert(setBlur(*scene, blur));
+        const unsigned side = spot < 0 ? 0 : spot;
+        Mesh patch;
+        assert(immediate::allocate(patch, 4, 4, false));
+        for (unsigned i = 0; i < 4; i++) {
+            float x = ((side & 1) ? .75f : -.75f) + ((i & 1) ? .125f : -.125f);
+            float y = ((side & 2) ? -.75f : .75f) + ((i & 2) ? .125f : -.125f);
+            uint32_t color = 0xff000000u | (spot >= 0 ? 248u : 0u);
+            assert(immediate::write(patch, i, {x, y, 0, color, 0, 0}));
+        }
+        Draw d{};
+        d.depth = 7;
+        d.method = immediate::Gouraud;
+        d.projection = {1, 0, 1, 0, 0, -.1f};
+        d.model = immediate::Identity;
+        d.model[11] = -1;
+        assert(encode(*scene, patch, d, ram));
+        assert(clearDepth(*scene));
+        assert(encode(*scene, patch, d, ram));
+        const auto slot = scene->next;
+        SceneStats s{};
+        assert(finish(*scene, s, {}) && !s.views && !s.paired && s.clears == 1);
+        assert(!drain(*scene).failed && copyResolved(*scene, pixels));
+        assert(s.historyCopies == bool(blur.texture) && s.historyBlends == blend);
+        const auto target = verify ? w : actual;
+        assert(session.fittedWidth == (target == w ? 0 : target));
+        assert(scene->rasterSamples[slot].width == target);
+        assert(scene->output.width == w && scene->output.height == h);
+        if (target != w) {
+            assert(scene->fitted.resolve.width == target &&
+                   scene->fitted.resolve.height == target * 7 / 10);
+            assert(scene->fitted.depth.sampleCount == samples);
+        }
+        if (blur.texture) {
+            assert(scene->history.width == (w >> blur.half));
+            assert(scene->history.height == (h >> blur.half));
+        }
+    };
+    auto expect = [&](int spot, unsigned value) {
+        // Black at the center and in every corner except the expected patch.
+        assert(!(pixels[w / 2 + h / 2 * w] & 0xffffff));
+        for (int i = 0; i < 4; i++) {
+            const unsigned x = (i & 1) ? w * 7 / 8 : w / 8, y = (i & 2) ? h * 7 / 8 : h / 8;
+            auto rgb = pixels[x + y * w] & 0xffffff;
+            assert(rgb == (i == spot ? value : 0));
+        }
+    };
+    for (bool half : {false, true}) {
+        Blur seed{4, 0, half, Base + 32}, blend{4, 112, half, Base + 32};
+        auto pair = [&](int corner, unsigned from, unsigned to) {
+            draw(from, corner, seed, false);
+            expect(corner, 248);
+            draw(to, -1, blend, true);
+            expect(corner, trueColor ? 109 : 112);
+        };
+        pair(0, w, 1280);
+        pair(1, 1280, 1920);
+        pair(2, 1920, w);
+        pair(3, 1280, 1280);
+        draw(1280, 3, seed, false);
+        draw(1280, -1, {4, 112, half, Base + 64}, false);
+        expect(-1, 0);
+        draw(1280, 3, seed, false);
+        draw(1280, -1, {8, 112, half, Base + 32}, false);
+        expect(-1, 0);
+        draw(1280, 3, seed, false);
+        draw(1280, -1, {4, 112, !half, Base + 32}, false);
+        expect(-1, 0);
+        draw(1280, 3, seed, false);
+        draw(1280, -1, {}, false);
+        draw(1280, -1, blend, false);
+        expect(-1, 0);
+        draw(1280, 3, seed, false);
+        draw(1280, -1, {4, 89, half, Base + 32}, true);
+        expect(3, trueColor ? 87 : 89);
+        draw(1280, 3, seed, false);
+        draw(1280, -1, {4, 224, half, Base + 32}, true, true);
+        expect(3, trueColor ? 218 : 224);
+    }
+    play::session = saved;
+}
+
 void fittedViews(Mesh &mesh, Draw draw, Bytes ram, unsigned samples) {
+    for (bool tc : {false, true})
+        @autoreleasepool {
+            native60Blur(samples, tc, ram);
+        }
     Session session{};
     auto *saved = std::exchange(play::session, &session);
     const auto oldPicture = motion::picture;
@@ -220,10 +324,12 @@ void fittedViews(Mesh &mesh, Draw draw, Bytes ram, unsigned samples) {
     assert(scene->fitted.depth.sampleCount == samples);
     assert(copyResolved(*scene, pixels) && pixels[right] && !pixels[center]);
     pressure = false;
-    submit(9, 0, 0, false, {4, 112, true});
-    assert(!session.fittedWidth);
-    submit(10, 0, 0, false);
-    assert(session.fittedWidth == 1280);
+    const auto seed = submit(9, .75f, 0, false, {4, 112, true});
+    assert(session.fittedWidth == 1280 && seed.historyCopies && !seed.historyBlends);
+    const auto blend = submit(10, 0, 0, false, {4, 112, true});
+    assert(session.fittedWidth == 1280 && blend.historyCopies && blend.historyBlends);
+    assert(copyResolved(*scene, pixels));
+    assert((pixels[right] & 0xffffff) && (pixels[center] & 0xffffff) && !(pixels[center - 720] & 0xffffff));
     pressure = true;
     submit(11, 0, 0, true);
     assert(!session.fittedWidth);
