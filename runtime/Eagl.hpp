@@ -399,7 +399,7 @@ bool clearDepth(Scene &scene);
 void rejectImmediate(Scene &scene);
 bool encode(Scene &scene, Mesh &mesh, const Draw &draw, Bytes ram, const Skeleton *skin = nullptr,
             const PointLights *points = nullptr);
-bool finish(Scene &scene, SceneStats &stats, std::span<uint32_t> pixels);
+bool finish(Scene &scene, SceneStats &stats, std::span<uint32_t> pixels, bool preservePrevious = false);
 
 struct Stats {
     unsigned probes = 0, coverage = 0;
@@ -602,7 +602,7 @@ struct Cache {
         } writing, submittedPackets;
         void submit(Scene &targetScene) {
             SceneStats s{};
-            if (!finish(targetScene, s, {})) {
+            if (!finish(targetScene, s, {}, direct && outputs < submitted)) {
                 ++failures;
                 return;
             }
