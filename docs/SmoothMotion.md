@@ -2,8 +2,9 @@
 
 Choose **F1 → Display → Smooth Motion → [Adaptive](NativeRendering.md)**
 to draw additional frames in solo play at up to 120 FPS. **Off** is the
-default. Both preserve game timing and MSAA. For a fixed render scale
-choose Off. Direct with Adaptive can [adjust supersampling](NativeRendering.md#adaptive-supersampling)
+default. Selecting Adaptive while Native 60 is active switches game timing
+to Performance. For a fixed render scale choose Performance and Off.
+Direct with Adaptive can [adjust supersampling](NativeRendering.md#adaptive-supersampling)
 on a 60 Hz display.
 
 The [benchmark](../scripts/benchmark_enhancements.py) retains two test modes

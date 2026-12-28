@@ -61,12 +61,13 @@ Run `./scripts/run.sh --classic` to compare. Each app has its own memory card.
   shots separately and counts each shotgun shell once per enemy hit.
   Damage, medal thresholds and earned medals stay the same.
 
-### Optional experiments
+### Rendering and timing
 
 - **[Native 60](docs/Native60.md)** targets 59.94 game updates per second
-  during solo gameplay. With Direct active, choose **F1 → Display → Game
-  timing → Native 60**. This turns off interpolation. Internal resolution
-  can drop in busy scenes. The option is experimental and off by default.
+  during solo gameplay. New installations use Direct and Native 60 with
+  interpolation off. Existing settings stay in place. To switch, select
+  **F1 → Display → Renderer → Direct**, relaunch if needed and choose
+  **Game timing → Native 60**. Internal resolution can drop in busy scenes.
 - **[Adaptive Smooth Motion](docs/SmoothMotion.md)** adds intermediate frames
   at up to 120 displayed FPS when the screen and GPU allow. Gameplay still
   targets 30 updates per second. Smooth Motion works with either renderer
@@ -74,8 +75,8 @@ Run `./scripts/run.sh --classic` to compare. Each app has its own memory card.
   temporarily reduce supersampling in busy scenes. **F9** marks the
   actual render width with an asterisk while this happens.
 - **[Direct rendering](docs/NativeRendering.md)** draws supported solo scenes
-  directly in Metal. Select **F1 → Display → Renderer → Direct** and relaunch.
-  **Reference** is the default. With Direct and Adaptive together, on-foot
+  directly in Metal. Menus, movies and unsupported scenes retain the
+  reference path. With Direct and Adaptive together, on-foot
   aiming can show mouse or right-stick movement before the next game update.
 - **[Persistent bodies](docs/PersistentBodies.md)** can keep up to 32 fallen
   soldiers across loaded areas and draw the nearest 16 in view. These
@@ -124,10 +125,11 @@ keyboard and controller equivalents.
 
 ## Current status
 
-Enhanced defaults to **30 FPS** at normal game speed. A fresh build reached
-*Day of Infamy* from a new memory card. [Eleven short replays](docs/Scoring.md#validation)
-across all nine solo missions measured 29.96–29.98 FPS. Longer sessions,
-mission transitions and multiplayer still need more testing.
+Enhanced targets **59.94 FPS** in supported solo gameplay on a fresh
+installation. The [campaign checks](docs/Native60.md) cover short replays
+across all nine missions and [selected objectives](docs/Native60Flow.md).
+Individual hits and AI decisions can still differ. Select **Game timing →
+Performance** with Smooth Motion off for the previous 30 FPS target.
 
 The Direct renderer still has [known image differences and frame pacing
 issues](docs/NativeRenderingValidation.md#integrated-direct-renderer-on-apple-m1).

@@ -17,11 +17,45 @@ int main(int argc, char **argv) {
         assert(argc == 2);
         auto defaults = NSUserDefaults.standardUserDefaults;
         assert(!NSBundle.mainBundle.bundleIdentifier && ![defaults objectForKey:@"EnhancedSettings"]);
+        // Launch with no settings in this isolated defaults domain.
+        Session fresh;
+        configure(fresh);
+        assert(fresh.directRenderer && fresh.timing == Timing::Native60 &&
+               fresh.presentation == motion::Direct);
+        assert(![defaults objectForKey:@"EnhancedSettings"]);
+        auto display = [RisingControls new];
+        display->session = &fresh;
+        display->options.select(Display);
+        display->nextDirectRenderer = fresh.directRenderer;
+        assert([[display row:Options::GameTiming][1] isEqual:@"Native 60"]);
+        assert([[display row:Options::SmoothMotion][1] isEqual:@"Off"]);
+        fresh.toggleMotion();
+        assert(fresh.presentation == motion::Native && fresh.timing == Timing::Performance);
+
+        // A previously saved setting, even a legacy one, takes precedence.
+        for (bool direct : {false, true}) {
+            for (auto timing : {Timing::Original, Timing::Enhanced, Timing::Performance, Timing::Native60}) {
+                [defaults setObject:@{@"directRenderer" : @(direct), @"timing" : @(int(timing)),
+                                      @"presentation" : @(int(motion::Native))} forKey:@"EnhancedSettings"];
+                Session saved;
+                configure(saved);
+                const bool native = timing == Timing::Native60 && direct;
+                assert(saved.directRenderer == direct);
+                assert(saved.timing == (timing == Timing::Native60 && !direct ? Timing::Performance : timing));
+                assert(saved.presentation == (native ? motion::Direct : motion::Native));
+            }
+        }
+        [defaults setObject:@{@"boost" : @NO} forKey:@"EnhancedSettings"];
+        Session legacy;
+        configure(legacy);
+        assert(!legacy.directRenderer && legacy.timing == Timing::Original);
+        [defaults removeObjectForKey:@"EnhancedSettings"];
         // Existing motion and mouse settings are independent of the Direct renderer.
         [defaults registerDefaults:@{@"EnhancedSettings" : @{@"native" : @YES, @"presentation" : @3}}];
         Session current;
         configure(current);
-        assert(!current.directRenderer && current.input.native && current.presentation == 3);
+        assert(!current.directRenderer && current.timing == Timing::Enhanced &&
+               current.input.native && current.presentation == 3);
         auto panel = [RisingControls new];
         panel->session = &current;
         // The label follows the physical control assigned to each action.
@@ -185,7 +219,7 @@ int main(int argc, char **argv) {
         panel->options.row = Options::Renderer;
         assert([[panel row:Options::Renderer][1] isEqual:@"Reference"]);
         [panel choose];
-        assert([[panel row:Options::Renderer][1] isEqual:@"Direct · Experimental"]);
+        assert([[panel row:Options::Renderer][1] isEqual:@"Direct"]);
         assert([[panel row:Options::PersistentBodies][1] isEqual:@"On"]);
         assert(!current.directRenderer && current.presentation == 3 && current.motionEpoch == 0);
         panel->options.row = Options::SmoothMotion;

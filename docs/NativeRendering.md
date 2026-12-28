@@ -1,10 +1,13 @@
 # Native rendering in Enhanced
 
-Choose **F1 → Display → Smooth Motion → Adaptive** to target your
-display’s refresh rate in solo play. Choose **Off** for the lowest display
-overhead.
+New installations use **Direct** with [Native 60](Native60.md) during
+supported solo gameplay. Existing settings stay in place.
 
-The target depends on the display. A 60 Hz Mac can show one extra view per
+Choose **F1 → Display → Smooth Motion → Adaptive** to return to 30 game
+updates per second with extra views between them. **Off** disables these
+intermediate views.
+
+The Adaptive target depends on the display. A 60 Hz Mac can show one extra view per
 update. The targets on 90 Hz and 120 Hz displays are two and three extra
 views. The renderer can skip extra work during a demanding scene.
 On a 60 Hz screen Direct can also [adjust supersampling](#adaptive-supersampling).
@@ -12,15 +15,14 @@ MSAA, gameplay timing, input sampling, damage and scoring keep their own
 settings. **⌘F** shows the display and game rates separately.
 
 **F1 → Display → Renderer** selects how Enhanced draws the scene.
-**Reference** is the default. Choose **Direct · Experimental** and reopen
-the app to try the [pre-GX renderer](#9-decoder-bypass-and-output-experimental).
+**Direct** is the [pre-GX renderer](#9-decoder-bypass-and-output-experimental).
 It takes over eligible solo gameplay after two complete qualification
 frames. Menus, transitions and unsupported scenes keep the reference
-renderer. This choice is separate from Smooth Motion. For the 60 Hz
-test configuration, use Direct with Adaptive motion, Performance timing,
+renderer. Reopen the app after changing the renderer. For the 60 Hz
+Adaptive test configuration, use Direct, Adaptive, Performance timing,
 3× resolution, 16:9 and 2× MSAA.
 
-Keep Reference for normal play while image differences remain. See the
+Switch to Reference if you see incorrect graphics. See the
 [latest M1 checks](NativeRenderingValidation.md#integrated-direct-renderer-on-apple-m1)
 for the scope of the on-screen, gameplay and save tests.
 
@@ -47,7 +49,7 @@ for the scope of the on-screen, gameplay and save tests.
 
 ## Where Metal takes over
 
-By default Enhanced runs the game, reads the GX stream and observes the original
+In Reference mode Enhanced runs the game, reads the GX stream and observes the original
 framebuffer. The first three changes below are available even with Smooth
 Motion off. The scene worker runs only in Adaptive mode. The current design
 keeps the original animation uploads and graphics backend for verification,
