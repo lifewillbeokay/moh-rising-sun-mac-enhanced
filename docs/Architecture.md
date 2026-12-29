@@ -1,10 +1,12 @@
 # From a GameCube disc to the Mac
 
-The layout follows Chris Sotraidis's [BlueWake](https://github.com/chrissotraidis/bluewake)
-and [MeleePad](https://github.com/chrissotraidis/meleepad) projects. The owner builds a
-private game module from a verified disc. A small Apple frontend connects it
-to a shared runtime. The Mac runs the module on its CPU and uses Metal for
-the GameCube graphics interface.
+[Build guide](BUILD_YOUR_OWN.md) · [CPU dispatch](#enhanced-cpu-dispatch) · [Timing](#metal-and-scheduling) · [Mac app](#enhanced-frontend) · [Memory layouts](#gamecube-memory-layouts) · [All docs](README.md)
+
+The build translates code from a verified disc into a private ARM64
+module. Enhanced and Classic share that module. The Mac frontend connects
+it to the runtime and the [Metal renderer](NativeRendering.md). This layout
+follows Chris Sotraidis’s [BlueWake](https://github.com/chrissotraidis/bluewake)
+and [MeleePad](https://github.com/chrissotraidis/meleepad) projects.
 
 ## Code and data
 
@@ -230,20 +232,27 @@ unchanged. A different shader, disabled native optimizations, a compile
 failure or a rejected pipeline uses the original Metal function. The
 offscreen test covers all byte pairs for the color product and both alphas.
 
-Classic disables guest overclocking. Enhanced defaults to a 150% guest CPU
-budget for the single-player view after the ARM64 ranges pass validation.
-The host sets the current run's CPU multiplier through CoreTiming at the
-video field boundary. This lets more PowerPC work complete between video
-interrupts. One missed retrace takes a two-field update from about 33 ms
-to 50 ms. The video clock, time base, 1.0× wall-time target, internal
-resolution and sample count stay fixed. CPU timing can still affect game
-logic. The optional **Performance** mode pairs a 350% guest CPU budget
-with 3× FIFO graphics command throughput. The latter adjusts
-`MAIN_SYNC_GPU_OVERCLOCK` in the single-threaded runtime. Both settings
-change only at field boundaries when the target changes. The Mac hardware
-clocks are unaffected. Use **F1 → Display → Game timing → Original** to
-isolate timing differences. Front-end, movie and split-screen views use 100%.
-The `--original-budget` replay keeps the ARM64 ranges on for comparison.
+The [timing policy](../runtime/Enhanced.hpp) controls how much work the
+guest can finish between video interrupts. **Native 60** is the default
+on a fresh Enhanced installation. The **Enhanced** row below refers to
+one of the four **Game timing** choices inside that app.
+
+| Game timing | Guest CPU | Graphics command throughput | Solo gameplay target |
+| --- | ---: | ---: | ---: |
+| Original | 100% | 1× | Original two-field minimum |
+| Enhanced | 150% | 1× | 29.97 updates/s |
+| Performance | 350% | 3× | 29.97 updates/s |
+| Native 60 | 350% | 3× | 59.94 updates/s with Direct |
+
+The host changes CoreTiming and `MAIN_SYNC_GPU_OVERCLOCK` at video field
+boundaries. These settings leave the Mac hardware clocks and game time base
+alone. The higher allowances require a solo view and validated ARM64 dispatch.
+Other views and Classic use the original allowances. The `--original-budget`
+replay keeps the ARM64 ranges on for comparison.
+
+[Native 60](Native60.md#timing-and-picture-quality) also lets the game
+finish a ready frame after one field. A missed field adds about 16.7 ms
+at either update rate. Changes in timing can affect the order of game events.
 
 StaticRecomp forces both fast memory modes off in `JitBase::RefreshConfig`.
 Enhanced explicitly sets `MAIN_FASTMEM` and `MAIN_PAGE_TABLE_FASTMEM` to
@@ -305,11 +314,10 @@ so the overlay can cycle a value even when it falls between two presets.
 
 The resolution row changes the Metal render target through the runtime's
 EFB scale. At 1× the EFB is 640 × 528. A 4× target is 2560 × 2112 before
-viewport cropping. The FPS toggle uses the runtime's on-screen performance
-metrics. The selected resolution stays fixed. The 30 FPS requirement is
-checked by [the benchmark](Validation.md#benchmark-enhanced). See
-[the rendering and CPU changes](SmoothMotion.md) for draw batching, register
-transfers, guarded native routines and the optional presentation worker.
+viewport cropping. Direct can draw a smaller scene under load in
+[Native 60](Native60.md) or [Adaptive on a 60 Hz display](NativeRendering.md#adaptive-supersampling).
+The output size stays fixed. The [boot benchmark](Validation.md#benchmark-enhanced)
+checks 30 FPS separately from the [Native 60 comparisons](Native60.md#repeatable-comparisons).
 
 [Enhanced.hpp](../runtime/Enhanced.hpp) combines the first extended gamepad,
 keyboard and relative mouse input into a single GameCube pad. The controller
@@ -385,6 +393,13 @@ player's current aiming bit selects the zoom multiplier. PAD polls leave the
 pending delta alone on foot. Controller changes also feed the input mixer
 from the Game Controller event handler, with the existing 120 Hz timer as a
 fallback. A controller trigger and keyboard movement can still coexist.
+
+The [rumble bridge](../runtime/Rumble.hpp) forwards changes in the original
+port 1 motor signal to the [active controller](../apple/ControllerHaptics.hpp).
+It discards stale signals on a pause, focus loss, controller change or
+state restore. Smoke tests use virtual input and suppress physical vibration.
+The [haptics tests](../tests/rumble.mm) exercise the Mac adapter with
+simulated devices.
 
 [Saves.hpp](../runtime/Saves.hpp) stages the GCI header and all blocks in the
 destination directory, flushes and syncs the file, checks the game ID and

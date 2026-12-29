@@ -1,19 +1,27 @@
 # Performance in Rising Sun Enhanced
 
-Run the [fresh-card boot test](Validation.md#reproduce-a-boot) for startup,
-loading, menus and controller integration. Use the campaign suite below for
-repeatable gameplay. The target is 29.97 rendered frames and logical updates
-per second at real-time game speed. A host can deliver the correct clock
-while the guest misses every third video field. Track both. For staged
-before/after tests and Metal presentation rates, see
-[Smooth Motion and performance measurements](SmoothMotion.md).
+[Read the counters](Playing.md#performance-diagnostics) · [Register checkpoints](#build-a-local-library) · [Compare builds](#compare-changes) · [All docs](README.md)
+
+Choose a test that matches what you want to measure.
+
+| Test | What it measures |
+| --- | --- |
+| [Native 60](Native60.md#repeatable-comparisons) | Compares the new-install target of 59.94 game updates per second with Performance timing on the same checkpoints. |
+| [Fresh-card boot](Validation.md#reproduce-a-boot) | Checks startup, loading, menus, input and 29.97 FPS gameplay with a disposable profile. |
+| [Campaign suite](#build-a-local-library) | Compares repeatable gameplay at 29.97 updates per second across builds. |
+| [Adaptive Smooth Motion](SmoothMotion.md) | Measures extra frames presented between game updates and the work needed to draw them. |
+
+Check game speed, game updates and displayed frames separately. A game can
+keep real time while missing frames. A display can show 60 FPS with only
+30 game updates per second when interpolation is active.
 
 ## When play slows down
 
 Open the newest CSV under
 `~/Library/Application Support/Rising Sun Enhanced/Performance/`.
 Read the last few rows alongside the preceding frames. The final row is
-the trigger. A normal frame is about 33,367 microseconds. The CPU column
+the trigger. At the target rate, one game update takes about 16.7 ms in
+Native 60 or 33.4 ms in Performance. The CPU column
 measures time running the combined game and graphics thread. Subtracting
 CPU time from wall time alone cannot distinguish a wait from pacing.
 
