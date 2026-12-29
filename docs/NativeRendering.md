@@ -1,51 +1,28 @@
 # Native rendering in Enhanced
 
-New installations use **Direct** with [Native 60](Native60.md) during
-supported solo gameplay. Existing settings stay in place.
+[Player settings](Playing.md#frame-rate-and-renderer) · [Testing and fallback](#testing-and-fallback) · [M1 results](#apple-m1-validation) · [Remaining work](#remaining-work) · [All docs](README.md)
 
-Choose **F1 → Display → Smooth Motion → Adaptive** to return to 30 game
-updates per second with extra views between them. **Off** disables these
-intermediate views.
+New installations use **Direct** with [Native 60](Native60.md) and Smooth
+Motion off. Existing settings stay in place. **Direct** takes over eligible
+solo gameplay after two complete qualification frames. Menus, transitions
+and unsupported scenes keep the reference renderer. For incorrect graphics,
+choose **F1 → Display → Renderer → Reference** and relaunch.
 
-The Adaptive target depends on the display. A 60 Hz Mac can show one extra view per
-update. The targets on 90 Hz and 120 Hz displays are two and three extra
-views. The renderer can skip extra work during a demanding scene.
-On a 60 Hz screen Direct can also [adjust supersampling](#adaptive-supersampling).
-MSAA, gameplay timing, input sampling, damage and scoring keep their own
-settings. **⌘F** shows the display and game rates separately.
+For [Adaptive](SmoothMotion.md) tests on a 60 Hz screen, use Direct,
+Performance timing, 3× resolution, 16:9 and 2× MSAA. Adaptive draws up to
+one extra view per game update at 60 Hz, two at 90 Hz and three at 120 Hz.
+It can skip extra views under load. Direct can also [adjust supersampling](#adaptive-supersampling)
+at 60 Hz. **⌘F** shows the display and game rates separately.
 
-**F1 → Display → Renderer** selects how Enhanced draws the scene.
-**Direct** is the [pre-GX renderer](#9-decoder-bypass-and-output-experimental).
-It takes over eligible solo gameplay after two complete qualification
-frames. Menus, transitions and unsupported scenes keep the reference
-renderer. Reopen the app after changing the renderer. For the 60 Hz
-Adaptive test configuration, use Direct, Adaptive, Performance timing,
-3× resolution, 16:9 and 2× MSAA.
-
-Switch to Reference if you see incorrect graphics. See the
-[latest M1 checks](NativeRenderingValidation.md#integrated-direct-renderer-on-apple-m1)
-for the scope of the on-screen, gameplay and save tests.
-
-- [Sprite sampling](#sprite-sampling-on-apple-m1)
-- [Native image selection](#native-image-selection-on-apple-m1)
-- [Metal buffer reuse](#metal-buffer-reuse-on-apple-m1)
-- [Additive particle edges](#additive-particle-edges-on-apple-m1)
-- [Native aspect and timing checks](#native-window-layout-and-swap-timing-on-apple-m1)
-- [Particle write timings and checks](#particle-writes-on-apple-m1)
-- [Font and fog changes](#mission-titles-fogged-particles-and-early-metal-preparation)
-- [Texture motion with a stationary camera](#texture-motion-with-a-stationary-camera)
-- [Frame selection and texture reuse](#direct-vi-selection-and-metal-texture-reuse)
-- [Continuous play results](NativeRenderingValidation.md#continuous-play-on-apple-m1)
-- [All nine display measurements](NativeRenderingValidation.md#continuous-display-after-the-particle-uv-bounds-check)
-- [Native screen composition](#native-screen-composition)
-- [Earlier frame comparisons](NativeRenderingValidation.md#direct-play-after-the-framebuffer-and-blur-corrections)
-- [What the decoder bypass still depends on](#9-decoder-bypass-and-output-experimental)
-- [How to repeat the checks](#testing-and-fallback)
-- [Slot 2 frame times](NativeRenderingValidation.md#slot-2-shading-and-display-timing-on-m1)
-- [Save-state handoff](NativeRenderingValidation.md#saving-during-the-decoder-bypass)
-- [Visible frame pacing on M1](NativeRenderingValidation.md#measured-frame-pacing-after-the-visual-fixes)
-- [Slot 2 material coverage](NativeRenderingValidation.md#missing-materials-in-pearl-harbor)
-- [Earlier render pass comparisons](NativeRenderingValidation.md#native-render-pass-validation)
+| Topic | Implementation and measurements |
+| --- | --- |
+| Rendering paths | [Reference](#where-metal-takes-over) · [Direct and its dependencies](#9-decoder-bypass-and-output-experimental) · [Screen composition](#native-screen-composition) |
+| Textures and buffers | [Image selection](#native-image-selection-on-apple-m1) · [Sprite sampling](#sprite-sampling-on-apple-m1) · [Metal buffer reuse](#metal-buffer-reuse-on-apple-m1) · [Frame selection](#direct-vi-selection-and-metal-texture-reuse) |
+| Effects | [Particle edges](#additive-particle-edges-on-apple-m1) · [Particle writes](#particle-writes-on-apple-m1) · [Fonts and fog](#mission-titles-fogged-particles-and-early-metal-preparation) · [Texture motion](#texture-motion-with-a-stationary-camera) |
+| Presentation | [Window layout and timing](#native-window-layout-and-swap-timing-on-apple-m1) · [Frame pacing](NativeRenderingValidation.md#measured-frame-pacing-after-the-visual-fixes) · [Continuous play](NativeRenderingValidation.md#continuous-play-on-apple-m1) |
+| Campaign tests | [Integrated renderer](NativeRenderingValidation.md#integrated-direct-renderer-on-apple-m1) · [All nine missions](NativeRenderingValidation.md#continuous-display-after-the-particle-uv-bounds-check) · [Save handoff](NativeRenderingValidation.md#saving-during-the-decoder-bypass) |
+| Pearl Harbor | [Slot 2 frame times](NativeRenderingValidation.md#slot-2-shading-and-display-timing-on-m1) · [Material coverage](NativeRenderingValidation.md#missing-materials-in-pearl-harbor) |
+| Earlier tests | [Frame comparisons](NativeRenderingValidation.md#direct-play-after-the-framebuffer-and-blur-corrections) · [Render passes](NativeRenderingValidation.md#native-render-pass-validation) |
 
 ## Where Metal takes over
 
@@ -673,15 +650,15 @@ cadence, and compare the input trace, game speed and audio underruns.
 
 #### Shorter Adaptive queue on 60 Hz displays
 
-Leave Adaptive at its default for normal play. To try a shorter wait
-between submitting and displaying a game frame, select Direct and
-Adaptive, quit the app, then launch it once with
+This experiment changes the queue only while Adaptive is active.
+For a shorter wait between submission and display, select Direct and
+Adaptive, quit the app, then run the following command.
 
 ```sh
 RISING_SUN_SHORT_QUEUE=1 ./scripts/run.sh
 ```
 
-The next regular launch uses the default. This experiment leaves the
+The next regular launch uses the normal queue length. This experiment leaves the
 game clock, the selected graphics settings and the three-refresh lower
 threshold alone. A shorter queue leaves less time to absorb a slow frame.
 It can introduce a visible hitch even when average FPS barely changes.

@@ -9,10 +9,11 @@ for one launch. This setting has no effect in Classic.
 You can walk or shoot through a copy. There is no weapon, loot, shadow,
 AI, collision object or extra script identity attached to it.
 
-The observer supports US GR8E69 revision 0. It does not write game memory
-or defer removal. The original executable still owns health, events, loot,
-the enemy cap, despawns and the decision to reuse a soldier's allocation.
-Only the renderer keeps a pose. Copies never enter cards or save states.
+The observer supports US GR8E69 revision 0. It reads the final pose without
+writing game memory or delaying removal. The game still handles health,
+events, loot, despawning and reuse of soldier slots. Visual copies take
+no [active soldier slots](Behavior.md#soldier-capacity). The renderer
+keeps them out of memory cards and save states.
 
 ## Why keeping the soldier alive is risky
 

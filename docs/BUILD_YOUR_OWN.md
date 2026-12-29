@@ -1,11 +1,10 @@
 # Build your own Rising Sun Enhanced
 
 Build a personal Mac app from your US GameCube copy of *Medal of Honor: Rising Sun*.
-The build translates game code on your Mac. **Keep the app, generated files
-and disc images private.** Leave the images where the app can read them
-after the build.
+You can start with Disc 1. Keep the images in place after building because
+the app reads them during play. Keep the app, generated files and images private.
 
-[Requirements](#what-you-need) · [Build](#2-build-the-app) · [Play](#3-play) · [Update](#updating) · [Troubleshooting](#if-something-fails)
+[Requirements](#what-you-need) · [Build](#2-build-the-app) · [Play](#3-play) · [Update](#updating) · [Troubleshooting](#if-something-fails) · [All docs](README.md)
 
 ## What you need
 
@@ -16,9 +15,8 @@ after the build.
   builds have been tested with Xcode 27.3 on macOS 26.7.3.
 - Git, CMake, Ninja, Python 3.10 or later and pkg-config. Xcode supplies
   Git. The commands below use [Homebrew](https://brew.sh/) for the rest.
-- Your own **US GR8E69 revision 0** images. Start with **Disc 1**. Add
-  **Disc 2** now if you have it, or follow [Adding Disc 2](#adding-disc-2)
-  when you reach the disc change.
+- Your own **US GR8E69 revision 0** images. Supply both in disc order if
+  you have them, or [add Disc 2 later](#adding-disc-2).
 
 Extract any archives first and keep the images outside the repository.
 The builder reads raw ISO or GCM, sparse CISO with 2 MiB blocks and NKit
@@ -28,27 +26,31 @@ Changing a file extension won’t convert the image.
 
 ## 1. Set up your Mac
 
-Open Terminal and run these commands. The first should print `arm64`.
-If it prints `x86_64` on an Apple silicon Mac, reopen Terminal with
-**Open using Rosetta** turned off in Finder’s **Get Info** window.
+Open Terminal and check the architecture and SDK.
 
 ```sh
 uname -m
 xcrun --sdk macosx --show-sdk-path
+```
+
+The first command should print `arm64`. If it prints `x86_64`, turn off
+**Open using Rosetta** in Terminal’s **Get Info** window in Finder, then
+reopen Terminal. The second command should print a path to the macOS SDK.
+
+Install the tools and clone the project. If you already have a checkout,
+go to [Updating](#updating).
+
+```sh
 brew install cmake ninja python pkgconf
 git clone https://github.com/lifewillbeokay/moh-rising-sun-mac-enhanced.git
 cd moh-rising-sun-mac-enhanced
 ```
 
-Use the same Terminal window for the next steps. If you already cloned
-the repository, open Terminal in that folder and skip the clone.
-
 ## 2. Build the app
 
-Replace each example path with the actual path to your image. Keep the
-quotes around paths that contain spaces. You can also type
-`./scripts/build.sh`, press Space and drag the files from Finder into Terminal
-in order, with a space between them.
+Run **one** of the commands below in the same Terminal window. Replace the
+example paths and keep the quotes. You can also type `./scripts/build.sh`,
+press Space and drag each file from Finder into Terminal in disc order.
 
 **With both discs**
 
@@ -83,8 +85,8 @@ Launch Enhanced from the repository folder.
 The launcher uses the image paths from the build. To use Finder instead,
 run `open .build` and double-click **Rising Sun Enhanced**. If the file
 picker appears, select your images together and click **Use Discs**.
-Finder launches remember your selection. Hold **Option** while opening
-the app to choose again.
+Finder remembers your selection. It can reuse Classic’s disc locations
+on the first launch. Hold **Option** while opening the app to choose again.
 
 Press **Return** for Start, **E** for A and **C** for B. Create a profile
 on the virtual memory card. Click inside the game to capture the mouse.
@@ -95,10 +97,12 @@ mouse aiming, widescreen settings, quick saves and performance diagnostics.
 
 ## Adding Disc 2
 
-If you started with Disc 1 alone, quit the app and repeat the
-[two-disc build](#2-build-the-app) with Disc 1 first. Run `./scripts/run.sh`
-again. If you launch from Finder, you can also hold **Option** at startup
-and select both images together.
+Quit the app, then use the method that matches how you launch it.
+
+- **Terminal** — Repeat the [two-disc build](#2-build-the-app) with Disc 1
+  first to update the paths used by `./scripts/run.sh`.
+- **Finder** — Hold **Option** while opening the app and select both
+  images together. You can do this without rebuilding.
 
 When the game asks you to switch, choose **Disc → Insert Disc 2** from the
 Mac menu bar. Use **Disc → Insert Disc 1** to switch back. Select the
@@ -132,6 +136,8 @@ saves with the same build and disc setup that created them.
 | Dependency revision changed | Quit the app, move `.build` outside the checkout and build again. This also moves any local test captures and test cards. |
 | Can’t find the app | From the checkout, use `open .build`. Finder normally hides folders beginning with a dot. |
 | Moved a disc image | Rebuild with the new paths for `run.sh`. Hold **Option** on Finder launch to refresh its selection. |
+| Native 60 is missing | Select **F1 → Display → Renderer → Direct**, quit, reopen and choose [Game timing → Native 60](Playing.md#frame-rate-and-renderer). |
+| Rumble is silent | Enable **Vibrate** in the game. Check the active controller and [Rumble strength](Playing.md#aim-and-rumble) under **F1 → Controller**. |
 | Function keys change brightness or volume | Hold **fn** while pressing the function key or use **Rising Sun Enhanced → Settings…**. |
 
 For startup issues, see [diagnostics](Validation.md#diagnostics) or

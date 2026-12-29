@@ -1,14 +1,17 @@
 # Validating Rising Sun Enhanced
 
-Use the [campaign performance suite](Performance.md) to check the nine
-solo missions, compare builds and interpret local slowdown reports. Run the
-fresh-card test as well. A checkpoint skips boot, menus and initial loading.
+[Build and boot](#reproduce-a-boot) · [Benchmark](#benchmark-enhanced) · [Controls and saves](#enhanced-play-options) · [Diagnostics](#diagnostics) · [All docs](README.md)
 
-Use [campaign replays](Campaign.md) to compare player and soldier outcomes
-across aspect ratios, seeds and builds.
+Start with a [fresh card](#reproduce-a-boot) to exercise startup, menus,
+profile creation and initial loading. A checkpoint skips those steps.
+The boot benchmark checks the 30 FPS path. Use the [Native 60 comparison](Native60.md#repeatable-comparisons)
+for the default single-player timing on new installations.
 
-For AI collision fixtures and muted save replays, see
-[Obstacle avoidance in Enhanced](ObstacleAvoidance.md).
+For changes to gameplay, use [campaign replays](Campaign.md) and
+[mission objective checks](Native60Flow.md). For movement and combat, see
+the [obstacle and sightline tests](ObstacleAvoidance.md). The
+[performance guide](Performance.md) covers checkpoint registration,
+build comparisons and local slowdown reports.
 
 ## Rapid in-game pause
 
@@ -98,28 +101,31 @@ personal-image test skips unless you supply a path.
 ```sh
 export RISING_SUN_DISC1="/path/to/Disc 1.iso"
 export RISING_SUN_DISC2="/path/to/Disc 2.iso"
-# Optional, for comparison with an existing matching build
-export RISING_SUN_REBUILT="/path/to/build/reconstruction/rebuilt.dol"
+# Optional comparison with an existing matching build
+# export RISING_SUN_REBUILT="/path/to/build/reconstruction/rebuilt.dol"
 python3 -m unittest discover -s tests -v
 
 ./scripts/build.sh "$RISING_SUN_DISC1" "$RISING_SUN_DISC2"
 app=".build/Rising Sun Enhanced.app"
 codesign --verify --deep --strict "$app"
 "$app/Contents/MacOS/RisingSun" --verify "$RISING_SUN_DISC1" "$RISING_SUN_DISC2"
-python3 scripts/smoke.py --benchmark --seconds 145
-python3 scripts/smoke.py --benchmark --filter-media --seconds 145
+RISING_SUN_TEST_MUTE=1 python3 scripts/smoke.py --benchmark --seconds 145
+RISING_SUN_TEST_MUTE=1 python3 scripts/smoke.py --benchmark --filter-media --seconds 145
 ```
 
-Omit the `RISING_SUN_REBUILT` export for a disc-only test. The app's
-`--verify` checks the selected discs without starting the CPU or saving
-preferences. Reversing the two command-line paths must fail.
+The app’s `--verify` checks the selected discs without starting the CPU
+or saving preferences. Reversing the two command-line paths must fail.
+The optional matching build is only used by the comparison test.
 
-The smoke test opens a real window, plays the original audio and stores
-its own settings, virtual memory card, log and screenshots under a fresh
-`.build/boot-*/` directory. It never uses your regular card. Enhanced is
-the default. A bare smoke run takes no automated input. The legacy `--press`
-flag selects Classic and alternates Start and A on port 1. **Use normal launch
-to play.** Increase the duration on a slower Mac.
+Each smoke test opens a window and uses its own settings, virtual card,
+log and screenshots under a fresh `.build/boot-*/` directory. The commands
+above mute Enhanced while it processes audio. Omit `RISING_SUN_TEST_MUTE=1`
+to listen. Use `RISING_SUN_OFFSCREEN=1` for muted Enhanced checks without
+a visible window. Offscreen runs cannot measure display presentation times.
+
+A bare smoke run takes no automated input. The legacy `--press` flag selects
+Classic and alternates Start and A on port 1. Increase the duration on a
+slower Mac. Use [normal launch](BUILD_YOUR_OWN.md#3-play) to play.
 
 The checker requires a clean exit and all of the following evidence.
 
@@ -169,9 +175,11 @@ cancellation, rebinding Fire to T, a preferences round trip, clearing
 the same row and restoring left click. The controller check opens capture,
 simulates both focus notifications and verifies a held West is ignored.
 A fresh West must propose a swap. It confirms the swap, changes look
-sensitivity and restores the controller tab. It cycles timing and filtering
-before checking for a neutral pad and closing with Back. Inspect the capture for clipped
-labels. This view capture alone cannot show a compositor issue over Metal.
+sensitivity and rumble strength, then restores the controller tab. The
+test checks the saved settings without vibrating a physical controller.
+It cycles timing and filtering before checking for a neutral pad and
+closing with Back. Inspect the capture for clipped labels. This view
+capture alone cannot show a compositor issue over Metal.
 On a Mac, check F1 in full screen too.
 
 The Enhanced test uses AppKit key events, relative mouse events handled by
