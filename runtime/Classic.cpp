@@ -254,7 +254,7 @@ const char *enhanced::checkpointError(const Session &session, int slot, bool loa
         return "Wait for disc insertion";
     if (load)
         return saves::loadError(saves::stateDisc(session.states / saves::slotName(slot)),
-                                saves::mountedDisc);
+                                saves::mountedDisc, saves::discs);
     return session.canSave ? nullptr : "Save during play or from Start";
 }
 
@@ -1025,6 +1025,8 @@ int run(const std::vector<fs::path> &discs, const Options &options) {
         desktop.states = options.support / "StateSaves";
         fs::create_directories(desktop.states);
         enhanced::saves::enabled = true;
+        if (discs.size() == 2)
+            enhanced::saves::discs.images = {discs[0].string(), discs[1].string()};
         for (const char *name : {"Card A", "Card B"})
             if (auto restored = enhanced::saves::recover(options.support / "GC/USA" / name))
                 std::fprintf(stderr, "[enhanced] recovered %d card files\n", restored);
@@ -1115,7 +1117,7 @@ int run(const std::vector<fs::path> &discs, const Options &options) {
         Config::SetCurrent(Config::MAIN_AUDIO_MUTED, true);
         std::fprintf(stderr, "[test-audio] muted=%u\n", unsigned(Config::Get(Config::MAIN_AUDIO_MUTED)));
     }
-    Config::SetBase(Config::MAIN_AUTO_DISC_CHANGE, false);
+    Config::SetBase(Config::MAIN_AUTO_DISC_CHANGE, options.enhanced && enhanced::saves::discs.available());
     Config::SetBase(Config::MAIN_OVERCLOCK_ENABLE, false);
     Config::SetBase(Config::MAIN_EMULATION_SPEED, 1.0f);
     Config::SetBase(Config::GFX_WIDESCREEN_HACK, false);

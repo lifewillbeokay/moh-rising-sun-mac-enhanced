@@ -24,7 +24,8 @@ and build tools. It contains no game data or ready-to-play app.
   or keep [fallen soldiers](docs/PersistentBodies.md) visible until the area unloads.
 - **[Controls](docs/Playing.md#controls) and [saves](docs/Playing.md#quick-saves-and-slots).**
   Remap keyboard, mouse and controller buttons, adjust aim and rumble, and
-  keep a quick save plus five numbered slots.
+  keep a quick save plus five numbered slots. With both images selected,
+  Enhanced switches discs automatically for missions and tagged saves.
 - **[Squadmates](docs/Navigation.md) and [enemies](docs/Behavior.md).**
   Companions can step out of doorways and your line of fire. Soldiers can
   retry blocked routes, and enemies can hear nearby unsuppressed shots more

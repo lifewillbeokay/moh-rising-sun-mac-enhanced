@@ -261,10 +261,32 @@ mouse motion, right click to aim, F5, F8 and slot 1 through Settings. The
 test checks logical time before and after both loads, a stable update
 while Settings owns the pause and resumption afterward. Both new files must identify Disc 1. In a separate disposable
 Supercarrier Sabotage replay, quick and numbered slots recorded Disc 2
-and both restored. An attempt to restore the tagged quick state with
-Disc 1 mounted was rejected before a state load. The original untagged
-checkpoints remained usable. The card recovery test truncates the same
-synthetic card twice and checks that both damaged copies survive.
+and both restored. The original untagged checkpoints remained usable.
+The card recovery test truncates the same synthetic card twice and
+checks that both damaged copies survive.
+
+**Automatic disc switching.** The C++ tests exercise pair ordering, both
+requested IDs, cancellation, repeats, wrong regions and revisions, read
+retries, invalid pointers, missing images and untagged states. To exercise
+the packaged app, set `RISING_SUN_DISC1` and `RISING_SUN_DISC2` as above
+and supply ordinary single-player gameplay states with the corresponding
+disc labels. The tests use temporary copies, offscreen rendering and
+muted audio.
+
+```sh
+export RISING_SUN_STATE1="/path/to/Disc 1 gameplay.sav"
+export RISING_SUN_STATE2="/path/to/Disc 2 gameplay.sav"
+python3 -m unittest discover -s tests -p test_discs.py -v
+```
+
+For the game-driven case, select a mission on the other disc and wait
+through the prompt. Check for one new `[disc]` mount with `restore=0`
+and advancing gameplay, then repeat in reverse. A local muted test used
+an isolated build to select *In Search of Yamashita’s Gold* in the
+next-level path and *Singapore Sling* after a Disc 2 menu boot. The
+original game requested the swaps and checked the inserted volumes.
+A separate run alternated a paused Disc 2 slot and a live Disc 1 quick
+save twice, recording four in-place mounts with `restore=1`.
 
 The Enhanced desktop controls use the single-player key map at
 `0x802c2f2c`. The original controller configuration labels and the preset

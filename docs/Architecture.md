@@ -261,8 +261,18 @@ every settings change and the CPU rebuilds the dispatcher even for a
 change to the display or CPU budget. This configuration keeps the normal
 cache invalidation checks in place.
 
-Automatic disc switching is off. Selecting a disc in the menu calls the
-runtime's DVD interface under its CPU thread guard.
+With two verified images, Enhanced registers both paths with the virtual
+DVD drive, starting with the mounted volume. The SDK stops the motor for
+read retries as well as disc changes. At the delayed callback,
+[DiscRequest.hpp](../runtime/DiscRequest.hpp) checks the stopped motor,
+armed cover interrupt and the game's outstanding change request. The
+GR8E69 revision 0 swap block at `0x802f43f0` supplies the command, status
+and requested ID. Only the other US revision 0 disc qualifies. The SDK
+disarms the interrupt if the player cancels. Manual insertion remains
+available under the CPU thread guard. [Discs.hpp](../runtime/Discs.hpp)
+opens the new volume and checks its ID before ejecting the old one.
+The game handles the cover event, checks the disc and loads its file table.
+Classic and single-image boots leave automatic switching off.
 
 The Mac runtime draws on the same thread that runs the translated game.
 Enhanced requests interactive scheduling for this thread while macOS reports
@@ -418,10 +428,14 @@ with the snapshot, before the background writer runs. The writer puts
 `RSD1` or `RSD2` in the existing four-byte `StateHeaderLegacy::reserved2`
 field. The header size, payload offset and compressed data layout are
 unchanged. Compile-time assertions check that field against the pinned
-runtime. The UI checks the number before resetting input. The runtime
-checks again after queued saves complete and before replacing guest
-state. Untagged snapshots remain loadable with either disc. Classic
-does not tag or check snapshots.
+runtime. The UI checks the tag and image availability before resetting input.
+After queued writes drain, the CPU thread checks the published file again
+and opens the requested volume if necessary. A failed load discards the
+candidate. A successful load replaces the volume before guest execution
+resumes, keeping the restored drive registers and pending reads intact.
+This works while Settings owns the pause and needs no timed eject event.
+The mounted image becomes first in the automatic pair again. Untagged
+snapshots keep the current disc. Classic does not tag or check snapshots.
 
 ## GameCube memory layouts
 

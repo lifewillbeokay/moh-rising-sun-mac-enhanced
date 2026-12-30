@@ -9,6 +9,7 @@
 #include <filesystem>
 #include <string>
 #include <unistd.h>
+#include <vector>
 
 namespace enhanced::saves {
 namespace fs = std::filesystem;
@@ -55,16 +56,40 @@ inline StateDisc stateDisc(const fs::path &path) {
         return StateDisc::Second;
     return std::memcmp(tag, "RSD", 3) ? StateDisc::Legacy : StateDisc::Invalid;
 }
-inline const char *loadError(StateDisc required, unsigned mounted) {
-    if (required == StateDisc::Invalid)
+// Frozen before boot. Paths are in disc-number order even when a replay
+// starts on the second image. The DVD interface starts each list at index 0.
+struct DiscPair {
+    std::array<std::string, 2> images{};
+    bool available() const {
+        return !images[0].empty() && !images[1].empty() && images[0] != images[1];
+    }
+    std::vector<std::string> startingWith(unsigned disc) const {
+        if (!available() || (disc != 1 && disc != 2))
+            return {};
+        return {images[disc - 1], images[2 - disc]};
+    }
+    unsigned number(const std::string &path) const {
+        return available() ? (path == images[0] ? 1u : path == images[1] ? 2u : 0u) : 0u;
+    }
+};
+inline DiscPair discs;
+
+inline const char *loadError(StateDisc required, unsigned mounted, const DiscPair &pair = {}) {
+    if (required < StateDisc::Legacy || required > StateDisc::Second)
         return "No usable Rising Sun state in this slot";
-    if (!mounted)
+    if (mounted != 1 && mounted != 2)
         return "Wait for disc insertion before loading";
-    if (required == StateDisc::First && mounted != 1)
+    if (required == StateDisc::Legacy || unsigned(required) == mounted)
+        return nullptr;
+    if (pair.available()) {
+        std::error_code ec;
+        if (fs::is_regular_file(pair.images[unsigned(required) - 1], ec))
+            return nullptr;
+        return "Disc image missing. Reopen with Option to select both discs.";
+    }
+    if (required == StateDisc::First)
         return "Insert Disc 1 before loading this state";
-    if (required == StateDisc::Second && mounted != 2)
-        return "Insert Disc 2 before loading this state";
-    return nullptr;
+    return "Insert Disc 2 before loading this state";
 }
 
 inline bool validCard(const fs::path &path) {
