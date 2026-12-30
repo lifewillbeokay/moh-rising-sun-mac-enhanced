@@ -6,6 +6,7 @@
 #include "../runtime/MovieClock.hpp"
 #include "../runtime/Presentation.hpp"
 #include "../runtime/Saves.hpp"
+#include "../runtime/DiscRequest.hpp"
 #include "../runtime/Performance.hpp"
 #include "../runtime/CodeRanges.hpp"
 #include "../runtime/Campaign.hpp"
@@ -515,6 +516,53 @@ void testPadRelease() {
     assert(sample(held, back).x == -.7);
 }
 
+void testDiscRequests() {
+    using namespace enhanced::disc;
+    using enhanced::saves::DiscPair;
+    const std::string first = "Disc 1.nkit.iso", second = "Disc 2.ciso";
+    const DiscPair pair{{first, second}};
+    assert(pair.available() && pair.number(first) == 1 && pair.number(second) == 2);
+    assert(!pair.number("other.iso") && pair.startingWith(0).empty());
+    assert(pair.startingWith(1) == std::vector<std::string>({first, second}));
+    assert(pair.startingWith(2) == std::vector<std::string>({second, first}));
+    const DiscPair single{{first, ""}}, duplicate{{first, first}};
+    assert(!single.available() && !duplicate.available() && single.startingWith(1).empty());
+
+    std::vector<unsigned char> ram(0x1800000);
+    play::Memory mem{ram.data()};
+    constexpr auto id = 0x81700000;
+    mem.putWord(SwapBlock + offsetof(CommandBlock, id), id);
+    mem.putWord(id, 0x47523845);
+    for (const unsigned mounted : {1u, 2u}) {
+        mem.putWord(id + 4, mounted == 1 ? 0x36390100 : 0x36390000);
+        mem.putWord(SwapBlock + offsetof(CommandBlock, command), 3);
+        mem.putWord(SwapBlock + offsetof(CommandBlock, state), 7);
+        assert(requested(mem, mounted, true, true, false));
+        assert(!requested(mem, 3 - mounted, true, true, false));
+        assert(!requested(mem, 0, true, true, false));
+        assert(!requested(mem, mounted, true, true, true));
+        assert(!requested(mem, mounted, true, false, false));
+        assert(!requested(mem, mounted, false, true, false));
+        mem.putWord(SwapBlock + offsetof(CommandBlock, state), 6);
+        assert(requested(mem, mounted, true, true, false));
+        for (auto status : {0, 1, 10, 11}) { // Done, busy, canceled, read retry.
+            mem.putWord(SwapBlock + offsetof(CommandBlock, state), status);
+            assert(!requested(mem, mounted, true, true, false));
+        }
+    }
+    mem.putWord(SwapBlock + offsetof(CommandBlock, state), 7);
+    mem.putWord(SwapBlock + offsetof(CommandBlock, command), 1);
+    assert(!requested(mem, 2, true, true, false));
+    mem.putWord(SwapBlock + offsetof(CommandBlock, command), 3);
+    mem.putWord(id + 4, 0x36390001);
+    assert(!requested(mem, 2, true, true, false));
+    mem.putWord(id + 4, 0x36390000);
+    mem.putWord(id, 0x47523850);
+    assert(!requested(mem, 2, true, true, false));
+    mem.putWord(SwapBlock + offsetof(CommandBlock, id), 0x817ffffc);
+    assert(!requested(mem, 2, true, true, false));
+}
+
 void testSaves() {
     namespace fs = std::filesystem;
     using namespace enhanced::saves;
@@ -580,6 +628,21 @@ void testSaves() {
     assert(state(2) == StateDisc::Second && !loadError(stateDisc(quick), 2));
     assert(loadError(stateDisc(quick), 1));
     assert(state(3) == StateDisc::Invalid && loadError(stateDisc(quick), 1));
+
+    // AppKit preflight allows either direction only with both images
+    // configured. A missing target cannot invalidate a same-disc load.
+    const DiscPair pair{{(dir / "one.iso").string(), (dir / "two.ciso").string()}};
+    std::ofstream(pair.images[0]) << "first";
+    std::ofstream(pair.images[1]) << "second";
+    assert(!loadError(state(2), 1, pair));
+    assert(!loadError(state(1), 2, pair));
+    assert(loadError(state(2), 0, pair));
+    assert(loadError(state(3), 2, pair));
+    fs::remove(pair.images[1]);
+    assert(loadError(state(2), 1, pair));
+    assert(!loadError(state(2), 2, pair));
+    assert(!loadError(state(0), 1, pair));
+    assert(!loadError(state(0), 2, pair));
     fs::remove_all(dir);
 }
 
@@ -1944,6 +2007,7 @@ int main() {
     testCacheLines();
     testPerformance();
     testXfbFill();
+    testDiscRequests();
     testSaves();
     testPadRelease();
     testPauseAndOptions();

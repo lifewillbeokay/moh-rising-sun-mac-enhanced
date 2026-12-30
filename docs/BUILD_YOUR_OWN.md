@@ -104,9 +104,11 @@ Quit the app, then use the method that matches how you launch it.
 - **Finder** — Hold **Option** while opening the app and select both
   images together. You can do this without rebuilding.
 
-When the game asks you to switch, choose **Disc → Insert Disc 2** from the
-Mac menu bar. Use **Disc → Insert Disc 1** to switch back. Select the
-matching disc before restoring a quick save.
+Enhanced switches between the two images automatically during the campaign,
+in mission selection and when you [load a tagged save](Playing.md#quick-saves-and-slots).
+Keep both files accessible. For older saves without a disc label, use
+**Disc → Insert Disc 1** or **Insert Disc 2** first. Classic uses the Disc
+menu for every switch.
 
 ## Updating
 

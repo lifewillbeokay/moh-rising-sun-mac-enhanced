@@ -253,16 +253,61 @@ function(enhanced_saves)
     # Track the actual inserted volume. Selecting a menu item only schedules
     # a swap and the previous disc can still be present for a field.
     enhanced_source(core Core/HW/DVD/DVDInterfaceDisc.cpp
-        3db257b0d4f8258526219f7fa31d2151825faa1e52b8688f23123810a325ad1b Saves.hpp
-        "m_system.GetDVDThread().SetDisc(std::move(disc));"
+        3db257b0d4f8258526219f7fa31d2151825faa1e52b8688f23123810a325ad1b Discs.hpp
+        "#include \"Core/HW/DVD/DVDInterface.h\""
+        [=[#include "Core/HW/DVD/DVDInterface.h"
+#include "Core/HW/Memmap.h"
+#include "DiscRequest.hpp"]=]
+        # Rebuild the pair from the actual volume at boot, manual/automatic
+        # insertion and state restore. This also handles a Disc 2 replay boot.
+        "if (auto_disc_change_paths)"
         [=[const auto number = enhanced::saves::enabled && disc ? disc->GetDiscNumber() : std::nullopt;
-  m_system.GetDVDThread().SetDisc(std::move(disc));
+  const unsigned mounted = number && *number < 2 ? *number + 1u : 0u;
+  if (enhanced::saves::enabled && has_disc)
+    auto_disc_change_paths = enhanced::saves::discs.startingWith(mounted);
+  if (auto_disc_change_paths)]=]
+        "m_system.GetDVDThread().SetDisc(std::move(disc));"
+        [=[m_system.GetDVDThread().SetDisc(std::move(disc));
   if (enhanced::saves::enabled)
-    enhanced::saves::mountedDisc = number && *number < 2 ? *number + 1u : 0u;]=]
+  {
+    enhanced::saves::mountedDisc = mounted;
+    if (mounted)
+      std::fprintf(stderr, "[disc] mounted=%u paired=%d restore=%d\n", mounted,
+                   int(m_auto_disc_change_paths.size() == 2), int(had_disc));
+    // Only a state restore replaces an inserted volume in place. Keep
+    // the restored drive registers, pending reads and cover interrupts.
+    if (had_disc && has_disc)
+      return;
+  }]=]
+        "system.GetDVDInterface().AutoChangeDisc(Core::CPUThreadGuard{system});"
+        [=[auto& di = system.GetDVDInterface();
+  if (enhanced::saves::enabled && !enhanced::disc::requested(
+          {system.GetMemory().GetRAM()}, enhanced::saves::mountedDisc,
+          di.m_drive_state == DriveState::MotorStopped, di.m_DICVR.CVRINTMASK,
+          !di.m_disc_path_to_insert.empty()))
+    return;
+  di.AutoChangeDisc(Core::CPUThreadGuard{system});]=]
+        "if (!m_disc_path_to_insert.empty())"
+        [=[if (enhanced::saves::enabled)
+  {
+    if (!m_disc_path_to_insert.empty())
+      return;
+    if (!enhanced::saves::stageInsertion(new_path))
+    {
+      // The paired list always starts with the current volume.
+      m_auto_disc_change_index = 0;
+      Core::DisplayMessage("Disc unavailable. Reopen with Option to select both discs.", 5000);
+      return;
+    }
+  }
+  if (!m_disc_path_to_insert.empty())]=]
         "m_disc_path_to_insert = new_path;"
         [=[if (enhanced::saves::enabled)
     enhanced::saves::mountedDisc = 0;
-  m_disc_path_to_insert = new_path;]=])
+  m_disc_path_to_insert = new_path;]=]
+        "DiscIO::CreateDiscForCore(di.m_disc_path_to_insert);"
+        [=[enhanced::saves::enabled ? std::move(enhanced::saves::pendingDisc) :
+                                DiscIO::CreateDiscForCore(di.m_disc_path_to_insert);]=])
     enhanced_source(core Core/HW/GCMemcard/GCMemcardDirectory.cpp
         c5d7d1c547efa9a5be0b39ffab8a1dda5852c8647fe20648c4a791b9438d7916 Saves.hpp
         [=[File::IOFile gci(save.m_filename, "wb");]=]
@@ -298,7 +343,7 @@ function(enhanced_saves)
       save.m_filename = enhanced::saves::localCardPath(m_save_directory, save.m_filename);
   });]=])
     enhanced_source(core Core/State.cpp
-        4e3c656c2153fdde6c323b638262bf4cf2937ce621845ba8a37fa647ce1e4c6b Saves.hpp
+        4e3c656c2153fdde6c323b638262bf4cf2937ce621845ba8a37fa647ce1e4c6b Discs.hpp
         # Capture the disc on the CPU thread before handing off compression.
         "struct CompressAndDumpStateArgs\n{"
         [=[struct CompressAndDumpStateArgs
@@ -311,10 +356,10 @@ function(enhanced_saves)
         # pending saves drain, before replacing any live state or undo buffer.
         "s_compress_and_dump_thread.WaitForCompletion();\n\n  auto& movie = system.GetMovie();"
         [=[s_compress_and_dump_thread.WaitForCompletion();
+  enhanced::saves::DiscRestore restore;
   if (enhanced::saves::enabled)
   {
-    if (const char* error = enhanced::saves::loadError(enhanced::saves::stateDisc(filename),
-                                                       enhanced::saves::mountedDisc.load()))
+    if (const char* error = restore.prepare(filename))
     {
       std::fprintf(stderr, "[enhanced] State restore rejected. %s\n", error);
       Core::DisplayMessage(error, 5000);
@@ -323,6 +368,10 @@ function(enhanced_saves)
   }
 
   auto& movie = system.GetMovie();]=]
+        "loaded_successfully = LoadFromBuffer(system, buffer);"
+        [=[loaded_successfully = LoadFromBuffer(system, buffer);
+      if (loaded_successfully)
+        restore.commit(system);]=]
         "if (!f.IsGood())\n    Core::DisplayMessage(\"Failed to write state file\", 2000);"
         [=[if (enhanced::saves::enabled)
   {

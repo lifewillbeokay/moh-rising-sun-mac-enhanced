@@ -181,9 +181,12 @@ Create an in-game profile for long-term progress. Wait for the save
 indicator to clear before quitting with **⌘Q**. Rebuilding preserves
 your virtual card and settings. [Update instructions](BUILD_YOUR_OWN.md#updating)
 
-[Add Disc 2](BUILD_YOUR_OWN.md#adding-disc-2) if needed. When prompted,
-choose **Disc → Insert Disc 2**. Switch back to Disc 1 the same way.
-Hold **Option** while opening from Finder to choose different images.
+[Add Disc 2](BUILD_YOUR_OWN.md#adding-disc-2) if needed. With both images
+selected, Enhanced switches automatically when the game requests the other
+disc, including after *Singapore Sling* and when replaying earlier missions.
+A disc prompt may appear briefly while the drive changes. You can still
+use **Disc → Insert Disc 1** or **Insert Disc 2**. Hold **Option** while
+opening from Finder to choose different images.
 
 ### Quick saves and slots
 
@@ -193,9 +196,10 @@ Hold **Option** while opening from Finder to choose different images.
   overwrite confirmation. You can save from a mission or its **Start**
   pause menu. A paused save returns to that menu. Press Return to resume.
   Finish any in-game profile or card operation first.
-- Match the disc shown next to the timestamp before loading. Close
-  Settings to finish a pending disc change. Older states have no disc
-  label, so choose the disc manually.
+- F8 and numbered slots automatically use the disc shown next to the
+  timestamp. For older states without a label, insert the correct disc
+  manually first. If a disc change is already in progress, close Settings
+  and wait for it to finish before loading.
 - Use the same build and disc setup for quick saves. A state can include
   virtual card data. Save to your profile before updating.
 
