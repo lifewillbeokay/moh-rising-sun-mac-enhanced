@@ -196,6 +196,28 @@ int main(int argc, char **argv) {
         configure(reset);
         assert(reset.input.holdCrouch && !reset.input.padHoldCrouch);
         assert(reset.input.rumbleStrength == 50);
+        assert(!audio::enabled() && !current.headTracking);
+        panel->options.select(AudioPage);
+        for (int i = 0; i < Options::AudioRows; ++i)
+            assert(rowHelp(AudioPage, i).length && [panel row:i].count == 2);
+        panel->options.row = Options::HeadTracking;
+        [panel choose];
+        assert(!current.headTracking);
+        panel->options.row = Options::SpatialAudio;
+        [panel choose];
+        assert(audio::enabled() && [[panel row:Options::SpatialAudio][1] isEqual:@"On"]);
+        panel->options.row = Options::HeadTracking;
+        [panel choose];
+        assert(current.headTracking && !panel->headphones.manager); // no motion request during tests
+        Session savedAudio;
+        configure(savedAudio);
+        assert(savedAudio.headTracking && audio::enabled());
+        panel->options.row = Options::SpatialAudio;
+        [panel choose];
+        assert(!current.headTracking && !audio::enabled());
+        Session stereo;
+        configure(stereo);
+        assert(!stereo.headTracking && !audio::enabled());
         panel->options.select(Display);
         for (NSString *name in @[ @"Render resolution", @"Anti-aliasing", @"Ammo and compass", @"Game timing" ]) {
             assert([[panel row:panel->options.row][0] isEqual:name]);

@@ -1,11 +1,13 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 #import <AppKit/AppKit.h>
+#import <CoreMotion/CoreMotion.h>
 #import <GameController/GameController.h>
 #import <CoreGraphics/CoreGraphics.h>
 #import <IOKit/hidsystem/IOLLEvent.h>
 #include "Options.hpp"
 #include "ControllerHaptics.hpp"
 #include "Play.hpp"
+#include "SpatialAudio.hpp"
 #include "Motion.hpp"
 #include "Saves.hpp"
 #import <QuartzCore/QuartzCore.h>
@@ -47,6 +49,83 @@ NSString *displayHelp(int row) {
     default: return @"";
     }
 }
+
+NSString *rowHelp(Page page, int row) {
+    if (page != AudioPage)
+        return displayHelp(row);
+    switch (row) {
+    case Options::SpatialAudio:
+        return @"Use headphones to hear solo game effects around you, above and below. Music and movies stay in stereo.";
+    case Options::HeadTracking:
+        return @"Turn on Spatial Audio and allow motion access for compatible headphones to keep sounds in place as you turn.";
+    default:
+        return @"Face the screen and select this to set the direction straight ahead.";
+    }
+}
+
+// Read motion only after opt-in, on the AppKit timer. Never send Core Motion
+// objects into the audio callback. Reconnects acquire a fresh center.
+struct Headphones {
+    CMHeadphoneMotionManager *manager = nil;
+    audio::Tracker tracker;
+    double nextCheck = 0;
+    enum State { Idle, Waiting, Active, Denied } state = Idle;
+
+    void center() {
+        tracker.reset();
+        audio::publish({});
+    }
+    void stop() {
+        [manager stopDeviceMotionUpdates];
+        manager = nil;
+        center();
+        state = Idle;
+        nextCheck = 0;
+    }
+    void poll(bool requested, double now) {
+        if (!requested) {
+            if (state != Idle)
+                stop();
+            return;
+        }
+        if (now < nextCheck)
+            return;
+        auto permission = CMHeadphoneMotionManager.authorizationStatus;
+        if (permission == CMAuthorizationStatusDenied || permission == CMAuthorizationStatusRestricted ||
+            ![NSBundle.mainBundle objectForInfoDictionaryKey:@"NSMotionUsageDescription"]) {
+            stop();
+            state = Denied;
+            nextCheck = now + 1;
+            return;
+        }
+        if (!manager)
+            manager = [CMHeadphoneMotionManager new];
+        if (!manager.deviceMotionAvailable) {
+            if (manager.deviceMotionActive)
+                [manager stopDeviceMotionUpdates];
+            center();
+            state = Waiting;
+            nextCheck = now + .5;
+            return;
+        }
+        if (!manager.deviceMotionActive) {
+            center();
+            [manager startDeviceMotionUpdates];
+            state = Waiting;
+            nextCheck = now + .25;
+            return;
+        }
+        CMDeviceMotion *motion = manager.deviceMotion;
+        if (motion) {
+            auto q = motion.attitude.quaternion;
+            tracker.update(simd_quaternion(float(q.x), float(q.y), float(q.z), float(q.w)),
+                           motion.timestamp, NSProcessInfo.processInfo.systemUptime);
+        } else
+            tracker.reset();
+        state = tracker.pose.active ? Active : Waiting;
+        audio::publish(tracker.pose);
+    }
+};
 
 NSArray *keyNames() {
     return @[
@@ -325,6 +404,7 @@ Pad readPad(GCExtendedGamepad *p) {
     NSMenuItem *settings, *displaySettings, *fps, *performancePanel, *capture;
     NSString *deviceName;
     rumble::ControllerMotor haptics;
+    Headphones headphones;
     GCController *controller;
     RisingOverlay *overlay;
     Options options;
@@ -386,6 +466,8 @@ Pad readPad(GCExtendedGamepad *p) {
         return;
     const auto &in = session->input;
     [NSUserDefaults.standardUserDefaults setObject:@{
+        @"spatialAudio" : @(audio::enabled()),
+        @"headTracking" : @(session->headTracking),
         @"scale" : @(session->scale.load()),
         @"anisotropy" : @(session->anisotropy.load()),
         @"autoPause" : @(session->autoPause),
@@ -510,6 +592,17 @@ Pad readPad(GCExtendedGamepad *p) {
 
 - (NSArray *)row:(int)row {
     const auto &in = session->input;
+    if (options.page == AudioPage) {
+        if (row == Options::SpatialAudio)
+            return @[ @"Spatial Audio", audio::failed() ? @"Unavailable" : audio::enabled() ? @"On" : @"Off" ];
+        if (row == Options::HeadTracking) {
+            NSString *status = !audio::enabled() ? @"Needs Spatial Audio" : !session->headTracking ? @"Off" :
+                headphones.state == Headphones::Denied ? @"Access denied" :
+                headphones.state == Headphones::Active ? @"On" : @"On · Waiting";
+            return @[ @"Head Tracking", status ];
+        }
+        return @[ @"Recenter", headphones.state == Headphones::Active ? @"Face forward" : @"Inactive" ];
+    }
     if (options.page == Saves) {
         NSString *slot = row < 2 ? @"quick state" : [NSString stringWithFormat:@"slot %d", row / 2];
         NSString *shortcut = row == 0 ? @"   ·   F5" : row == 1 ? @"   ·   F8" : @"";
@@ -599,7 +692,7 @@ Pad readPad(GCExtendedGamepad *p) {
 - (void)displayHelpForArea:(NSTrackingArea *)area entered:(bool)entered {
     // Scrolling rebuilds the sheet. Ignore events from the previous rows.
     if (displayHint && area.userInfo[@"hint"] == displayHint)
-        displayHint.stringValue = displayHelp(entered ? [area.userInfo[@"row"] intValue] : options.row);
+        displayHint.stringValue = rowHelp(options.page, entered ? [area.userInfo[@"row"] intValue] : options.row);
 }
 - (void)mouseEntered:(NSEvent *)event {
     [self displayHelpForArea:event.trackingArea entered:true];
@@ -615,8 +708,9 @@ Pad readPad(GCExtendedGamepad *p) {
     const NSSize size = overlay.bounds.size;
     displayHint = nil;
     const bool display = options.page == Display;
-    const bool grouped = options.sections() > 1;
-    const int chrome = display ? 170 : 138; // Display also reserves a line for help.
+    const bool sound = options.page == AudioPage;
+    const bool grouped = sound || options.sections() > 1;
+    const int chrome = display || sound ? 170 : 138; // reserve a line for help
     const int visible = grouped ? options.groupedRows(int(size.height) - chrome - 30) :
                                   std::clamp(int((size.height - 218) / 35), 1, 12);
     const CGFloat w = std::max(338., std::min(560., size.width - 36));
@@ -671,12 +765,14 @@ Pad readPad(GCExtendedGamepad *p) {
     };
     label(@"Settings", 22, 14, w - 132, 23, white, NSTextAlignmentLeft);
     button(@"Done", -1, NSMakeRect(w - 96, 13, 78, 31), false);
-    NSArray *tabs = @[ w < 440 ? @"Keys & Mouse" : @"Keyboard & Mouse", @"Controller",
-                       @"Display", @"Saves" ];
+    NSArray *tabs = @[ w < 440 ? @"KB & Mouse" : w < 510 ? @"Keys & Mouse" : @"Keyboard & Mouse",
+                       w < 400 ? @"Pad" : @"Controller", @"Display", @"Audio", @"Saves" ];
     const CGFloat tabSpace = w - 36;
     CGFloat tabX = 18;
     for (int i = 0; i < Pages; ++i) {
-        const CGFloat width = tabSpace * (i == KeyboardMouse ? 0.36 : i == Controller ? 0.25 : 0.195);
+        constexpr CGFloat regular[] = {.32, .21, .17, .15, .15};
+        constexpr CGFloat compact[] = {.31, .14, .21, .17, .17};
+        const CGFloat width = tabSpace * (w < 400 ? compact[i] : regular[i]);
         button(tabs[i], -2 - i, NSMakeRect(tabX, 58, width - 3, 32), options.page == i);
         tabX += width;
     }
@@ -736,15 +832,16 @@ Pad readPad(GCExtendedGamepad *p) {
         NSString *info = saveNotice ?: (session->canSave ? @"LOCAL STATES"
                                                        : @"SAVE DURING PLAY OR FROM START");
         label(info, 24, 106, w - 48, 12, muted, NSTextAlignmentLeft);
-    } else if (display) {
-        displayHint = [NSTextField wrappingLabelWithString:displayHelp(options.row)];
+    } else if (display || sound) {
+        displayHint = [NSTextField wrappingLabelWithString:rowHelp(options.page, options.row)];
         displayHint.frame = NSMakeRect(22, h - 69, w - 44, 34);
         displayHint.font = [NSFont systemFontOfSize:12];
         displayHint.textColor = white;
         displayHint.alignment = NSTextAlignmentCenter;
         [sheet addSubview:displayHint];
     }
-    NSArray<NSString *> *headers = display ? @[ @"Screen", @"Quality", @"Interface", @"Timing" ] :
+    NSArray<NSString *> *headers = sound ? @[ @"Headphones" ] :
+                                   display ? @[ @"Screen", @"Quality", @"Interface", @"Timing" ] :
                                    combined ? @[ @"Buttons", @"Move & look", @"Preferences" ] :
                                               @[ @"Buttons", @"Preferences" ];
     NSString *status = [NSString stringWithFormat:@"%d / %d", options.row + 1, options.rows()];
@@ -763,8 +860,8 @@ Pad readPad(GCExtendedGamepad *p) {
         const bool selected = options.row == row;
         NSArray *pair = [self row:row];
         NSButton *b = button(@"", row, NSMakeRect(18, y, w - 36, grouped ? Options::RowHeight - 3 : 32), selected);
-        if (display) {
-            b.accessibilityHelp = displayHelp(row);
+        if (display || sound) {
+            b.accessibilityHelp = rowHelp(options.page, row);
             [b addTrackingArea:[[NSTrackingArea alloc] initWithRect:NSZeroRect
                 options:NSTrackingMouseEnteredAndExited | NSTrackingActiveInKeyWindow | NSTrackingInVisibleRect
                 owner:self userInfo:@{ @"hint": displayHint, @"row": @(row) }]];
@@ -851,6 +948,16 @@ Pad readPad(GCExtendedGamepad *p) {
             if (proceed)
                 NSBeep();
         }
+    } else if (options.page == AudioPage) {
+        if (options.row == Options::SpatialAudio) {
+            audio::enable(!audio::enabled());
+            if (!audio::enabled())
+                session->headTracking = false;
+        } else if (options.row == Options::HeadTracking && audio::enabled())
+            session->headTracking = !session->headTracking;
+        else if (options.row == Options::Recenter)
+            headphones.center();
+        [self save];
     } else if (options.page == Display) {
         switch (options.row) {
         case Options::Resolution:
@@ -1377,6 +1484,11 @@ Pad readPad(GCExtendedGamepad *p) {
     [self displayHelpForArea:hover entered:true];
     ok &= overlay && options.page == Display && options.row == 0 &&
           [displayHint.stringValue isEqual:displayHelp(options.row)];
+    [self key:124 down:true];
+    ok &= options.page == AudioPage && hasHeader(@"Headphones") &&
+          [displayHint.stringValue isEqual:rowHelp(AudioPage, Options::SpatialAudio)];
+    [self key:124 down:true];
+    ok &= options.page == Saves;
     perform(settings);
     ok &= !overlay;
     std::fprintf(stderr, "[enhanced] menus=%d\n", ok);
@@ -1949,6 +2061,10 @@ Pad readPad(GCExtendedGamepad *p) {
 
 - (void)tick:(NSTimer *)sender {
     const double now = seconds();
+    const auto last = headphones.state;
+    headphones.poll(!session->testing && session->headTracking && audio::enabled(), now);
+    if (last != headphones.state && overlay && options.page == AudioPage)
+        [self drawOptions];
     if (session->menuTest)
         [self exerciseMenu:now];
     if (session->featureTest)
@@ -2085,6 +2201,7 @@ Pad readPad(GCExtendedGamepad *p) {
 }
 - (void)stop {
     [timer invalidate];
+    headphones.stop();
     haptics.disconnect(session->motor);
     controller.extendedGamepad.valueChangedHandler = nil;
     [stats removeFromSuperview];
@@ -2110,6 +2227,8 @@ void configure(Session &session) {
     if (session.lookTest)
         session.input.native = true;
     if (session.testing) {
+        if (std::getenv("RISING_SUN_SPATIAL_TEST"))
+            audio::enable(true);
         if (session.replay && std::getenv("RISING_SUN_16_9")) {
             session.requestedAspect = session.aspect = 2;
             session.panel = true;
@@ -2150,6 +2269,8 @@ void configure(Session &session) {
     }
     NSDictionary *prefs =
         [NSUserDefaults.standardUserDefaults dictionaryForKey:@"EnhancedSettings"];
+    audio::enable([prefs[@"spatialAudio"] boolValue]);
+    session.headTracking = audio::enabled() && [prefs[@"headTracking"] boolValue];
     // Apply the new defaults only on a fresh Enhanced launch. A legacy
     // dictionary may contain controls without any video keys.
     if (!prefs) {
@@ -2220,6 +2341,7 @@ void testTermination() {
     });
 }
 void shutdown() {
+    audio::report();
     [controls stop];
     controls = nil;
 }

@@ -22,6 +22,9 @@ and build tools. It contains no game data or ready-to-play app.
 - **[Visual options](docs/Playing.md#screen-and-quality).** Soften blocky
   pixels in movies and loading screens, hide idle ammo and compass displays
   or keep [fallen soldiers](docs/PersistentBodies.md) visible until the area unloads.
+- **[Headphone audio](docs/Playing.md#audio).** Hear where effects come
+  from in solo missions, including above and below you. Compatible
+  headphones can also track your head turns. Both settings are optional.
 - **[Controls](docs/Playing.md#controls) and [saves](docs/Playing.md#quick-saves-and-slots).**
   Remap keyboard, mouse and controller buttons, adjust aim and rumble, and
   keep a quick save plus five numbered slots. With both images selected,

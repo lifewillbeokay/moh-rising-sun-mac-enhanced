@@ -532,6 +532,7 @@ struct Session {
     std::atomic<bool> shell{false}, startMenu{false};
     std::atomic<int> promptAction{Unbound};
     bool menuTest = false;
+    bool headTracking = false; // AppKit thread only, requires explicit opt-in
     PlayerButtons playerButtons() {
         std::lock_guard lock(mutex);
         return input.actions;

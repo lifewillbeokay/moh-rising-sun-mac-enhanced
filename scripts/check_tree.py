@@ -11,7 +11,7 @@ ROOT = Path(__file__).resolve().parents[1]
 ICON_SHA256 = "3518e35eab8c5e28e38049802bf87750dabd658e075fe032a8688abf12f44c14"
 SOURCE = re.compile(
     r"(?:README\.md|AGENTS\.md|LICENSE|\.gitignore|"
-    r"(?:tests/(?:media|motion|geometry|materials|skinning|scene|eagl|eagl_transport|eagl_scene|renderer_options|rumble)\.mm|tests/(?:worker|enhanced|batch|dispatch|native|native60|native60_systems|native60_weapons|native60_flow|navigation|behavior|progression|scoring|soldier_capacity|scenery|body_tracking|props|probes|cover_clearance)\.cpp|tests/(?:SceneryFixture|FallenFixture|fresh_look)\.hpp|docs/[\w-]+\.md|scripts/[\w-]+\.(?:py|sh)|tests/test_[\w-]+\.py|"
+    r"(?:tests/(?:media|motion|geometry|materials|skinning|scene|eagl|eagl_transport|eagl_scene|renderer_options|rumble)\.mm|tests/(?:worker|enhanced|spatial_audio|batch|dispatch|native|native60|native60_systems|native60_weapons|native60_flow|navigation|behavior|progression|scoring|soldier_capacity|scenery|body_tracking|props|probes|cover_clearance)\.cpp|tests/(?:SceneryFixture|FallenFixture|fresh_look)\.hpp|docs/[\w-]+\.md|scripts/[\w-]+\.(?:py|sh)|tests/test_[\w-]+\.py|"
     r"config/GR8E69\.json|apple/(?:(?:Classic|Batch|Dispatch|Geometry|Skinning|Eagl)\.cmake|ControllerHaptics\.hpp|Info\.plist|(?:Main|Enhanced|Eagl|EaglScene)\.mm)|"
     r"tests/eagl_objects\.hpp|runtime/[\w-]+\.(?:cpp|hpp)))"
 )

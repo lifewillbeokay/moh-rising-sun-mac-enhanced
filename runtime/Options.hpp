@@ -4,12 +4,13 @@
 #include "Play.hpp"
 
 namespace enhanced {
-enum Page { KeyboardMouse, Controller, Display, Saves, Pages };
+enum Page { KeyboardMouse, Controller, Display, AudioPage, Saves, Pages };
 enum Mode { Browse, Listening, Conflict, ConfirmReset, ConfirmSave };
 
 // UI state runs entirely on the AppKit thread. The game sees a new map
 // only after a complete assignment under Session::mutex.
 struct Options {
+    enum { SpatialAudio, HeadTracking, Recenter, AudioRows };
     enum { Sensitivity = Count, InvertY, Aiming, Zoom, CycleWheel, CrouchMode, Restore };
     enum { StickDeadZone = Buttons, LookSensitivity, PadCrouchMode, RumbleStrength, PadRestore };
     enum {
@@ -41,6 +42,8 @@ struct Options {
             return Restore + 1;
         if (page == Display)
             return DisplayRows;
+        if (page == AudioPage)
+            return AudioRows;
         if (page == Saves)
             return 12;
         return PadRestore + 1;
