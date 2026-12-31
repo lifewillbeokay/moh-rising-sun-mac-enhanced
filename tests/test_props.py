@@ -29,3 +29,9 @@ class StaticPropTests(unittest.TestCase):
 
     def test_disabled_volume_and_scene_guards(self):
         subprocess.run([self.exe, "guards"], check=True)
+
+    def test_generator_steering_and_standing_agree(self):
+        subprocess.run([self.exe, "compound"], check=True)
+
+    def test_rotated_aircraft_pieces_and_clear_gaps(self):
+        subprocess.run([self.exe, "aircraft"], check=True)
