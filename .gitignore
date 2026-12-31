@@ -33,6 +33,9 @@
 !/tests/scenery.cpp
 !/tests/body_tracking.cpp
 !/tests/props.cpp
+!/tests/PropGeometryFixture.hpp
+!/tests/prop_geometry.cpp
+!/tests/prop_projectiles.cpp
 !/tests/probes.cpp
 !/tests/cover_clearance.cpp
 !/tests/behavior.cpp

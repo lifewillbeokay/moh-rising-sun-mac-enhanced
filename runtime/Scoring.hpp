@@ -38,10 +38,11 @@ constexpr unsigned TargetWord = sizeof(Projectile::targets[0]);
 struct Projectiles {
     Memory m;
     Address factory, first;
-    static Projectiles read(Memory m) {
+    static Projectiles read(Memory m, bool mounted = false) {
         const auto root = m.word(BulletFactory);
         if (Memory::contains(root, sizeof(guest::BulletFactoryPrefix))) {
-            const Address f = root + offsetof(guest::BulletFactoryPrefix, projectiles);
+            const Address f = root + (mounted ? offsetof(guest::BulletFactoryPrefix, mountedProjectiles)
+                                             : offsetof(guest::BulletFactoryPrefix, projectiles));
             const auto base = m.word(f + offsetof(Factory, pool));
             if (m.word(f + offsetof(Factory, count)) == Capacity &&
                 m.word(f + offsetof(Factory, objectSize)) == Size &&
