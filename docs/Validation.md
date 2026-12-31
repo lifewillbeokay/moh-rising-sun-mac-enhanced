@@ -88,6 +88,65 @@ The portable player fixture checks the win bit, timer and exit fields.
 The Metal transport fixture covers release, re-entry guards, delayed
 publication, repeated addresses, expired images, movie draws and restores.
 
+## Audio output
+
+Run `python3 -m unittest discover -s tests -p test_enhanced.py -k audio -v`
+for the audio tests. The portable fixture in `tests/audio_output.cpp`
+checks quiet passages, both polarities, a sustained tone above full scale,
+peaks at block boundaries, gain recovery and channel balance. It also
+simulates a delayed batch at two callback sizes and checks the original
+reserve after starvation. The Mac fixture checks Classic bypass, clearing
+the limiter on restore and draining the last spatial filter on silence.
+
+The Enhanced output stage runs after AX effects returns. It delays both
+ears by 32 samples at 32 kHz, holds peak reductions for 10 ms and recovers
+with an 80 ms time constant. Check the wide signal just before the final
+16-bit conversion. Also check the DMA signal at the 48 kHz quantizer.
+Existing save states can contain full-scale audio from an older build.
+
+On an M1, five muted offscreen comparisons used Native 60, Direct,
+2× resolution, 2× MSAA and Spatial Audio. Compare 448 updates after
+loading each checkpoint. Use scripted movement, turning and fire on
+the deck gun, on foot on the deck and at River Kwai. Hold fire on the
+Pearl Harbor boat and in the Guadalcanal firefight. The campaign and
+control traces matched, as did the pre-spatial mix energy on every block.
+At AX conversion, 54,242 of 2,396,800 channel samples exceeded range
+before peak control and zero after. Across the full five replays the
+output guard left zero overshoots in 7,773,184 DMA channel samples.
+These are numerical checks. Listen at matched loudness for speech clarity
+and abrupt changes in volume during a burst.
+
+### Playback latency
+
+The default 32 kHz DMA stream advances about 4 ms per 128 samples.
+The GameCube clock actually supplies 108 MHz divided by 3372. A check
+for exactly 32,000 Hz will miss this path. For the standard 48 kHz
+output and callbacks up to 12 ms, the queue starts at a 64 ms target.
+After half a second of steady supply it moves toward 36 ms over a second.
+At 20 ms or less it targets the original reserve again. It accepts a
+burst up to 88 ms and limits catch-up speed to 1% above normal. Other
+sample rates and larger callbacks keep the runtime policy.
+
+An M1 comparison used the same peak control and spatial positioning in
+both builds. Run the three Pearl Harbor cases above at 4× selected
+resolution, allowing automatic scale adjustments. Alternate the order
+of the two builds across three rounds. Sample queued hops once per
+active callback over the same 448 updates. The table gives medians of
+the three per-run medians and 95th percentiles, plus total DMA underrun
+counter increments. Each cell shows the original and revised policies.
+
+| Scene | Median (ms) | 95th percentile (ms) | Underruns |
+| --- | ---: | ---: | ---: |
+| Deck gun | 60 → 56 | 68 → 76 | 8 → 4 |
+| Deck on foot | 56 → 40 | 68 → 60 | 1 → 3 |
+| Boat | 68 → 44 | 76 → 68 | 1 → 1 |
+
+All 18 input and gameplay traces matched within each scene. Long waits
+at the gun and refills on foot remain worth checking. The extra underrun
+counts on foot came from one run. A count does not identify a distinct
+audible gap. Queue depth excludes peak lookahead, device buffering and
+Bluetooth delay. Measure acoustic latency separately.
+
 ## Headphone audio
 
 The headphone test in `tests/test_enhanced.py` uses synthetic voices and
@@ -95,6 +154,8 @@ impulses. It renders to memory through Apple's Spatial Mixer and checks
 left/right separation, front/rear and height differences, simulated head
 turns, recentering, stale motion and exact stereo recovery on render failure.
 It never opens the microphone or requests motion access.
+The gunfire fixtures check both firing paths, overlapping voices, camera
+movement and pitch, invalid positions, player fire and save restoration.
 
 To exercise the mixer in a muted session with a local combat state, run
 
@@ -107,8 +168,41 @@ Look for `[test-audio] muted=1` and the final `[spatial]` line in the boot log.
 Each count of `audible` is one 5 ms voice block with signal before muting.
 The deck should have nonzero `above` and `below` and `failed=0`. The mixer
 has one input per game driver channel. The peak count is at most 48.
-Effects carrying only an angle and distance use the horizontal plane.
-Classic, co-op, streamed audio and menu playback bypass this processing.
+Effects with no verified position use their original horizontal direction.
+Classic, co-op, streamed audio and menu playback bypass spatial positioning.
+
+For fixed and moving emitters, compare the position projected into the
+camera basis with the direction sent to the mixer before head tracking.
+Moving emitters must identify a supported `ISceneNode::GetPosition`
+implementation at virtual slot 21 with zero adjustment. The fixture puts
+two positions at the same distance to check that the correct transform
+wins. It also exercises independent camera yaw, pitch, invalid transforms
+and an expired node.
+
+In the five replays above, a separate distance check accepted positions
+within 0.02 game units of the scheduled distance with no alternative
+within 0.1. Of 28,739 qualifying nonzero 5 ms voice blocks, 4,534
+disagreed with camera projection by more than 10 degrees before the
+change and zero afterward. These counts include successive blocks from
+the same sound. No position qualified at River Kwai.
+
+Eleven muted checkpoint replays across all nine missions used Native 60
+and the same scripted fire input before and after the gunfire change.
+The instrumented build matched all 279 new aircraft shots and 154 new
+soldier shots to firing positions. Seventeen more were playing when their
+saves loaded and kept their saved bearings. All 269 player shots bypassed
+the spatial mixer. The tank shot used its existing position. The two deck
+replays, the boat, the Philippines and the Guadalcanal firefight covered
+incoming fire. The remaining checkpoints exercised player fire. Across
+the shared replay windows, the same events produced a signal before muting
+and the recorded gameplay updates matched.
+
+In three further muted runs per version on the deck gun, the share of
+audible 5 ms voice blocks more than five degrees above or below the
+camera's horizontal plane rose from about 38% to 84%. This counts all
+spatial effects. Both versions recorded audio buffer underruns in this
+scene. These measurements do not establish how pronounced the difference
+sounds on headphones.
 
 Head tracking is disabled during automated runs. For a hardware check,
 follow the [audio setup](Playing.md#audio), pick a stationary sound,

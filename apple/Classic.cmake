@@ -63,6 +63,12 @@ function(classic_idle)
               !lockstep_enabled && !m_has_rel_modules && !m_direct_boundary_enabled &&
               !IsDebuggingEnabled() && !ppc.m_enable_dcache && !ppc.Exceptions && !m_guest.host_call)
             enhanced::soldiers::prepare(m_guest);
+          if (enhanced::audio::gunfire::boundary(linked_dispatch_address) &&
+              !lockstep_enabled && !m_has_rel_modules && !m_direct_boundary_enabled &&
+              !IsDebuggingEnabled() && !ppc.m_enable_dcache && !ppc.Exceptions && !m_guest.host_call &&
+              m_guest.ram && m_guest.ram_size >= 0x1800000 && !m_guest.exception)
+            enhanced::audio::gunfire::observe({m_guest.ram}, linked_dispatch_address, m_guest.lr,
+                m_guest.gpr[1], m_guest.gpr[3], m_guest.gpr[4], m_guest.gpr[29]);
           if (enhanced::movie::boundary(linked_dispatch_address) &&
               !lockstep_enabled && !m_has_rel_modules && !m_direct_boundary_enabled &&
               !IsDebuggingEnabled() && !ppc.m_enable_dcache && !ppc.Exceptions)
@@ -113,7 +119,7 @@ function(classic_idle)
     endif()
     include("${CMAKE_CURRENT_FUNCTION_LIST_DIR}/Dispatch.cmake")
     set(overlay "${CMAKE_BINARY_DIR}/classic_run.cpp")
-    file(CONFIGURE OUTPUT "${overlay}" CONTENT "#include \"Worker.hpp\"\n#include \"Dispatch.hpp\"\n#include \"Interrupts.hpp\"\n#include \"Native60.hpp\"\n#include \"Native.hpp\"\n#include \"Navigation.hpp\"\n#include \"Behavior.hpp\"\n#include \"Progression.hpp\"\n#include \"Companions.hpp\"\n#include \"CollisionProbes.hpp\"\n#include \"CoverClearance.hpp\"\n#include \"Scoring.hpp\"\n#include \"SoldierCapacity.hpp\"\n#include \"MovieClock.hpp\"\n#include \"Eagl.hpp\"\n@hooked@" @ONLY)
+    file(CONFIGURE OUTPUT "${overlay}" CONTENT "#include \"Worker.hpp\"\n#include \"Dispatch.hpp\"\n#include \"Interrupts.hpp\"\n#include \"Native60.hpp\"\n#include \"Native.hpp\"\n#include \"Navigation.hpp\"\n#include \"Behavior.hpp\"\n#include \"Progression.hpp\"\n#include \"Companions.hpp\"\n#include \"CollisionProbes.hpp\"\n#include \"CoverClearance.hpp\"\n#include \"Scoring.hpp\"\n#include \"SoldierCapacity.hpp\"\n#include \"Gunfire.hpp\"\n#include \"MovieClock.hpp\"\n#include \"Eagl.hpp\"\n@hooked@" @ONLY)
     set_source_files_properties("${src}" TARGET_DIRECTORY core PROPERTIES HEADER_FILE_ONLY TRUE)
     set_source_files_properties("${overlay}" TARGET_DIRECTORY core PROPERTIES
         INCLUDE_DIRECTORIES "${CMAKE_CURRENT_FUNCTION_LIST_DIR}/../runtime")
@@ -1074,6 +1080,36 @@ function(enhanced_audio)
         [=[    pb_addr = HILO_TO_32(pb.next_pb);
   }
   if (spatial)
-    spatial->finish(m_samples_main_left, m_samples_main_right);]=])
+    spatial->finish(m_samples_main_left, m_samples_main_right);]=]
+        [=[  // Output samples clamped to 16 bits and interlaced RLRLRLRLRL...]=]
+        [=[  auto* limiter = enhanced::audio::outputLimiter();
+  // Output samples clamped to 16 bits and interlaced RLRLRLRLRL...]=]
+        [=[    s16 left = ClampS16(m_samples_main_left[i]);
+    s16 right = ClampS16(m_samples_main_right[i]);]=]
+        [=[    const int l = m_samples_main_left[i], r = m_samples_main_right[i];
+    const auto out = limiter ? limiter->process(l, r) : enhanced::audio::PeakLimiter::Pair{l, r};
+    s16 left = ClampS16(out.left);
+    s16 right = ClampS16(out.right);]=])
+    enhanced_source(audiocommon AudioCommon/Mixer.cpp
+        39407c86d70a20b028a7d3fd3e28169cb8fb07b88e6b9edef54139d612e42c05 AudioOutput.hpp
+        [=[  constexpr u32 INDEX_HALF = 0x80000000;]=]
+        [=[  auto* enhanced_dma = this == &m_mixer->m_dma_mixer ? enhanced::audio::enhancedOutput() : nullptr;
+  constexpr u32 INDEX_HALF = 0x80000000;]=]
+        [=[  m_granule_queue_size.store(buffer_size_granules, std::memory_order_relaxed);]=]
+        [=[  const bool adaptive = enhanced_dma && enhanced_dma->supported(
+      in_sample_rate, out_sample_rate, num_samples, buffer_size_granules);
+  // Leave room for catch-up bursts without dropping half the queue.
+  m_granule_queue_size.store(adaptive ? enhanced::audio::OutputQueue::Capacity : buffer_size_granules,
+                             std::memory_order_relaxed);]=]
+        [=[    const double target = static_cast<double>(]=]
+        [=[    const double target = adaptive ? enhanced_dma->target(queued, m_prebuffering, num_samples) :
+        static_cast<double>(]=]
+        [=[    const double desired_rate = std::clamp(1.0 + 0.02 * error, 0.98, 1.02);]=]
+        [=[    const double desired_rate = adaptive ? enhanced_dma->rate(error) :
+        std::clamp(1.0 + 0.02 * error, 0.98, 1.02);]=]
+        [=[    // This quantization method prevents accumulated error but does not do noise shaping.]=]
+        [=[    if (enhanced_dma)
+      enhanced::audio::protectOutput(sample.l, sample.r);
+    // This quantization method prevents accumulated error but does not do noise shaping.]=])
 endfunction()
 cmake_language(DEFER CALL enhanced_audio)

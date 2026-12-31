@@ -103,20 +103,34 @@ Persistent bodies → Off** and relaunch.
 Open **F1 → Audio**. Enhanced starts in stereo. Both audio options take
 effect immediately and are saved between launches.
 
-- **Spatial Audio** uses ordinary stereo headphones. In solo gameplay,
-  directional sounds can come from behind or beside you. When an effect
-  has a reliable position in the world, you can also hear its height.
-  Music, movies, menus and sounds without a direction keep the original mix.
+Enhanced automatically softens loud peaks in both modes. Intense battles
+may sound quieter. Both ears get the same volume adjustment so the sound
+keeps its direction. On the standard Mac audio output, Enhanced also
+shortens its playback queue when audio arrives steadily. It rebuilds a
+larger reserve if the queue runs low.
+
+- **Spatial Audio** works with ordinary stereo headphones. In solo missions,
+  sounds with a known position follow your view, even if you aim a mounted
+  gun independently of your character. Shots stay at the firing point while
+  moving sounds follow their source. Effects with only a compass bearing
+  keep their original horizontal direction. Your own weapon stays centered.
+  Music, movies and menus keep their original stereo placement.
 - **Head Tracking** is optional. Turn on Spatial Audio first, wear compatible
   motion-sensing headphones such as AirPods Pro, face the screen and allow
   motion access when prompted. Turning your head left should move a sound
   straight ahead toward your right ear.
 - **Recenter** sets straight ahead again. Face the screen before selecting it.
 
+To try it at Pearl Harbor, listen for a plane firing overhead as you turn
+the mounted gun. Each shot comes from where the plane was when it fired.
+The game still controls how loud distant shots sound. If you load a save
+mid-burst, shots already playing keep their saved direction until they
+finish. New shots use the full firing position.
+
 **On · Waiting** means Enhanced has no recent motion reading. Spatial Audio
 still works with a fixed listening direction. If access is denied, check
 **System Settings → Privacy & Security → Motion & Fitness**. Turn Spatial
-Audio off for speakers or to return to the original mix. This also turns
+Audio off for speakers or to return to stereo. This also turns
 off head tracking.
 
 ## Controls
