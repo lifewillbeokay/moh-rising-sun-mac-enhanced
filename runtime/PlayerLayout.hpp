@@ -229,6 +229,8 @@ struct Factory {
 struct BulletFactoryPrefix {
     std::byte beforeProjectiles[0x20];
     Factory projectiles;
+    std::byte ordinaryHelperTail[0x20];
+    Factory mountedProjectiles; // CBulletFactory::CreateBullet, collision ID 3
 };
 struct AnimFactoryPrefix {
     std::byte beforeSoldiers[0x10];
@@ -272,8 +274,9 @@ static_assert(offsetof(PoolRecord, serial) == 8);
 static_assert(std::is_standard_layout_v<Factory> && sizeof(Factory) == 0x20);
 static_assert(offsetof(Factory, count) == 0 && offsetof(Factory, objectSize) == 0xc);
 static_assert(offsetof(Factory, pool) == 0x10);
-static_assert(std::is_standard_layout_v<BulletFactoryPrefix> && sizeof(BulletFactoryPrefix) == 0x40);
+static_assert(std::is_standard_layout_v<BulletFactoryPrefix> && sizeof(BulletFactoryPrefix) == 0x80);
 static_assert(offsetof(BulletFactoryPrefix, projectiles) == 0x20);
+static_assert(offsetof(BulletFactoryPrefix, mountedProjectiles) == 0x60);
 static_assert(std::is_standard_layout_v<AnimFactoryPrefix> && sizeof(AnimFactoryPrefix) == 0x30);
 static_assert(offsetof(AnimFactoryPrefix, soldiers) == 0x10);
 static_assert(std::is_standard_layout_v<Projectile> && sizeof(Projectile) == 448);

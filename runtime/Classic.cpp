@@ -19,6 +19,7 @@
 #include "Companions.hpp"
 #include "Campaign.hpp"
 #include "CollisionProbes.hpp"
+#include "PropProjectiles.hpp"
 #include "CoverClearance.hpp"
 #include "Scoring.hpp"
 #include "Performance.hpp"
@@ -1061,6 +1062,7 @@ int run(const std::vector<fs::path> &discs, const Options &options) {
         enhanced::progression::fireEnabled = !std::getenv("RISING_SUN_ORIGINAL_COOK");
         enhanced::progression::interrogationEnabled = !std::getenv("RISING_SUN_ORIGINAL_INTERROGATION");
         enhanced::probes::counters = {};
+        enhanced::prop_projectiles::counters = {};
         enhanced::probes::flights = {};
         enhanced::probes::enabled = !std::getenv("RISING_SUN_ORIGINAL_PROBES");
         enhanced::cover::counters = {};
@@ -1364,6 +1366,8 @@ int run(const std::vector<fs::path> &discs, const Options &options) {
                          squad.expired, squad.retries, squad.checks, squad.yields, squad.steps, mission.hazards,
                          squad.braked, squad.coverZones, squad.investigations, squad.pursuits, squad.advances,
                          squad.yieldStarts, squad.yieldMoves, squad.yieldClears, squad.yieldTimeouts, squad.yieldRetries);
+            const auto &shots = enhanced::prop_projectiles::counters;
+            std::fprintf(stderr, "[prop-shots] checks=%u gaps=%u hits=%u\n", shots.checked, shots.gaps, shots.hits);
             std::fprintf(stderr, "[collision] lower=%u mixed=%u coverChecks=%u coverRejected=%u coverAlternatives=%u laneHolds=%u "
                                  "muzzleChecks=%u muzzles=%u hitChecks=%u blockedHits=%u\n",
                          enhanced::probes::counters.lower, enhanced::probes::counters.mixed,

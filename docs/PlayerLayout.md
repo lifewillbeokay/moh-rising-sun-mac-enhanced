@@ -34,6 +34,10 @@ Global addresses come from `config/GR8E69/shell_GameSettings.json`,
 `scene_objcreate.json` and `projectilebullet.json`. The soldier pool
 starts 16 bytes into the animated-object factory. The ordinary projectile
 pool starts 32 bytes into the object referenced by the bullet factory pointer.
+The second projectile pool starts at `+0x60`. The factory sends collision
+ID 3 there for mounted fire. Both pools have 64 slots and use the same
+record format. Only [prop collision](PropCollision.md) looks up both
+pools. Scoring and muzzle checks keep using the ordinary pool.
 
 ### Enemy projectile starts
 

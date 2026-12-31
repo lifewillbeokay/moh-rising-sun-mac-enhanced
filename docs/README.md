@@ -37,7 +37,7 @@ results describe the build and settings used for each measurement.
 - **Frame rate** — [Native 60](Native60.md) · [Gameplay clocks](Native60Systems.md) · [Weapon timing and recoil](Native60Weapons.md)
 - **Interpolation** — [Adaptive Smooth Motion](SmoothMotion.md) · [Tracking animated objects between frames](AnimatedContinuity.md)
 - **Campaign** — [Hearing, reinforcements and mission fixes](Behavior.md) · [Accuracy and medals](Scoring.md)
-- **Movement** — [Navigation and following](Navigation.md) · [Obstacle avoidance](ObstacleAvoidance.md) · [Enemy fire and solid walls](ObstacleAvoidance.md#enemy-fire-and-solid-walls)
+- **Movement** — [Navigation and following](Navigation.md) · [Obstacle avoidance](ObstacleAvoidance.md) · [Prop collision](PropCollision.md) · [Enemy fire and solid walls](ObstacleAvoidance.md#enemy-fire-and-solid-walls)
 - **Combat** — [AI audit](AIAudit.md) · [Companion awareness](CompanionAwareness.md) · [Guadalcanal sightlines](FieldAI.md) · [Stalled rifleman](EnemyGround.md)
 
 ### GameCube data layouts
