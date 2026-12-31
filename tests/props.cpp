@@ -1,5 +1,6 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 #include "../runtime/Scenery.hpp"
+#include "PropGeometryFixture.hpp"
 #include <cassert>
 #include <vector>
 
@@ -125,14 +126,89 @@ void guards(Memory m) {
     m.putWord(0x803e6db4, 0x817ffffc);
     assert(!check());
 }
+
+// A standing player and a swept avoidance sphere should agree about the
+// generator's open corner. A broad box still guards the whole scene object.
+void compound(Memory m) {
+    using namespace enhanced::props;
+    prop_fixture::install(m);
+    constexpr float x = 1265.f / 512, y = 1743.f / 512, z = 1937.f / 512;
+    prop_fixture::dimensions(m, x, y, z);
+    const Point3 a{3.835f, -4.75f, -3.22f}, b{1.574f, -1.949f, -3.22f};
+    Contact contact{};
+    auto stand = [&](Point3 p) {
+        return capsule(m, prop_fixture::Object, prop_fixture::Box, p, {p.x, p.y, p.z + 1.1f}, .39f, contact);
+    };
+    assert(stand(b) == ShapeResult::Clear);
+    assert(!blocked(m, a, b, .39f) && !blocked(m, b, a, .39f));
+    assert(enhanced::scenery::clearPath(m, Point{a.x, a.y, a.z - .4f}, Point{b.x, b.y, b.z - .4f}));
+    assert(enhanced::scenery::clearAt(m, Point{b.x, b.y, b.z - .4f}, 1.4f, .3f));
+    assert(stand({1.4f, b.y, b.z}) == ShapeResult::Hit);
+    assert(contact.normal.x > .99f && contact.depth > .1f && contact.depth < .2f);
+    assert(blocked(m, b, Point3{1.4f, b.y, b.z}, .39f));
+    assert(!blocked(m, Point3{1.4f, b.y, b.z}, b, .39f));
+    // Moving toward the outer box's closest face can still hit the pipe.
+    assert(blocked(m, Point3{.6f, -1.1f, 2.4f}, Point3{.6f, -3.f, 2.4f}, .3f));
+    assert(!blocked(m, Point3{1.8f, -1.1f, 2.4f}, Point3{1.8f, -3.f, 2.4f}, .3f));
+    // Swapping the script alone must immediately restore the whole box.
+    for (auto script : {"DestructableOnObjective", "BasicNeutralObject", "Door", "FireTrigger"}) {
+        prop_fixture::name(m, prop_fixture::Class + 8, script);
+        assert(stand(b) == ShapeResult::Fallback && blocked(m, a, b, .39f));
+    }
+    prop_fixture::name(m, prop_fixture::Class + 8, "TweakableExplodingMech");
+    prop_fixture::dimensions(m, x, y, z + .001f);
+    assert(stand(b) == ShapeResult::Fallback && blocked(m, a, b, .39f));
+}
+
+void aircraft(Memory m) {
+    using namespace enhanced::props;
+    prop_fixture::install(m);
+    m.putWord(prop_fixture::Profile + 0x31664, 0x01090000);
+    // Quarter-turn and translate the whole object. Position and basis
+    // must be re-read in world space for both the sphere and the capsule.
+    for (auto offset : {prop_fixture::Object + 0x50, prop_fixture::Box + 16}) {
+        m.put(offset, 0); m.put(offset + 4, 1);
+        m.put(offset + 16, -1); m.put(offset + 20, 0);
+        m.put(offset + 48, 7); m.put(offset + 52, 2);
+    }
+    struct Example {
+        const char *name;
+        Model model;
+        Point3 solid, gap;
+    };
+    constexpr Example examples[] = {
+        {"1_9_HangerZeroRearAileron_Art_0", Model::ZeroTail, {0, 0, .5f}, {.85f, 0, .5f}},
+        {"1_9_HangerKateRearAileron_Art_0", Model::KateTail, {0, 0, .5f}, {.85f, 0, .5f}},
+        {"1_9_HangerZeroProp_Art_0", Model::ZeroProp, {.15f, .65f, -.75f}, {-.75f, 0, -.75f}},
+        {"1_9_HangerKateProp_Art_0", Model::KateProp, {.15f, .65f, -.75f}, {-.75f, 0, -.75f}},
+        {"1_9_HangerZeroWings_Art_0", Model::ZeroWings, {.1f, 0, 0}, {-.85f, 0, -.85f}},
+        {"1_9_HangerKateWings_Art_0", Model::KateWings, {.1f, 0, 0}, {.85f, 0, .9f}},
+    };
+    for (auto ex : examples) {
+        prop_fixture::name(m, prop_fixture::Name, ex.name);
+        auto h = shape::parts(ex.model).half;
+        prop_fixture::dimensions(m, h.x/512, h.y/512, h.z/512);
+        auto test = [&](Point3 q, bool hit) {
+            Point3 p{7 - h.y*q.y/512, 2 + h.x*q.x/512, h.z*q.z/512};
+            Contact c{};
+            assert(capsule(m, prop_fixture::Object, prop_fixture::Box, p, p, .27f, c) == (hit ? ShapeResult::Hit : ShapeResult::Clear));
+            assert(blocked(m, p, p, .27f) == hit);
+            if (hit)
+                assert(c.depth > 0 && std::abs(geometry::dot(c.normal, c.normal)-1) < .0001f);
+        };
+        test(ex.solid, true);
+        test(ex.gap, false);
+    }
+}
 } // namespace
 
 int main(int argc, char **argv) {
     assert(argc == 2);
     std::vector<unsigned char> ram(0x1800000);
     Memory m{ram.data()};
-    box(m);
     const std::string_view name{argv[1]};
+    if (name != "compound" && name != "aircraft")
+        box(m);
     if (name == "sweep")
         sweep(m);
     else if (name == "escape")
@@ -141,6 +217,10 @@ int main(int argc, char **argv) {
         limits(m);
     else if (name == "guards")
         guards(m);
+    else if (name == "compound")
+        compound(m);
+    else if (name == "aircraft")
+        aircraft(m);
     else
         return 1;
     return 0;

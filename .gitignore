@@ -35,6 +35,7 @@
 !/tests/props.cpp
 !/tests/PropGeometryFixture.hpp
 !/tests/prop_geometry.cpp
+!/tests/prop_movement.cpp
 !/tests/prop_projectiles.cpp
 !/tests/probes.cpp
 !/tests/cover_clearance.cpp
