@@ -10,6 +10,7 @@ using namespace enhanced::audio::layout;
 using enhanced::play::Memory;
 constexpr unsigned Player = 0x80500000, ListNode = 0x80600000, Entry = 0x80600100,
                    Voices = 0x80700000, Emitter = Entry + 0x5c, Object = 0x80800000,
+                   Table = Object + 0x500, GetPosition = Table + 21 * 8 + 4,
                    Voice = Voices + 3 * VoiceSize, Index = 57, Ax = VPBs + Index * VPBSize,
                    PB = PBs + Index * PBSize;
 
@@ -63,12 +64,19 @@ void mapping(Memory m) {
     m.putWord(Entry + 0x50, Emitter);
     m.putWord(Emitter, Node);
     m.putWord(Emitter + 24, Object);
+    m.putWord(Object, Table);
+    m.putWord(GetPosition, 0x800a52c4);
     m.put(Object + 0x108, -5);
     assert(read().direction.elevation == -90);
     m.put(Object + 0x108, NAN);
     assert(read().direction.elevation == 0);
     m.put(Object + 0x88, 5);
+    assert(read().direction.elevation == 0);
+    m.putWord(GetPosition, 0x800a8d6c);
     assert(read().direction.elevation == 90);
+    m.putWord(GetPosition - 4, 8 << 16);
+    assert(read().direction.elevation == 0);
+    m.putWord(GetPosition - 4, 0);
     m.put(Object + 0x88, 55);
     assert(read().direction.elevation == 0);
     m.putWord(Emitter + 24, 0x817ffffc);
@@ -194,6 +202,22 @@ void headphones() {
     assert(againR > againL);
 }
 
+void sessionOutput() {
+    assert(!enhancedOutput() && !outputLimiter()); // Classic
+    enhanced::Session session;
+    enhanced::play::session = &session;
+    assert(enhancedOutput());
+    for (unsigned i = 0; i < Frames; ++i)
+        outputLimiter()->process(100000, -80000);
+    ++session.restoreEpoch;
+    // Never play delayed samples from the previous save.
+    for (unsigned i = 0; i < PeakLimiter::Lookahead; ++i)
+        assert(outputLimiter()->process(1000, 0).left == 0);
+    assert(outputLimiter()->process(1000, 0).left == 1000);
+    enhanced::play::session = nullptr;
+    assert(!outputLimiter());
+}
+
 void integration(Memory m) {
     assert(!begin(m.ram, 0x1800000));
     enable(true);
@@ -211,7 +235,26 @@ void integration(Memory m) {
     b->finish(l, r);
     assert(b->audible == 1 && b->above == 1 && !failed());
     assert(std::any_of(r, r + Frames, [](int x) { return x != 0; }));
+    auto finalImpulse = [&] {
+        m.putWord(Entry + 8, 1);
+        assert(run());
+        a = l;
+        c = r;
+        b->route(PB, a, c);
+        c[Frames - 1] = 14000;
+        b->finish(l, r);
+        m.putWord(Entry + 8, 0);
+    };
+    finalImpulse();
+    assert(run() && b->channels[Index] == Buses);
+    std::fill_n(r, Frames, 0);
+    b->finish(l, r);
+    assert(std::any_of(r, r + Frames, [](int x) { return x != 0; }));
+    assert(!run());
+    finalImpulse();
     ++session.restoreEpoch;
+    assert(!run()); // never drain a previous save
+    m.putWord(Entry + 8, 1);
     publish({simd_quaternion(-90.f / Degrees, simd_make_float3(0, 0, 1)), true});
     assert(run() && std::abs(std::abs(b->buses[13].direction.azimuth) - 180) < .01f);
     publish({});
@@ -232,6 +275,173 @@ void integration(Memory m) {
     assert(!run() && !failed());
     enhanced::play::session = nullptr;
 }
+
+void shotValidation(Memory m) {
+    using namespace gunfire;
+    constexpr Context ctx{Player, 1, 1, 2};
+    constexpr unsigned sp = 0x8049bc88, pos = sp + 152, event = sp + 72;
+    m.put(pos, 5);
+    m.putWord(sp + 4, FireBullet.sendReturn);
+    m.put(event + 0x28, 5);
+    Pending pending;
+    auto capture = [&] { pending.capture(m, ctx, 1, sp, FireBullet.azimuthReturn, pos, Player); };
+    auto finish = [&] { return pending.finish(m, ctx, 1, sp - 64, event, 42).id; };
+    capture();
+    assert(finish() == 42 && !finish());
+    pending.capture(m, ctx, 1, 0x817ffff0, FireBullet.azimuthReturn, 0x81800088, Player);
+    assert(!pending.stack);
+    pending.capture(m, ctx, 1, sp, FireBullet.azimuthReturn, pos, Player + 4);
+    assert(!finish());
+    capture();
+    assert(!pending.finish(m, ctx, 2, sp - 64, event, 42).id);
+    capture();
+    assert(!pending.finish(m, ctx, 1, sp - 64, event + 4, 42).id);
+    capture();
+    auto afterLoad = ctx;
+    ++afterLoad.restore;
+    assert(!pending.finish(m, afterLoad, 1, sp - 64, event, 42).id);
+    capture();
+    m.put(event + 0x28, 7);
+    assert(!finish());
+    m.put(event + 0x28, 5);
+    capture();
+    m.putWord(sp + 4, FireAllGuns.sendReturn);
+    assert(!finish());
+    m.putWord(sp + 4, FireBullet.sendReturn);
+    m.put(pos, NAN);
+    capture();
+    assert(!finish());
+}
+
+void gunshots(Memory m) {
+    namespace guest = enhanced::play::guest;
+    using namespace gunfire;
+    static_assert(boundary(0x80157054) && boundary(0x801626d8) && !boundary(0x801626dc));
+    enhanced::Session session;
+    enhanced::play::session = &session;
+    enable(true);
+    populate(m);
+    constexpr unsigned sp = 0x8049bc88, camera = Player + guest::CameraForward - 16;
+    auto put = [&](unsigned addr, float x, float y, float z) {
+        m.put(addr, x);
+        m.put(addr + 4, y);
+        m.put(addr + 8, z);
+    };
+    put(camera, 1, 0, 0);
+    put(camera + 16, 0, 1, 0);
+    put(camera + 32, 0, 0, 1);
+    m.putWord(Entry + 0x50, 0);
+    m.putWord(Entry + 0x84, 0x80162934);
+    auto direction = [&] {
+        auto *b = begin(m.ram, 0x1800000);
+        assert(b && b->channels[Index] == 13);
+        return b->buses[13].direction;
+    };
+    auto check = [&](float az, float el) {
+        auto d = direction();
+        assert(std::abs(d.azimuth - az) < .01f && std::abs(d.elevation - el) < .01f);
+    };
+    auto send = [&](unsigned id, bool aircraft, bool local = false) {
+        const unsigned pos = sp + (aircraft ? 40 : 152), event = sp + (aircraft ? 136 : 72);
+        put(pos, 3, 0, aircraft ? -4 : 4);
+        observe(m, Azimuth, aircraft ? 0x8010e438 : 0x8014ccb0, sp, pos, Player, 0);
+        // Same stack slot reused for the projectile before SendEvent.
+        put(pos, -3, 0, 4);
+        observe(m, Azimuth, 0, sp, pos, Player, 0);
+        m.putWord(sp + 4, aircraft ? 0x8010e558 : 0x8014ce00);
+        m.putWord(event + 0x24, 0x4000);
+        m.put(event + 0x28, 5);
+        m.putWord(event + 0x38, local);
+        observe(m, Scheduled, 0, sp - 64, id, 0, event);
+        m.putWord(Entry + 0x78, id);
+    };
+    send(7, false);
+    check(90, 53.13f);
+    put(camera, 0, -1, 0);
+    put(camera + 16, 1, 0, 0);
+    check(0, 53.13f); // camera turns independently of the player body
+    put(camera + 16, .6f, 0, .8f);
+    put(camera + 32, -.8f, 0, .6f);
+    check(0, 0); // look straight at the elevated source
+    put(camera + 16, 1, 0, 0);
+    put(camera + 32, 0, 0, 1);
+    put(camera + 48, 0, 0, 4);
+    check(0, 0);
+    publish({simd_quaternion(-90.f / Degrees, simd_make_float3(0, 0, 1)), true});
+    check(90, 0);
+    publish({});
+    put(camera + 48, 0, 0, 0);
+    send(8, true);
+    check(0, -53.13f);
+    m.putWord(Entry + 0x78, 7);
+    check(0, 53.13f); // overlapping shots keep independent positions
+    m.putWord(Entry + 0x84, 0);
+    check(90, 0);
+    m.putWord(Entry + 0x84, Callback);
+    m.put(Entry + 0x54, 6);
+    check(90, 0);
+    m.put(Entry + 0x54, 5);
+    m.putWord(Entry + 0x58, 0xc000);
+    check(-90, 0);
+    m.putWord(Entry + 0x58, 0x4000);
+    put(camera + 32, NAN, 0, 1);
+    check(90, 0);
+    put(camera + 32, 0, 0, 1);
+    check(0, 53.13f);
+    ++session.restoreEpoch;
+    check(90, 0); // saved voices have no live capture
+    send(9, true);
+    check(0, -53.13f);
+    enable(false);
+    enable(true);
+    check(90, 0);
+    send(10, false, true);
+    check(90, 0); // player flag prevents capture even with a plausible distance
+    m.putWord(Entry + 8, 0);
+    assert(!begin(m.ram, 0x1800000)); // centered player mix
+    m.putWord(Entry + 8, 1);
+    m.putWord(guest::Coop, 1);
+    send(11, false);
+    m.putWord(guest::Coop, 0);
+    check(90, 0);
+    send(12, false);
+    m.putWord(guest::LogicalFrame, 266);
+    check(90, 0);
+    m.putWord(Entry + 0x50, Emitter);
+    m.putWord(Entry + 0x9c, 0xec42ba2e); // tank turret
+    check(0, 36.87f);
+    m.putWord(Entry + 0x9c, 0);
+    check(0, 36.87f); // fixed effects use the same listener
+    put(camera + 48, 0, 0, 3);
+    check(0, 0);
+    m.putWord(Emitter, Node);
+    m.putWord(Emitter + 24, Object);
+    m.putWord(Object, Table);
+    put(Object + 0x80, 4, 0, 3);
+    put(Object + 0x100, 0, 4, 3); // same distance, different direction
+    m.putWord(GetPosition, 0x800a8d6c);
+    check(0, 0);
+    m.putWord(GetPosition, 0x800a52c4);
+    check(-90, 0);
+    put(Object + 0x100, 0, -4, 3);
+    check(90, 0);
+    put(Object + 0x100, 4, 0, 3);
+    put(camera + 16, .6f, 0, .8f);
+    put(camera + 32, -.8f, 0, .6f);
+    check(0, -53.13f);
+    publish({simd_quaternion(-90.f / Degrees, simd_make_float3(0, 0, 1)), true});
+    check(90, -53.13f);
+    publish({});
+    put(Object + 0x100, 500, 0, 3);
+    check(90, 0); // stale or unrecognized sources retain the original bearing
+    put(Object + 0x100, 4, 0, 3);
+    m.putWord(GetPosition, 0);
+    check(90, 0);
+    m.putWord(Object, 0x817ffffc);
+    check(90, 0);
+    enable(false);
+    enhanced::play::session = nullptr;
+}
 }
 
 int main() {
@@ -242,5 +452,8 @@ int main() {
     motion();
     fallback();
     headphones();
+    sessionOutput();
     integration(m);
+    shotValidation(m);
+    gunshots(m);
 }

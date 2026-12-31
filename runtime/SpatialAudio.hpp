@@ -1,5 +1,6 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 #pragma once
+#include "AudioOutput.hpp"
 #include "SpatialSources.hpp"
 
 namespace enhanced::audio {
@@ -96,6 +97,7 @@ struct Block {
 };
 
 Block *begin(unsigned char *ram, unsigned size);
+PeakLimiter *outputLimiter();
 void enable(bool on);
 bool enabled();
 bool failed();

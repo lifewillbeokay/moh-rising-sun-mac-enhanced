@@ -156,6 +156,16 @@ class EnhancedTests(unittest.TestCase):
             ], check=True)
             subprocess.run([exe], check=True)
 
+    def test_audio_output_levels_and_buffering(self):
+        root = Path(__file__).resolve().parents[1]
+        with tempfile.TemporaryDirectory() as tmp:
+            exe = Path(tmp) / "audio_output"
+            subprocess.run([
+                "c++", "-std=c++20", "-Wall", "-Wextra", "-Werror", "-I", root / "runtime",
+                root / "tests/audio_output.cpp", "-o", exe,
+            ], check=True)
+            subprocess.run([exe], check=True)
+
     @unittest.skipUnless(sys.platform == "darwin", "Requires Apple Spatial Mixer")
     def test_headphone_audio_without_hardware(self):
         root = Path(__file__).resolve().parents[1]

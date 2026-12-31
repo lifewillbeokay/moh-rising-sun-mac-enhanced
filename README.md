@@ -22,9 +22,10 @@ and build tools. It contains no game data or ready-to-play app.
 - **[Visual options](docs/Playing.md#screen-and-quality).** Soften blocky
   pixels in movies and loading screens, hide idle ammo and compass displays
   or keep [fallen soldiers](docs/PersistentBodies.md) visible until the area unloads.
-- **[Headphone audio](docs/Playing.md#audio).** Hear where effects come
-  from in solo missions, including above and below you. Compatible
-  headphones can also track your head turns. Both settings are optional.
+- **[Audio](docs/Playing.md#audio).** Enhanced controls loud peaks during
+  firefights. With Spatial Audio on, hear where shots came from as you turn
+  or aim a mounted gun. Your own gun stays centered. Try stereo headphones
+  on the Pearl Harbor deck. Compatible headphones also support head tracking.
 - **[Controls](docs/Playing.md#controls) and [saves](docs/Playing.md#quick-saves-and-slots).**
   Remap keyboard, mouse and controller buttons, adjust aim and rumble, and
   keep a quick save plus five numbered slots. With both images selected,
@@ -77,7 +78,7 @@ Create an in-game profile to keep your progress across builds. Move with
 
 | Action | Shortcut |
 | --- | --- |
-| Change controls, display settings or save slots | **F1** or **⌘,** |
+| Open controls, display, audio and saves | **F1** or **⌘,** |
 | Quick save / load | **F5** / **F8** |
 | Toggle full screen | **⌃⌘F** |
 | Show FPS / performance details | **⌘F** / **F9** |
@@ -85,7 +86,7 @@ Create an in-game profile to keep your progress across builds. Move with
 Hold **fn** if your Mac uses the function keys for brightness or volume.
 New installations start at **3×, 4:3, Direct, Native 60**. Existing settings
 carry over. See [Display](docs/Playing.md#display) to switch to widescreen
-or change the frame rate.
+or change the frame rate. To enable Spatial Audio, open **F1 → Audio**.
 
 ## Current status
 

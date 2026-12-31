@@ -1,6 +1,6 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 #pragma once
-#include "Play.hpp"
+#include "Gunfire.hpp"
 #include <array>
 #include <numbers>
 #include <simd/simd.h>
@@ -72,35 +72,54 @@ inline unsigned axIndex(uint32_t addr) {
         delta / layout::PBSize : layout::AXVoices;
 }
 
-inline float elevation(play::Memory m, unsigned player, unsigned emitter, float distance) {
-    // Short-lived events (including projectile impacts and voices) can
-    // supply just a distance and azimuth with no persistent emitter.
-    if (!emitter)
+// GR8E69 ISceneNode::GetPosition is slot 21. Read the target, never call
+// guest code. The two overrides have different local-to-world matrices.
+// Distance alone cannot distinguish a stale or unrelated transform.
+inline unsigned emitterPosition(play::Memory m, unsigned emitter) {
+    if (!m.contains(emitter, 28))
         return 0;
-    const unsigned origin = player + play::guest::WorldPosition;
-    float best = std::min(20.f, .1f * distance + .05f), angle = 0;
-    auto consider = [&](unsigned pos) {
-        float dx = m.number(pos) - m.number(origin), dy = m.number(pos + 4) - m.number(origin + 4);
-        float dz = m.number(pos + 8) - m.number(origin + 8);
-        float xy = std::hypot(dx, dy), error = std::abs(std::hypot(xy, dz) - distance);
-        if (error < best) {
-            angle = Degrees * std::atan2(dz, xy);
-            best = error;
-        }
-    };
-    if (m.word(emitter) == layout::Position) {
-        consider(emitter + 4);
-    } else if (m.word(emitter) == layout::Node) {
-        const auto obj = m.word(emitter + 24); // WeakPtr<ISceneNode>
-        if (m.contains(obj, 0x10c)) {
-            consider(obj + 0x80);  // CStaticObject
-            consider(obj + 0x100); // CAnimObject
-        }
+    if (m.word(emitter) == layout::Position)
+        return emitter + 4;
+    if (m.word(emitter) != layout::Node)
+        return 0;
+    const unsigned obj = m.word(emitter + 24); // WeakPtr<ISceneNode>
+    if (!m.contains(obj, 4))
+        return 0;
+    const unsigned table = m.word(obj);
+    constexpr unsigned slot = 21 * 8;
+    if (!m.contains(table, slot + 8) || m.word(table + slot) != 0)
+        return 0;
+    switch (m.word(table + slot + 4)) {
+    case 0x800a8d6c: // CStaticObject::GetPosition
+        return m.contains(obj, 0x8c) ? obj + 0x80 : 0;
+    case 0x800a52c4: // CAnimObject::GetPosition
+        return m.contains(obj, 0x10c) ? obj + 0x100 : 0;
+    default:
+        return 0;
     }
-    return angle;
 }
 
-inline bool collect(play::Memory m, unsigned player, Sources &sources) {
+// The player body can face a different direction on a mounted gun. Project
+// the fixed launch point into the current view before applying head tracking.
+inline bool relativeToCamera(play::Memory m, unsigned player, simd_float3 origin, Direction &direction) {
+    const auto right = gunfire::point(m, player + offsetof(play::PlayerPrefix, camera.localToWorld[0]));
+    const auto front = gunfire::point(m, player + play::guest::CameraForward);
+    const auto up = gunfire::point(m, player + offsetof(play::PlayerPrefix, camera.localToWorld[2]));
+    const auto delta = origin - gunfire::point(m, player + play::guest::CameraEye);
+    const float distance = simd_length(delta);
+    if (!(distance > .05f && distance < 100000.f &&
+          std::abs(simd_length_squared(right) - 1.f) < .02f &&
+          std::abs(simd_length_squared(front) - 1.f) < .02f &&
+          std::abs(simd_length_squared(up) - 1.f) < .02f &&
+          simd_dot(simd_cross(right, front), up) > .98f))
+        return false;
+    const float x = simd_dot(delta, right), y = simd_dot(delta, front), z = simd_dot(delta, up);
+    direction = {Degrees * std::atan2(x, y), Degrees * std::atan2(z, std::hypot(x, y))};
+    return true;
+}
+
+inline bool collect(play::Memory m, unsigned player, Sources &sources,
+                    const gunfire::History *history = nullptr) {
     using namespace layout;
     auto half = [&](unsigned addr) { return (m.word(addr & ~3u) >> ((addr & 2) ? 0 : 16)) & 65535; };
     auto byte = [&](unsigned addr) { return m.ram[addr - 0x80000000u]; };
@@ -139,8 +158,25 @@ inline bool collect(play::Memory m, unsigned player, Sources &sources) {
             s.duplicate = true;
             continue;
         }
-        int azimuth = int16_t(m.word(entry + 0x58));
-        s = {channel, {azimuth * (360.f / 65536.f), elevation(m, player, emitter, distance)}, true};
+        const unsigned bearing = m.word(entry + 0x58);
+        Direction d{int16_t(bearing) * (360.f / 65536.f), 0};
+        if (!emitter && history && m.word(entry + 0x84) == gunfire::Callback) {
+            if (const auto *shot = history->find(m.word(play::guest::LogicalFrame),
+                                                m.word(entry + 0x78), bearing, distance))
+                relativeToCamera(m, player, shot->origin, d);
+        } else if (const unsigned pos = emitterPosition(m, emitter)) {
+            const auto point = gunfire::point(m, pos);
+            const auto delta = point - gunfire::point(m, player + play::guest::WorldPosition);
+            // The game refreshes a moving node's distance on its own tick.
+            // Reject stale coordinates without changing attenuation or pan
+            // on events that supply only a bearing.
+            const float error = std::abs(simd_length(delta) - distance);
+            if (error < std::min(20.f, .1f * distance + .05f)) {
+                if (!relativeToCamera(m, player, point, d))
+                    d.elevation = Degrees * std::atan2(delta.z, std::hypot(delta.x, delta.y));
+            }
+        }
+        s = {channel, d, true};
     }
     return node == sentinel;
 }
