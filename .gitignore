@@ -25,6 +25,7 @@
 !/apple/*.cmake
 !/tests/worker.cpp
 !/tests/enhanced.cpp
+!/tests/spatial_audio.cpp
 !/tests/navigation.cpp
 !/tests/SceneryFixture.hpp
 !/tests/FallenFixture.hpp

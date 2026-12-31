@@ -20,6 +20,9 @@ for edition in Enhanced Classic; do
         plutil -replace CFBundleName -string "Rising Sun Classic" "$plist"
         plutil -replace CFBundleDisplayName -string "Rising Sun Classic" "$plist"
     else
+        plutil -insert NSMotionUsageDescription -string \
+            "Keep game sounds in place as you turn your head while wearing compatible headphones." \
+            "$contents/Info.plist"
         cp apple/RisingSun.icns "$contents/Resources/"
         plutil -insert CFBundleIconFile -string RisingSun.icns "$contents/Info.plist"
     fi

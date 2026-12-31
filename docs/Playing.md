@@ -3,7 +3,7 @@
 [Build the app](BUILD_YOUR_OWN.md) and run `./scripts/run.sh` from the
 repository folder. To launch from Finder, open `.build/Rising Sun Enhanced.app`.
 
-[Shortcuts](#shortcuts) · [Display](#display) · [Frame rate](#frame-rate-and-renderer) · [Controls](#controls) · [Saves](#discs-settings-and-saves) · [Performance](#performance-diagnostics) · [All docs](README.md)
+[Shortcuts](#shortcuts) · [Display](#display) · [Frame rate](#frame-rate-and-renderer) · [Audio](#audio) · [Controls](#controls) · [Saves](#discs-settings-and-saves) · [Performance](#performance-diagnostics) · [All docs](README.md)
 
 ## Shortcuts
 
@@ -97,6 +97,27 @@ Persistent bodies → Off** and relaunch.
   common tutorial prompts.
 - **Pause on focus loss** pauses play when you switch apps.
 - **Show FPS** and **Performance panel** toggle the [counters](#performance-diagnostics).
+
+## Audio
+
+Open **F1 → Audio**. Enhanced starts in stereo. Both audio options take
+effect immediately and are saved between launches.
+
+- **Spatial Audio** uses ordinary stereo headphones. In solo gameplay,
+  directional sounds can come from behind or beside you. When an effect
+  has a reliable position in the world, you can also hear its height.
+  Music, movies, menus and sounds without a direction keep the original mix.
+- **Head Tracking** is optional. Turn on Spatial Audio first, wear compatible
+  motion-sensing headphones such as AirPods Pro, face the screen and allow
+  motion access when prompted. Turning your head left should move a sound
+  straight ahead toward your right ear.
+- **Recenter** sets straight ahead again. Face the screen before selecting it.
+
+**On · Waiting** means Enhanced has no recent motion reading. Spatial Audio
+still works with a fixed listening direction. If access is denied, check
+**System Settings → Privacy & Security → Motion & Fitness**. Turn Spatial
+Audio off for speakers or to return to the original mix. This also turns
+off head tracking.
 
 ## Controls
 

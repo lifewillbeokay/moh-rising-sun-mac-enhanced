@@ -183,6 +183,10 @@ void testOptions() {
     in.physical.buttons[PadButtons - 1] = 1;
     assert(in.poll(3).buttons[A]);
     assert(menu.assign(in, Unbound) && !in.poll(4).buttons[A]);
+    menu.select(AudioPage);
+    assert(menu.rows() == Options::AudioRows && !menu.bindings() && !menu.assign(in, 1));
+    menu.move(-1);
+    assert(menu.row == Options::Recenter);
     menu.select(Display);
     assert(menu.rows() == Options::DisplayRows && !menu.assign(in, 2));
     menu.move(-1);
@@ -405,7 +409,7 @@ void testControllerHoldCrouch() {
 void testCombinedBindings() {
     Options menu;
     Input in;
-    assert(Pages == 4 && menu.page == KeyboardMouse && menu.rows() == Count + 7);
+    assert(Pages == 5 && menu.page == KeyboardMouse && menu.rows() == Count + 7);
     assert(in.bindings[Z] == mouseCode(2) && in.bindings[LeftTrigger] == mouseCode(1));
     assert(in.bindings[RightTrigger] == mouseCode(0));
     // No second binding remains active for Z, aim or fire.

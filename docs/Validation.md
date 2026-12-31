@@ -88,6 +88,33 @@ The portable player fixture checks the win bit, timer and exit fields.
 The Metal transport fixture covers release, re-entry guards, delayed
 publication, repeated addresses, expired images, movie draws and restores.
 
+## Headphone audio
+
+The headphone test in `tests/test_enhanced.py` uses synthetic voices and
+impulses. It renders to memory through Apple's Spatial Mixer and checks
+left/right separation, front/rear and height differences, simulated head
+turns, recentering, stale motion and exact stereo recovery on render failure.
+It never opens the microphone or requests motion access.
+
+To exercise the mixer in a muted session with a local combat state, run
+
+```sh
+RISING_SUN_SPATIAL_TEST=1 RISING_SUN_OFFSCREEN=1 RISING_SUN_TEST_MUTE=1 \
+  python3 scripts/smoke.py --features --deck-state /path/to/combat.sav --seconds 42
+```
+
+Look for `[test-audio] muted=1` and the final `[spatial]` line in the boot log.
+Each count of `audible` is one 5 ms voice block with signal before muting.
+The deck should have nonzero `above` and `below` and `failed=0`. The mixer
+has one input per game driver channel. The peak count is at most 48.
+Effects carrying only an angle and distance use the horizontal plane.
+Classic, co-op, streamed audio and menu playback bypass this processing.
+
+Head tracking is disabled during automated runs. For a hardware check,
+follow the [audio setup](Playing.md#audio), pick a stationary sound,
+turn each way, recenter, then disconnect the headphones. Check that the
+direction follows the camera alone after motion updates stop.
+
 ## Reproduce a boot
 
 Run the source tests from the repository root with `python3 -m unittest discover -s tests -v`.

@@ -156,6 +156,18 @@ class EnhancedTests(unittest.TestCase):
             ], check=True)
             subprocess.run([exe], check=True)
 
+    @unittest.skipUnless(sys.platform == "darwin", "Requires Apple Spatial Mixer")
+    def test_headphone_audio_without_hardware(self):
+        root = Path(__file__).resolve().parents[1]
+        with tempfile.TemporaryDirectory() as tmp:
+            exe = Path(tmp) / "spatial"
+            subprocess.run([
+                "c++", "-std=c++20", "-Wall", "-Wextra", "-Werror", "-I", root / "runtime",
+                root / "tests/spatial_audio.cpp", root / "runtime/SpatialAudio.cpp",
+                "-framework", "AudioToolbox", "-o", exe,
+            ], check=True)
+            subprocess.run([exe], check=True)
+
     @unittest.skipUnless(sys.platform == "darwin", "Requires AppKit")
     def test_renderer_preference_and_launch_overrides(self):
         root = Path(__file__).resolve().parents[1]
@@ -165,7 +177,8 @@ class EnhancedTests(unittest.TestCase):
             exe = Path(tmp) / f"renderer-{Path(tmp).name}"
             subprocess.run([
                 "c++", "-std=c++20", "-fobjc-arc", "-Wall", "-Wextra", "-Werror",
-                "-I", root / "runtime", root / "tests/renderer_options.mm", "-o", exe,
+                "-I", root / "runtime", root / "tests/renderer_options.mm",
+                root / "runtime/SpatialAudio.cpp", "-o", exe, "-framework", "AudioToolbox", "-framework", "CoreMotion",
                 "-framework", "AppKit", "-framework", "GameController", "-framework", "CoreGraphics",
                 "-framework", "CoreHaptics",
                 "-framework", "QuartzCore", "-framework", "Foundation",
