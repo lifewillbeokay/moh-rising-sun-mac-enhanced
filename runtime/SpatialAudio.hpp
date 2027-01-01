@@ -13,23 +13,36 @@ struct Block {
     struct Bus {
         Direction direction;
         bool used = false;
+        unsigned handle = ~0u;
+        float start = 1, gain = 1;
         std::array<int, Frames> left{}, right{};
     };
     std::array<Bus, Buses> buses;
     std::array<unsigned, layout::AXVoices> channels;
     unsigned routed = 0, audible = 0, elevated = 0, above = 0, below = 0, peak = 0;
-    bool prepare(const Sources &sources, Pose pose) {
+    Output output = Output::Headphones;
+    bool prepare(const Sources &sources, Pose pose, Output mode = Output::Headphones) {
+        output = mode;
         // One filter per driver channel. Preserve its history regardless of
         // AX list order, even when all the other voices start or stop.
-        for (auto &bus : buses)
+        for (auto &bus : buses) {
+            if (!bus.used)
+                bus.handle = ~0u;
             bus.used = false;
+        }
         channels.fill(Buses);
         unsigned count = 0;
         for (unsigned i = 0; i < sources.size(); ++i) {
             const auto &s = sources[i];
             if (s.present && !s.duplicate && s.channel < Buses) {
+                auto &bus = buses[s.channel];
+                bus.start = bus.handle == s.handle ? bus.gain : s.gain;
+                bus.handle = s.handle;
+                bus.gain = s.gain;
+                if (mode == Output::Stereo && bus.start == 1 && bus.gain == 1)
+                    continue;
                 channels[i] = s.channel;
-                buses[s.channel].direction = pose.apply(s.direction);
+                bus.direction = pose.apply(s.direction);
                 ++count;
             }
         }
@@ -49,6 +62,27 @@ struct Block {
         left = bus.left.data();
         right = bus.right.data();
         ++routed;
+    }
+    // Smooth changes between game ticks across a single AX block. The
+    // driver handle includes the voice generation, unlike the channel.
+    void fade() {
+        for (auto &bus : buses) {
+            if (!bus.used || (bus.start == 1 && bus.gain == 1))
+                continue;
+            for (unsigned j = 0; j < Frames; ++j) {
+                const float gain = std::lerp(bus.start, bus.gain, float(j + 1) / Frames);
+                bus.left[j] = int(std::lround(bus.left[j] * gain));
+                bus.right[j] = int(std::lround(bus.right[j] * gain));
+            }
+        }
+    }
+    void stereo(int *left, int *right) const {
+        for (const auto &bus : buses)
+            if (bus.used)
+                for (unsigned j = 0; j < Frames; ++j) {
+                    left[j] += bus.left[j];
+                    right[j] += bus.right[j];
+                }
     }
     template<class Mixer>
     bool mix(Mixer &mixer, int *left, int *right) {
@@ -83,14 +117,8 @@ struct Block {
             }
             return true;
         }
-        // Commit only a complete block. On failure restore the unaltered
-        // original contribution exactly once, including the stereo pan.
-        for (auto &bus : buses)
-            if (bus.used)
-                for (unsigned j = 0; j < Frames; ++j) {
-                    left[j] += bus.left[j];
-                    right[j] += bus.right[j];
-                }
+        // Restore the faded stereo contribution once if spatial rendering fails.
+        stereo(left, right);
         return false;
     }
     void finish(int *left, int *right);

@@ -23,7 +23,8 @@ and build tools. It contains no game data or ready-to-play app.
   pixels in movies and loading screens, hide idle ammo and compass displays
   or keep [fallen soldiers](docs/PersistentBodies.md) visible until the area unloads.
 - **[Audio](docs/Playing.md#audio).** Enhanced controls loud peaks during
-  firefights. With Spatial Audio on, hear where shots came from as you turn
+  firefights and fades nearby ambient sounds in and out as you move.
+  With Spatial Audio on, hear where shots came from as you turn
   or aim a mounted gun. Your own gun stays centered. Try stereo headphones
   on the Pearl Harbor deck. Compatible headphones also support head tracking.
 - **[Controls](docs/Playing.md#controls) and [saves](docs/Playing.md#quick-saves-and-slots).**

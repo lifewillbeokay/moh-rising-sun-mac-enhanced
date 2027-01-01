@@ -1,6 +1,6 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 #pragma once
-#include "Gunfire.hpp"
+#include "Ambient.hpp"
 #include <array>
 #include <numbers>
 #include <simd/simd.h>
@@ -57,10 +57,14 @@ constexpr unsigned VoiceSize = 140, DriverChannels = 48, AXVoices = 64;
 constexpr unsigned VPBs = 0x8042fa00, VPBSize = 0x22c, PBs = 0x426d00, PBSize = 244;
 }
 
+enum class Output { Stereo, Headphones };
+
 struct Source {
     unsigned channel = layout::DriverChannels;
     Direction direction;
     bool present = false, duplicate = false;
+    unsigned handle = 0;
+    float gain = 1;
 };
 using Sources = std::array<Source, layout::AXVoices>;
 
@@ -119,7 +123,7 @@ inline bool relativeToCamera(play::Memory m, unsigned player, simd_float3 origin
 }
 
 inline bool collect(play::Memory m, unsigned player, Sources &sources,
-                    const gunfire::History *history = nullptr) {
+                    const gunfire::History *history = nullptr, Output output = Output::Headphones) {
     using namespace layout;
     auto half = [&](unsigned addr) { return (m.word(addr & ~3u) >> ((addr & 2) ? 0 : 16)) & 65535; };
     auto byte = [&](unsigned addr) { return m.ram[addr - 0x80000000u]; };
@@ -158,6 +162,11 @@ inline bool collect(play::Memory m, unsigned player, Sources &sources,
             s.duplicate = true;
             continue;
         }
+        s = {channel, {}, true, false, handle};
+        if (emitter && m.word(emitter) == Position)
+            s.gain = ambient::gain(m, entry, player, emitter + 4);
+        if (output == Output::Stereo)
+            continue;
         const unsigned bearing = m.word(entry + 0x58);
         Direction d{int16_t(bearing) * (360.f / 65536.f), 0};
         if (!emitter && history && m.word(entry + 0x84) == gunfire::Callback) {
@@ -176,7 +185,7 @@ inline bool collect(play::Memory m, unsigned player, Sources &sources,
                     d.elevation = Degrees * std::atan2(delta.z, std::hypot(delta.x, delta.y));
             }
         }
-        s = {channel, d, true};
+        s.direction = d;
     }
     return node == sentinel;
 }

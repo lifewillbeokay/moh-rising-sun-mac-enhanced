@@ -9,7 +9,8 @@ SpatialMixer mixer;
 Block block;
 std::atomic<bool> broken{false};
 std::atomic<unsigned> generation{0}; // odd while enabled
-unsigned previous = 0, epoch = 0, frame = 0, blocks = 0;
+constexpr unsigned Inactive = ~0u;
+unsigned previous = Inactive, epoch = 0, frame = 0, blocks = 0;
 bool tail = false;
 std::mutex poseLock;
 gunfire::Pending pending; // CPU thread only
@@ -87,26 +88,30 @@ void gunfire::observe(play::Memory m, unsigned pc, unsigned lr, unsigned sp, uns
 
 Block *begin(unsigned char *ram, unsigned size) {
     const unsigned id = generation;
-    if (!(id & 1) || broken || !play::session || !ram || size < 0x1800000)
+    if (!play::session || !ram || size < 0x1800000) {
+        previous = Inactive;
         return nullptr;
+    }
+    const bool headphones = (id & 1) && !broken;
+    const auto output = headphones ? Output::Headphones : Output::Stereo;
     play::Memory m{ram};
     auto state = play::readState(m);
     const unsigned player = m.player(), restore = play::session->restoreEpoch;
     Sources sources{};
     gunfire::History snapshot;
-    {
+    if (headphones) {
         std::unique_lock lock(shotLock, std::try_to_lock);
         if (lock && history.context == gunfire::Context{player, restore, id, m.progress().level})
             snapshot = history;
     }
     if (!state.mission || !player || m.word(play::guest::Multiplayer) || m.word(play::guest::Coop) ||
-        m.leavingLevel() || m.letterboxed(player) || !collect(m, player, sources, &snapshot)) {
-        previous = 0;
+        m.leavingLevel() || m.letterboxed(player) || !collect(m, player, sources, &snapshot, output)) {
+        previous = Inactive;
         return nullptr;
     }
     const bool reset = id != previous || epoch != restore || state.logical - frame > 4;
     Pose pose;
-    {
+    if (headphones) {
         std::unique_lock lock(poseLock, std::try_to_lock);
         if (lock && head.active && Input::now() - updated < .25)
             pose = head;
@@ -114,24 +119,31 @@ Block *begin(unsigned char *ram, unsigned size) {
     // A final impulse can emerge in the next 5 ms pass. With no remaining
     // sources, route nothing and let silence() drain the last active filters
     // exactly once. Never carry their output across a discontinuity.
-    const bool drain = tail && !reset;
+    if (reset)
+        for (auto &bus : block.buses)
+            bus.used = false;
+    const bool drain = headphones && tail && !reset;
     tail = false;
-    if (!block.prepare(sources, pose) && !drain) {
-        previous = 0;
+    if (!block.prepare(sources, pose, output) && !drain) {
+        previous = Inactive;
         return nullptr;
     }
-    if (reset && !mixer.reset()) {
+    if (headphones && reset && !mixer.reset()) {
         broken = true;
         return nullptr;
     }
     frame = state.logical;
     epoch = restore;
     previous = id;
-    ++blocks;
+    if (headphones)
+        ++blocks;
     return &block;
 }
 
 void Block::finish(int *left, int *right) {
+    fade();
+    if (output == Output::Stereo)
+        return stereo(left, right);
     if (!mix(mixer, left, right))
         broken = true;
     else
