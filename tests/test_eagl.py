@@ -2,151 +2,68 @@
 
 import json
 import os
-from pathlib import Path
 import subprocess
 import sys
 import tempfile
 import unittest
+from pathlib import Path
 
 from scripts import verify_eagl as verify
-
-ROOT = Path(__file__).resolve().parents[1]
+from tests.native_fixture import METAL, ROOT, MetalFixture, case
 
 
 @unittest.skipUnless(sys.platform == "darwin", "Requires Metal")
-class EaglTests(unittest.TestCase):
-    @classmethod
-    def setUpClass(cls):
-        temp = tempfile.TemporaryDirectory()
-        cls.addClassCleanup(temp.cleanup)
-        cls.exe = Path(temp.name) / "eagl"
-        subprocess.run(["c++", "-std=c++20", "-O2", "-fobjc-arc", "-Wall", "-Wextra", "-Werror",
-                        "-I", ROOT / "runtime", "-framework", "Metal", "-framework", "Foundation",
-                        ROOT / "tests/eagl.mm", ROOT / "tests/eagl_transport.mm",
-                        ROOT / "apple/Eagl.mm", ROOT / "tests/eagl_scene.mm", "-o", cls.exe], check=True)
+class EaglTests(MetalFixture):
+    source = "eagl.mm"
+    flags = ("-O2", "-fobjc-arc", *METAL, ROOT / "tests/eagl_transport.mm",
+             ROOT / "apple/Eagl.mm", ROOT / "tests/eagl_scene.mm")
 
-    def exercise(self, mode, **options):
-        env = {k: v for k, v in os.environ.items() if not k.startswith("RISING_SUN_")}
-        result = subprocess.run([self.exe, mode], env=dict(env, **options))
-        if result.returncode == 77:
-            self.skipTest(f"No compatible Metal device for {mode}")
-        result.check_returncode()
-
-    def test_ammo_icons_match_reference_margins_across_aspects(self):
-        self.exercise("ammo-icons")
-
-    def test_ammo_digits_and_weapon_name_match_reference_across_aspects(self):
-        self.exercise("ammo-text")
-
-    def test_perspective_and_orthographic_pixel_center_on_both_axes(self):
-        self.exercise("pixel-centers")
-
-    def test_additive_particle_stays_bright_across_the_msaa_diagonal(self):
-        self.exercise("spark")
-
-    def test_transient_geometry_offsets_spill_fallback_and_slot_retirement(self):
-        self.exercise("streamed-geometry")
-
-    def test_additive_partial_coverage_inside_the_pixel_center(self):
-        self.exercise("additive-edges")
-
-    def test_sprite_sampling_preserves_the_shared_diagonal_and_partial_outer_edges(self):
-        self.exercise("sprite-sampling")
-
-    def test_msaa_edges_sample_inside_mesh_and_particle_triangles(self):
-        self.exercise("covered-texels")
-
-    def test_mip_selection_at_partially_covered_edges_preserves_bias(self):
-        self.exercise("mip-edges")
-
-    def test_reused_mesh_constant_sampler_and_texture_rebinding(self):
-        self.exercise("resource-bindings")
-
-    def test_multiple_depth_clears_preserve_color_and_msaa_edges(self):
-        self.exercise("depth-clears")
-
-    def test_particle_replay_frame_ownership_alpha_blending_depth_and_msaa(self):
-        self.exercise("particle-replay")
-
-    def test_filtered_particle_channels_match_general_material_across_subtexels(self):
-        self.exercise("filtered-channels")
-
-    def test_channel_and_fog_rounding_at_every_half_step(self):
-        self.exercise("rounding")
-
-    def test_particle_signed_uv_wrap_quantization_filtering_and_transparent_texels(self):
-        self.exercise("particle-coordinates")
-
-    def test_true_color_history_sampling_at_full_and_half_size_on_both_axes(self):
-        self.exercise("history-sampling")
-
-    def test_framebuffer_blur_history_msaa_ready_resize_disable_and_target_replacement(self):
-        self.exercise("history")
+    test_ammo_icons_match_reference_margins_across_aspects = case("ammo-icons")
+    test_ammo_digits_and_weapon_name_match_reference_across_aspects = case("ammo-text")
+    test_perspective_and_orthographic_pixel_center_on_both_axes = case("pixel-centers")
+    test_additive_particle_stays_bright_across_the_msaa_diagonal = case("spark")
+    test_transient_geometry_offsets_spill_fallback_and_slot_retirement = case("streamed-geometry")
+    test_additive_partial_coverage_inside_the_pixel_center = case("additive-edges")
+    test_sprite_sampling_preserves_the_shared_diagonal_and_partial_outer_edges = case("sprite-sampling")
+    test_msaa_edges_sample_inside_mesh_and_particle_triangles = case("covered-texels")
+    test_mip_selection_at_partially_covered_edges_preserves_bias = case("mip-edges")
+    test_reused_mesh_constant_sampler_and_texture_rebinding = case("resource-bindings")
+    test_multiple_depth_clears_preserve_color_and_msaa_edges = case("depth-clears")
+    test_particle_replay_frame_ownership_alpha_blending_depth_and_msaa = case("particle-replay")
+    test_filtered_particle_channels_match_general_material_across_subtexels = case("filtered-channels")
+    test_channel_and_fog_rounding_at_every_half_step = case("rounding")
+    test_particle_signed_uv_wrap_quantization_filtering_and_transparent_texels = case("particle-coordinates")
+    test_true_color_history_sampling_at_full_and_half_size_on_both_axes = case("history-sampling")
+    test_framebuffer_blur_history_msaa_ready_resize_disable_and_target_replacement = case("history")
 
     def test_isolation_requires_explicit_verify_unchanged_strip_lists_and_fresh_poses(self):
         for mode in ("verify", "off", "native"):
             self.exercise("isolate", RISING_SUN_EAGL=mode)
 
-    def test_state_writes_wait_for_reference_fifo_and_cancel_on_rewind(self):
-        self.exercise("deferred-save")
-
-    def test_vi_uses_exact_live_frame_and_rejects_stale_or_modified_images(self):
-        self.exercise("video-selection")
-
-    def test_scanout_excludes_partial_aliases_pending_writes_and_mixed_formats(self):
-        self.exercise("scanout-ranges")
-
-    def test_fifo_owner_across_breakpoints_invalid_scanout_and_reset(self):
-        self.exercise("fifo")
-
-    def test_direct_mesh_reuse_has_no_pending_reference_draw(self):
-        self.exercise("direct-geometry")
-
-    def test_world_point_light_slots_attenuation_and_metal_result(self):
-        self.exercise("world-lighting")
-
-    def test_soldiers_keep_one_palette_when_submission_order_or_visibility_changes(self):
-        self.exercise("moving-actors")
-
-    def test_vehicle_strips_share_the_instance_transform_and_teleport_guard(self):
-        self.exercise("moving-vehicles")
-
-    def test_billboard_identity_survives_particle_expiry_and_emitter_motion(self):
-        self.exercise("moving-particles")
-
-    def test_tracers_only_follow_unique_forward_paths(self):
-        self.exercise("moving-tracers")
-
-    def test_effect_streams_render_separate_and_paired_views_without_changing_final_pixels(self):
-        self.exercise("effect-views")
-
-    def test_shared_skin_palette_reordered_actors_and_joint_discontinuity(self):
-        self.exercise("actor-owner")
-
-    def test_bounded_skin_and_equipment_interpolate_as_one_actor(self):
-        self.exercise("bounded-skin")
-
-    def test_frozen_skin_survives_unlink_until_stream_eviction(self):
-        self.exercise("bodies", RISING_SUN_PERSISTENT_BODIES="1")
+    test_state_writes_wait_for_reference_fifo_and_cancel_on_rewind = case("deferred-save")
+    test_vi_uses_exact_live_frame_and_rejects_stale_or_modified_images = case("video-selection")
+    test_scanout_excludes_partial_aliases_pending_writes_and_mixed_formats = case("scanout-ranges")
+    test_fifo_owner_across_breakpoints_invalid_scanout_and_reset = case("fifo")
+    test_direct_mesh_reuse_has_no_pending_reference_draw = case("direct-geometry")
+    test_world_point_light_slots_attenuation_and_metal_result = case("world-lighting")
+    test_soldiers_keep_one_palette_when_submission_order_or_visibility_changes = case("moving-actors")
+    test_vehicle_strips_share_the_instance_transform_and_teleport_guard = case("moving-vehicles")
+    test_billboard_identity_survives_particle_expiry_and_emitter_motion = case("moving-particles")
+    test_tracers_only_follow_unique_forward_paths = case("moving-tracers")
+    test_effect_streams_render_separate_and_paired_views_without_changing_final_pixels = case("effect-views")
+    test_shared_skin_palette_reordered_actors_and_joint_discontinuity = case("actor-owner")
+    test_bounded_skin_and_equipment_interpolate_as_one_actor = case("bounded-skin")
+    test_frozen_skin_survives_unlink_until_stream_eviction = case("bodies", RISING_SUN_PERSISTENT_BODIES="1")
 
     def test_synthetic_overdraw_and_adaptive_recovery(self):
         options = {"RISING_SUN_STRESS_4X": "1"} if os.getenv("RISING_SUN_STRESS_4X") == "1" else {}
         self.exercise("stress", **options)
 
-    def test_actor_slots_lens_orthographic_discontinuities_and_gpu_budget(self):
-        self.exercise("view-history")
-
-    def test_fresh_look_world_pixels_consumption_midpoint_and_guards(self):
-        self.exercise("fresh-look", RISING_SUN_EAGL="direct")
-
-    def test_60_90_120_hz_native_views_and_unchanged_final_resolve(self):
-        self.exercise("native-views")
-
-    def test_adaptive_both_poses_resolve_at_selected_size_and_keep_msaa(self):
-        self.exercise("fitted-views")
-
-    def test_paired_msaa_preserves_independent_occlusion_alpha_and_depth(self):
-        self.exercise("paired-views")
+    test_actor_slots_lens_orthographic_discontinuities_and_gpu_budget = case("view-history")
+    test_fresh_look_world_pixels_consumption_midpoint_and_guards = case("fresh-look", RISING_SUN_EAGL="direct")
+    test_60_90_120_hz_native_views_and_unchanged_final_resolve = case("native-views")
+    test_adaptive_both_poses_resolve_at_selected_size_and_keep_msaa = case("fitted-views")
+    test_paired_msaa_preserves_independent_occlusion_alpha_and_depth = case("paired-views")
 
     def test_gpu_timing_requires_offscreen_and_preserves_resolves(self):
         env = {k: v for k, v in os.environ.items() if not k.startswith("RISING_SUN_")}
@@ -167,47 +84,20 @@ class EaglTests(unittest.TestCase):
                              [1, 1, 1, 2, 2, 2, 3, 3, 3])
             self.assertTrue(all(r["gpu_us"] > 0 for r in rows))
 
-    def test_exchanged_metal_outputs_keep_locked_image_across_wraps_and_teardown(self):
-        self.exercise("transfer")
-
-    def test_pause_transition_publishes_delayed_copies_and_their_views_in_order(self):
-        self.exercise("delayed-copies")
-
-    def test_scroll_history_rejects_stops_wraps_cuts_swaps_and_hud(self):
-        self.exercise("scroll-history")
-
-    def test_scrolling_texture_midpoint_matches_separate_pass_with_static_camera(self):
-        self.exercise("scroll-pixels")
-
-    def test_recycled_metal_outputs_wait_for_last_reader_and_preserve_msaa_pixels(self):
-        self.exercise("recycle")
-
-    def test_continuous_private_targets_frame_boundaries_and_restore(self):
-        self.exercise("stream")
-
-    def test_generated_environment_uvs_and_rigid_camera_light(self):
-        self.exercise("environment-fade")
-
-    def test_color_strips_origin_and_cached_lighting(self):
-        self.exercise("colors")
-
-    def test_live_sprites_world_compass_panel_and_flash(self):
-        self.exercise("sprites")
-
-    def test_fogged_particles_keep_diagonal_and_obey_alpha_test(self):
-        self.exercise("fog-particles")
-
-    def test_pre_gx_particle_corners_rounding_tint_uvs_and_bad_inputs(self):
-        self.exercise("particle-inputs")
-
-    def test_particle_store_sites_and_every_byte_across_wrapped_gather_lines(self):
-        self.exercise("particle-packets")
-
-    def test_particle_geometry_array_and_mixed_indices(self):
-        self.exercise("particle-geometry")
-
-    def test_positioned_glyphs_palette_and_unscaled_tint(self):
-        self.exercise("glyphs")
+    test_exchanged_metal_outputs_keep_locked_image_across_wraps_and_teardown = case("transfer")
+    test_pause_transition_publishes_delayed_copies_and_their_views_in_order = case("delayed-copies")
+    test_scroll_history_rejects_stops_wraps_cuts_swaps_and_hud = case("scroll-history")
+    test_scrolling_texture_midpoint_matches_separate_pass_with_static_camera = case("scroll-pixels")
+    test_recycled_metal_outputs_wait_for_last_reader_and_preserve_msaa_pixels = case("recycle")
+    test_continuous_private_targets_frame_boundaries_and_restore = case("stream")
+    test_generated_environment_uvs_and_rigid_camera_light = case("environment-fade")
+    test_color_strips_origin_and_cached_lighting = case("colors")
+    test_live_sprites_world_compass_panel_and_flash = case("sprites")
+    test_fogged_particles_keep_diagonal_and_obey_alpha_test = case("fog-particles")
+    test_pre_gx_particle_corners_rounding_tint_uvs_and_bad_inputs = case("particle-inputs")
+    test_particle_store_sites_and_every_byte_across_wrapped_gather_lines = case("particle-packets")
+    test_particle_geometry_array_and_mixed_indices = case("particle-geometry")
+    test_positioned_glyphs_palette_and_unscaled_tint = case("glyphs")
 
     def test_opt_in_and_reference_switches(self):
         self.exercise("off")
@@ -217,11 +107,8 @@ class EaglTests(unittest.TestCase):
         self.exercise("off", RISING_SUN_EAGL="native", RISING_SUN_NO_NATIVE_RENDERER="1")
         self.exercise("off", RISING_SUN_EAGL="verify", RISING_SUN_NO_NATIVE_GEOMETRY="1")
 
-    def test_live_framebuffer_matches_scale_for_every_aspect_and_sample_count(self):
-        self.exercise("live-dimensions")
-
-    def test_live_preparation_keeps_reference_until_matching_target_ready(self):
-        self.exercise("prepare-live")
+    test_live_framebuffer_matches_scale_for_every_aspect_and_sample_count = case("live-dimensions")
+    test_live_preparation_keeps_reference_until_matching_target_ready = case("prepare-live")
 
     def test_direct_play_uses_boundaries_without_capture_or_profile_settings(self):
         self.exercise("direct", RISING_SUN_EAGL="direct")
@@ -236,54 +123,44 @@ class EaglTests(unittest.TestCase):
         self.exercise("verify", RISING_SUN_EAGL="verify", **opts)
         self.exercise("off", **opts)
 
-    def test_world_mesh_attributes_strip_boundaries_and_cycles(self):
-        self.exercise("convert")
-
-    def test_reject_bad_addresses_arrays_commands_and_lengths(self):
-        self.exercise("reject")
-
-    def test_byte_budget_evicts_and_resets(self):
-        self.exercise("pressure")
-
-    def test_content_reuse_restore_rewind_and_expiry(self):
-        self.exercise("cache")
-
-    def test_mixed_index_widths_and_skip_sentinels(self):
-        self.exercise("mixed")
-
-    def test_multiple_instances_and_queue_overflow(self):
-        self.exercise("instances")
-
-    def test_field_boundary_retains_unconsumed_instances_and_expires_stale_poses(self):
-        self.exercise("field")
+    test_world_mesh_attributes_strip_boundaries_and_cycles = case("convert")
+    test_reject_bad_addresses_arrays_commands_and_lengths = case("reject")
+    test_byte_budget_evicts_and_resets = case("pressure")
+    test_content_reuse_restore_rewind_and_expiry = case("cache")
+    test_mixed_index_widths_and_skip_sentinels = case("mixed")
+    test_multiple_instances_and_queue_overflow = case("instances")
+    test_field_boundary_retains_unconsumed_instances_and_expires_stale_poses = case("field")
 
     def test_static_material_dispatch_and_missing_reference_list_detection(self):
         for mode in ("off", "verify", "native"):
             self.exercise("static-materials", RISING_SUN_EAGL=mode)
 
-    def test_native_transforms_camera_and_material_guards(self):
-        self.exercise("materials")
-
-    def test_mips_palettes_and_tile_formats(self):
-        self.exercise("textures")
-
-    def test_particle_observer_keeps_pending_interrupt_but_rejects_faulted_stores(self):
-        self.exercise("particle-interrupt")
-
-    def test_particle_batches_winding_additive_blending_and_per_emitter_fog(self):
-        self.exercise("quad")
-
-    def test_actor_bone_weights_matrix_selection_and_lighting(self):
-        self.exercise("actors")
-
-    def test_metal_depth_clear_msaa_palette_reuse_and_alpha(self):
-        self.exercise("surface")
-
-    def test_direct_metal_draw_after_source_release(self):
-        self.exercise("metal")
+    test_native_transforms_camera_and_material_guards = case("materials")
+    test_mips_palettes_and_tile_formats = case("textures")
+    test_particle_observer_keeps_pending_interrupt_but_rejects_faulted_stores = case("particle-interrupt")
+    test_particle_batches_winding_additive_blending_and_per_emitter_fog = case("quad")
+    test_actor_bone_weights_matrix_selection_and_lighting = case("actors")
+    test_metal_depth_clear_msaa_palette_reuse_and_alpha = case("surface")
+    test_direct_metal_draw_after_source_release = case("metal")
 
 
 class ReplayTests(unittest.TestCase):
+    def test_replay_modes_and_probe_dependencies(self) -> None:
+        parser = verify.arguments()
+        args = parser.parse_args(["--profile-pairs"])
+        self.assertEqual(verify.replay_plan(args), verify.Interval("verify", verify.Stage.PROFILE_PAIRS, None))
+        self.assertTrue(args.continuous and args.isolated and args.direct and args.views)
+        args = parser.parse_args(["--save-handoff"])
+        self.assertEqual(verify.replay_plan(args), verify.Interval("verify", verify.Stage.DIRECT, "save"))
+        self.assertEqual(args.names, ["deck-combat"])
+        self.assertEqual(verify.replay_plan(parser.parse_args(["--play", "--sustain"])),
+                         verify.Play("native", False, True, True))
+        self.assertEqual(verify.replay_plan(parser.parse_args(["--present"])), verify.Present(False))
+        for flags in (["--play", "--views"], ["--strict", "--present"], ["--save-handoff", "--views"],
+                      ["--blur-handoff", "--profile-pairs"], ["--mode", "native", "--continuous"]):
+            with self.subTest(flags=flags), self.assertRaises(ValueError):
+                verify.replay_plan(parser.parse_args(flags))
+
     def test_direct_boot_requires_takeover_without_missed_draws(self):
         log = "[eagl-live] begin=1 update=6 checked=2 width=1920 height=1344 samples=1"
         frame = ("[eagl-play] update=8 submitted=1 registered=1 draws=3 views=0 moving=0 bridged=0 errors=0 "
@@ -812,13 +689,14 @@ class ReplayTests(unittest.TestCase):
                 folder.mkdir(parents=True)
                 for name in ("resolved", "scene-10", "output-162", "output-163", "middle-163"):
                     im.save(folder / f"{name}.png")
-            data = dict(isolated=dict(first=140, end=230, completed=90, views=89),
-                        presentation={163: {}}, intermediate={163: {}}, world_only={10: {}})
-            report = dict(direct=True, views=True, present=False, blur_handoff=False,
-                          results={current.name: data})
-            def save():
+            isolated = dict(first=140, end=230, completed=90, views=89)
+            data = dict(isolated=isolated, presentation={163: {}}, intermediate={163: {}}, world_only={10: {}})
+
+            def save(run):
+                report = dict(direct=True, views=True, present=False, blur_handoff=False, results={current.name: run})
                 (baseline / "report.json").write_text(json.dumps(report))
-            save()
+
+            save(data)
             frames = verify.compare_native(baseline, current, data)
             self.assertEqual(len(frames), 5)
             self.assertFalse(verify.rgb_failures(frames, True))
@@ -827,14 +705,13 @@ class ReplayTests(unittest.TestCase):
             checks = verify.compare_native(baseline, current, data)
             self.assertEqual(verify.rgb_failures(checks, True), ["middle-163.png"])
             for changed in (dict(intermediate={164: {}}),
-                            dict(isolated=dict(data["isolated"], views=88))):
+                            dict(isolated=dict(isolated, views=88))):
                 with self.assertRaises(ValueError):
                     verify.compare_native(baseline, current, dict(data, **changed))
             (runs[0] / "output-162.png").unlink()
             with self.assertRaises(FileNotFoundError):
                 verify.compare_native(baseline, current, data)
-            data["error"] = "bad reference"
-            save()
+            save(dict(data, error="bad reference"))
             with self.assertRaises(ValueError):
                 verify.compare_native(baseline, current, data)
 
@@ -883,7 +760,8 @@ class ReplayTests(unittest.TestCase):
                          dict(us=350000, previous=11, previous_middle=False,
                               update=12, middle=False, wall_us=351215, cpu_us=14495))
         gap = verify.display_gaps(log, 11, 12)["longest_display_gap"]
-        self.assertEqual((gap["us"], gap["previous_middle"], gap["cpu_us"]), (34000, True, None))
+        self.assertEqual(gap, dict(us=34000, previous=11, previous_middle=True,
+                                   update=11, middle=False, wall_us=None, cpu_us=None))
         self.assertIsNone(verify.display_gaps(log, 12, 13)["longest_display_gap"])
 
     def test_offscreen_views_must_differ_from_both_endpoints(self):
@@ -912,7 +790,9 @@ class ReplayTests(unittest.TestCase):
                "[shown] update=13 middle=0 us=1066666\n"
                "[shown] update=14 middle=0 us=0")
         row = dict(first=9, end=13, completed=3)
-        self.assertAlmostEqual(verify.display_sample(log, row)["presented_fps"], 30, places=3)
+        fps = verify.display_sample(log, row)["presented_fps"]
+        assert fps is not None
+        self.assertAlmostEqual(fps, 30, places=3)
         for bad in (log.replace("1033333", "0"), log.replace("1033333", "1000000"),
                     log.replace("update=12", "update=13"),
                     log.replace("update=11 middle=0", "update=11 middle=1")):
@@ -935,7 +815,9 @@ class ReplayTests(unittest.TestCase):
         self.assertNotIn("sustained", result)
         self.assertEqual(result["unverified_display"]["dropped"], 1)
         self.assertEqual(result["unverified_display"]["composed_unshown"], 1)
-        self.assertEqual(result["unverified_display"]["longest_display_gap"]["update"], 12)
+        self.assertEqual(result["unverified_display"]["longest_display_gap"],
+                         dict(us=33333, previous=11, previous_middle=False, update=12,
+                              middle=False, wall_us=None, cpu_us=None))
         self.assertEqual(result["unverified_display"]["middle"], 0)
         self.assertEqual(result["metrics"]["fps"], 30)
 

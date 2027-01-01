@@ -1,16 +1,22 @@
 """Enhanced input and benchmark checks without game data."""
 
 import os
-from pathlib import Path
 import subprocess
 import sys
 import tempfile
 import unittest
+from pathlib import Path
 
 from scripts.smoke import (
-    check_budget_transition, check_features, check_media, measure_deck,
-    measure_speed, require_enhanced, require_pacing,
+    check_budget_transition,
+    check_features,
+    check_media,
+    measure_deck,
+    measure_speed,
+    require_enhanced,
+    require_pacing,
 )
+from tests.native_fixture import ROOT, fixture
 
 
 class EnhancedTests(unittest.TestCase):
@@ -135,69 +141,36 @@ class EnhancedTests(unittest.TestCase):
             with self.assertRaises(ValueError):
                 require_pacing({**metrics, "gaps100": 1})
 
-    def test_input(self):
-        with tempfile.TemporaryDirectory() as tmp:
-            exe = Path(tmp) / "controls"
-            src = Path(__file__).with_name("enhanced.cpp")
-            subprocess.run(
-                ["c++", "-std=c++17", "-Wall", "-Wextra", "-Werror", src, "-o", exe], check=True
-            )
-            subprocess.run([exe], check=True)
+    def test_input(self) -> None:
+        subprocess.run([fixture(self, "enhanced.cpp")], check=True)
 
     @unittest.skipUnless(sys.platform == "darwin", "Requires AppKit")
-    def test_controller_haptics_without_hardware(self):
-        root = Path(__file__).resolve().parents[1]
-        with tempfile.TemporaryDirectory() as tmp:
-            exe = Path(tmp) / "rumble"
-            subprocess.run([
-                "c++", "-std=c++20", "-fobjc-arc", "-Wall", "-Wextra", "-Werror",
-                "-I", root / "runtime", root / "tests/rumble.mm", "-o", exe,
-                "-framework", "Foundation", "-framework", "GameController", "-framework", "CoreHaptics",
-            ], check=True)
-            subprocess.run([exe], check=True)
+    def test_controller_haptics_without_hardware(self) -> None:
+        exe = fixture(self, "rumble.mm", "-fobjc-arc", "-framework", "Foundation",
+                      "-framework", "GameController", "-framework", "CoreHaptics", standard=20)
+        subprocess.run([exe], check=True)
 
-    def test_audio_output_levels_and_buffering(self):
-        root = Path(__file__).resolve().parents[1]
-        with tempfile.TemporaryDirectory() as tmp:
-            exe = Path(tmp) / "audio_output"
-            subprocess.run([
-                "c++", "-std=c++20", "-Wall", "-Wextra", "-Werror", "-I", root / "runtime",
-                root / "tests/audio_output.cpp", "-o", exe,
-            ], check=True)
-            subprocess.run([exe], check=True)
+    def test_audio_output_levels_and_buffering(self) -> None:
+        subprocess.run([fixture(self, "audio_output.cpp", standard=20)], check=True)
 
     @unittest.skipUnless(sys.platform == "darwin", "Requires Apple Spatial Mixer")
-    def test_headphone_audio_without_hardware(self):
-        root = Path(__file__).resolve().parents[1]
-        with tempfile.TemporaryDirectory() as tmp:
-            exe = Path(tmp) / "spatial"
-            subprocess.run([
-                "c++", "-std=c++20", "-Wall", "-Wextra", "-Werror", "-I", root / "runtime",
-                root / "tests/spatial_audio.cpp", root / "runtime/SpatialAudio.cpp",
-                "-framework", "AudioToolbox", "-o", exe,
-            ], check=True)
-            subprocess.run([exe], check=True)
+    def test_headphone_audio_without_hardware(self) -> None:
+        exe = fixture(self, "spatial_audio.cpp", ROOT / "runtime/SpatialAudio.cpp",
+                      "-framework", "AudioToolbox", standard=20)
+        subprocess.run([exe], check=True)
 
     @unittest.skipUnless(sys.platform == "darwin", "Requires AppKit")
-    def test_renderer_preference_and_launch_overrides(self):
-        root = Path(__file__).resolve().parents[1]
+    def test_renderer_preference_and_launch_overrides(self) -> None:
+        exe = fixture(self, "renderer_options.mm", "-fobjc-arc", ROOT / "runtime/SpatialAudio.cpp",
+                      "-framework", "AudioToolbox", "-framework", "CoreMotion", "-framework", "AppKit",
+                      "-framework", "GameController", "-framework", "CoreGraphics", "-framework", "CoreHaptics",
+                      "-framework", "QuartzCore", "-framework", "Foundation", standard=20)
         env = {k: v for k, v in os.environ.items() if not k.startswith("RISING_SUN_")}
-        with tempfile.TemporaryDirectory() as tmp:
-            # Use a unique command name to isolate NSUserDefaults from the game.
-            exe = Path(tmp) / f"renderer-{Path(tmp).name}"
-            subprocess.run([
-                "c++", "-std=c++20", "-fobjc-arc", "-Wall", "-Wextra", "-Werror",
-                "-I", root / "runtime", root / "tests/renderer_options.mm",
-                root / "runtime/SpatialAudio.cpp", "-o", exe, "-framework", "AudioToolbox", "-framework", "CoreMotion",
-                "-framework", "AppKit", "-framework", "GameController", "-framework", "CoreGraphics",
-                "-framework", "CoreHaptics",
-                "-framework", "QuartzCore", "-framework", "Foundation",
-            ], check=True)
-            subprocess.run([exe, "direct"], env=env, check=True)
-            for flag in ("RISING_SUN_EAGL", "RISING_SUN_NO_NATIVE_RENDERER", "RISING_SUN_NO_NATIVE_GEOMETRY"):
-                with self.subTest(flag=flag):
-                    subprocess.run([exe, "off"], env={**env, flag: "off" if flag == "RISING_SUN_EAGL" else "1"},
-                                   check=True)
+        subprocess.run([exe, "direct"], env=env, check=True)
+        for flag, value in (("RISING_SUN_EAGL", "off"), ("RISING_SUN_NO_NATIVE_RENDERER", "1"),
+                            ("RISING_SUN_NO_NATIVE_GEOMETRY", "1")):
+            with self.subTest(flag=flag):
+                subprocess.run([exe, "off"], env={**env, flag: value}, check=True)
 
     def test_fixed_scale_counter_and_input(self):
         log = """[enhanced] window=1 gamepad=1 snapshot=1

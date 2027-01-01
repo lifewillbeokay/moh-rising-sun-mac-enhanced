@@ -8,10 +8,9 @@ namespace enhanced::eagl::immediate {
 // The font driver receives its own batch directly in r3, r4 and r5.
 constexpr unsigned MshColor = 0x801c6dbc, ParticleGeometry = 0x801d951c;
 constexpr unsigned Gouraud = 0x801d80b4, Textured = 0x801d8ac0, Font = 0x801e519c;
-constexpr bool method(unsigned pc) {
-    return pc == CptColor || pc == MshColor || pc == Gouraud || pc == Textured ||
-           pc == ParticleGeometry || pc == Font;
-}
+constexpr bool colorMethod(unsigned pc) { return pc == CptColor || pc == MshColor; }
+constexpr bool arrayMethod(unsigned pc) { return pc == Gouraud || pc == Textured || pc == ParticleGeometry; }
+constexpr bool method(unsigned pc) { return colorMethod(pc) || arrayMethod(pc) || pc == Font; }
 constexpr Matrix Identity{1, 0, 0, 0, 0, 1, 0, 0, 0, 0, 1, 0};
 
 inline bool solid(play::Memory m, Bytes ram, unsigned sp, unsigned pc, Draw &draw, Mesh &mesh,
@@ -431,21 +430,21 @@ template<class System> void capture(System *system, unsigned pc) {
     Skeleton light{};
     PointLights points{};
     const bool valid = pc == Font ? text(m, *s, r[3], r[4], r[5], draw, mesh) :
-        pc == MshColor || pc == CptColor ? solid(m, ram, r[1], pc, draw, mesh, light, points) :
+        colorMethod(pc) ? solid(m, ram, r[1], pc, draw, mesh, light, points) :
         pc == ParticleGeometry ? particleGeometry(m, *s, r[1], draw, mesh) :
         arrays(m, *s, r[1], pc, draw, mesh);
-    if (valid && pc == Textured && !draw.orthographic && mesh.vertices == 4) {
+    if (!valid) {
+        rejectImmediate(*cache->scene);
+        return;
+    }
+    if (pc == Textured && !draw.orthographic && mesh.vertices == 4) {
         const auto record = r[1] + PCodeStackOffset;
         draw.motionOwner = tracerOwner(m, m.word(record + offsetof(guest::PCode, parameters)));
     }
-    if (valid && pc == MshColor)
+    if (pc == MshColor)
         modelIdentity(m, r[1], r[27], draw);
-    if (!valid)
-        rejectImmediate(*cache->scene);
-    else if (encode(*cache->scene, mesh, draw, ram,
-                    pc == MshColor && draw.block == 4 ? &light : nullptr,
-                    pointMaterial(draw) ? &points : nullptr) &&
-             cache->fifo.active && draw.orthographic && s->wide) {
+    if (encode(*cache->scene, mesh, draw, ram, pc == MshColor && draw.block == 4 ? &light : nullptr,
+               pointMaterial(draw) ? &points : nullptr) && cache->fifo.active && draw.orthographic && s->wide) {
         // The reference projection hook never runs during decoder bypass.
         // Record the actual widened sprite or glyph only after submission.
         play::mark(*s, play::Ortho);

@@ -2,11 +2,12 @@
 """Muted, offscreen campaign checks. Use trusted private checkpoints only."""
 
 import argparse
+from collections.abc import Sequence
 import hashlib
 import json
-from pathlib import Path
 import subprocess
 import tempfile
+from pathlib import Path
 
 if __package__:
     from . import performance as perf
@@ -19,11 +20,11 @@ FIELDS = ("update", "timer", "shots", "ammo", "buttons", "sticks", "pressure",
           "moving", "cover", "decisions", "positions")
 
 
-def trace(log, case, ratio, seed):
+def trace(log: str, case: perf.Checkpoint, ratio: int, seed: int) -> list[list[int]]:
     game = perf.records(log, "scenario", case)
     actors = perf.records(log, "campaign", case)
     rows = []
-    for player, scene in zip(game, actors):
+    for player, scene in zip(game, actors, strict=True):
         n = player["update"]
         if (scene["valid"] != 1 or scene["seed"] != seed or scene["ratio"] != ratio
                 or player["map"] != 1 or player["level"] != perf.LEVELS[case["mission"] - 1]
@@ -41,18 +42,21 @@ def trace(log, case, ratio, seed):
     return rows
 
 
-def fingerprint(rows):
+Trace = Sequence[Sequence[int]]
+
+
+def fingerprint(rows: Trace | Sequence[Trace]) -> str:
     return hashlib.sha256(json.dumps(rows, separators=(",", ":")).encode()).hexdigest()
 
 
-def compare(expected, actual):
+def compare(expected: list[list[int]], actual: list[list[int]]) -> str | None:
     if len(expected) != len(actual):
         raise ValueError("Different replay lengths")
-    for a, b in zip(expected, actual):
+    for a, b in zip(expected, actual, strict=True):
         if a != b:
             if len(a) != len(FIELDS) or len(b) != len(FIELDS):
                 raise ValueError("Bad trace schema")
-            changed = [f"{k} {old} -> {new}" for k, old, new in zip(FIELDS, a, b) if old != new]
+            changed = [f"{k} {old} -> {new}" for k, old, new in zip(FIELDS, a, b, strict=True) if old != new]
             return f"update {b[0]}, " + ", ".join(changed)
     return None
 
@@ -67,22 +71,23 @@ def replay(case, ratio, seed, binary, directory, direct=False):
     return trace(log, case, ratio, seed)
 
 
-def plan(case, seed, updates):
+def plan(case: perf.Checkpoint, seed: int, updates: int | None) -> perf.Checkpoint:
     if updates and case["start"] + updates - 1 > case["end"]:
         raise ValueError("Requested window exceeds checkpoint")
-    return dict(case, settings=dict(case["settings"], budget=perf.smoke.PERFORMANCE_CPU),
-                end=case["start"] + updates - 1 if updates else case["end"],
-                input="action-v1" if seed else case["input"])
+    return {**case, "settings": {**case["settings"], "budget": perf.smoke.PERFORMANCE_CPU},
+            "end": case["start"] + updates - 1 if updates else case["end"],
+            "input": "action-v1" if seed else case["input"]}
 
 
-def run(args):
+def run(args: argparse.Namespace) -> int:
     cases = perf.library(perf.LIBRARY, args.names)
     if args.all_missions and {c["mission"] for c in cases} != set(range(1, len(perf.MISSIONS) + 1)):
         raise ValueError("Provide one or more checkpoints for each mission")
     baseline = json.loads(args.compare.read_text()) if args.compare else None
     out = Path(tempfile.mkdtemp(dir=perf.BUILD, prefix="campaign-"))
     print(out, flush=True)
-    report = dict(version=1, fields=list(FIELDS), seed=args.seed, direct=args.direct, runs={})
+    runs = {}
+    report = dict(version=1, fields=list(FIELDS), seed=args.seed, direct=args.direct, runs=runs)
     failed = False
     for original in cases:
         case = plan(original, args.seed, args.updates)
@@ -92,16 +97,17 @@ def run(args):
             key = f"{case['name']}-{ratio}"
             directory = out / key
             directory.mkdir()
-            result = dict(case=case, aspect=aspect, errors=[])
-            report["runs"][key] = result
+            errors: list[str] = []
+            result = dict(case=case, aspect=aspect, errors=errors)
+            runs[key] = result
             try:
                 rows = replay(case, ratio, args.seed, args.binary, directory, args.direct)
-                result.update(rows=rows, digest=fingerprint(rows))
+                runs[key] = dict(result, rows=rows, digest=fingerprint(rows))
                 if reference is None:
                     reference = rows
                 mismatch = compare(reference, rows)
                 if mismatch:
-                    result["errors"].append(f"versus {args.aspects[0]} at {mismatch}")
+                    errors.append(f"versus {args.aspects[0]} at {mismatch}")
                 if baseline is not None:
                     expected = baseline["runs"][key]
                     if (baseline["version"] != 1 or baseline["fields"] != list(FIELDS)
@@ -111,11 +117,11 @@ def run(args):
                         raise ValueError("Unusable baseline or different replay plan")
                     mismatch = compare(expected["rows"], rows)
                     if mismatch:
-                        result["errors"].append(f"versus baseline at {mismatch}")
+                        errors.append(f"versus baseline at {mismatch}")
             except (OSError, ValueError, KeyError, subprocess.SubprocessError) as exc:
-                result["errors"].append(str(exc))
-            failed |= bool(result["errors"])
-            print(key, " | ".join(result["errors"]) or "match", flush=True)
+                errors.append(str(exc))
+            failed |= bool(errors)
+            print(key, " | ".join(errors) or "match", flush=True)
             (out / "report.json").write_text(json.dumps(report) + "\n")
     return int(failed)
 

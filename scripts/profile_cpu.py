@@ -16,10 +16,10 @@ else:
     import performance as perf
 
 
-def self_samples(report):
+def self_samples(report: str) -> Counter[str]:
     """Subtract immediate children only. Don't count idle helper threads or ancestors."""
-    counts = Counter()
-    stack = []
+    counts: Counter[str] = Counter()
+    stack: list[tuple[str, int]] = []
     total = 0
     for line in report.splitlines():
         if not total:
@@ -41,10 +41,11 @@ def self_samples(report):
             parent, remaining = stack.pop()
             counts[parent] += remaining
         if stack:
-            stack[-1][1] -= hits
-            if stack[-1][1] < 0:
+            parent, remaining = stack[-1]
+            if remaining < hits:
                 raise ValueError("Child counts exceed parent in sample call graph")
-        stack.append([symbol, hits])
+            stack[-1] = parent, remaining - hits
+        stack.append((symbol, hits))
     for symbol, remaining in stack:
         counts[symbol] += remaining
     if not total or sum(counts.values()) != total:
@@ -52,7 +53,7 @@ def self_samples(report):
     return +counts
 
 
-def capture(process, directory, case):
+def capture(process: subprocess.Popen, directory: Path, case: perf.Window) -> None:
     """Wait for warm-up to end, then sample the replay PID, never an interactive game."""
     marker = f"[timing] update={case['start']} "
     deadline = time.monotonic() + 60
@@ -67,7 +68,7 @@ def capture(process, directory, case):
     raise ValueError(f"Replay did not reach update {case['start']}")
 
 
-def main():
+def main() -> None:
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("names", nargs="*", help="Default to every registered checkpoint")
     parser.add_argument("--binary", type=Path, default=perf.BINARY)
@@ -77,7 +78,8 @@ def main():
     if args.all_missions and len({c["mission"] for c in cases}) != len(perf.MISSIONS):
         parser.error("Register a checkpoint in each of the nine missions first")
     root = Path(tempfile.mkdtemp(prefix="cpu-", dir=perf.BUILD))
-    report = dict(binary_sha256=perf.digest(args.binary), scenes={})
+    binary_sha256 = perf.digest(args.binary)
+    scenes = {}
     totals = Counter()
     print("Profile", root, flush=True)
     for case in cases:
@@ -89,9 +91,9 @@ def main():
         perf.smoke.check(log, directory.rglob("enhanced-gameplay*.png"))
         perf.measure(log, case)  # Require continuous in-mission evidence, discard sampled timings.
         counts = self_samples((directory / "sample.txt").read_text(errors="replace"))
-        report["scenes"][name] = dict(case=case, samples=dict(counts.most_common()))
+        scenes[name] = dict(case=case, samples=dict(counts.most_common()))
         totals.update(counts)
-        report["total"] = dict(totals.most_common())
+        report = dict(binary_sha256=binary_sha256, scenes=scenes, total=dict(totals.most_common()))
         (root / "profile.json").write_text(json.dumps(report, indent=2) + "\n")
         print(name, sum(counts.values()), "samples", flush=True)
     for symbol, hits in totals.most_common(25):

@@ -4,10 +4,12 @@
 import argparse
 import json
 import math
-from pathlib import Path
 import re
 import subprocess
 import tempfile
+from itertools import pairwise
+from pathlib import Path
+from typing import TypedDict
 
 if __package__:
     from . import performance as perf
@@ -32,7 +34,28 @@ def switches(stage):
     return env
 
 
-def presentation(log, case):
+class Presentation(TypedDict):
+    presented_fps: float | None
+    scene_draws: int
+    worker_draws: int
+    scene_poses: int
+    presented: int
+    dropped: int
+    middle: int
+    missing_real: int
+    gap_p95_ms: float | None
+    gap_max_ms: float | None
+    motion_frames: int
+    accepted: int
+    poses: int
+    changed: int
+    pairs: int
+    batch_updates: int
+    batch_draws: int
+    fused: int
+
+
+def presentation(log: str, case: perf.Window) -> Presentation:
     # Each drawable is tagged with its producer's logical update. Callbacks
     # can arrive out of order. Exclude warm-up and the first post-window update.
     start, end = case["start"], case["end"]
@@ -45,14 +68,14 @@ def presentation(log, case):
 
     frames = list(rows(r"^\[shown\] update=(\d+) middle=([01]) us=(\d+)$"))
     shown = sorted(us for _, _, us in frames if us)
-    gaps = sorted((b - a) / 1000 for a, b in zip(shown, shown[1:]))
+    gaps = sorted((b - a) / 1000 for a, b in pairwise(shown))
     duration = shown[-1] - shown[0] if shown else 0
     motion = list(rows(r"^\[motion\] update=(\d+) accepted=(\d+) poses=(\d+) changed=(\d+) pair=([01])$"))
     scenes = list(rows(r"^\[native-scene\] update=(\d+) samples=(\d+) draws=(\d+) poses=(\d+) worker=([01])$"))
     # Only include complete batch logging intervals. Use timing.draws_mean
     # from perf.measure for the exact window including both partial intervals.
     batches = [r for r in rows(r"^\[batch\] (\d+)\.\.(\d+) draws=(\d+) fused=(\d+)$") if r[1] <= end]
-    return dict(
+    return Presentation(
         presented_fps=1e6 * len(gaps) / duration if duration else None,
         scene_draws=sum(samples * draws for _, samples, draws, _, _ in scenes),
         worker_draws=sum(samples * draws for _, samples, draws, _, worker in scenes if worker),
@@ -86,6 +109,8 @@ def compare(result, baseline, label):
     # staircase report also needs the same stage. Never pair by case name alone.
     try:
         before = perf.reference(baseline, result["case"], result["repeat"])
+        if before is None:
+            raise ValueError("No baseline")
         now = result["metrics"]
         timer_delta = now["timer"] - before["timer"]
         changed = [key for key in ("pad", "shots", "ammo_start", "ammo_end", "events")
@@ -147,7 +172,8 @@ def trial(result, directory, binary):
 def run(args, cases):
     previous = json.loads(args.compare.read_text())["runs"] if args.compare else None
     stages = sorted(args.stages)
-    report = dict(binary_sha256=perf.digest(args.binary), stages=stages, runs=[])
+    runs = []
+    report = dict(binary_sha256=perf.digest(args.binary), stages=stages, runs=runs)
     root = Path(tempfile.mkdtemp(prefix="enhancements-", dir=perf.BUILD))
     output = root / "report.json"
     print("Report", output, flush=True)
@@ -158,16 +184,17 @@ def run(args, cases):
             for stage in (stages if repeat % 2 else reversed(stages)):
                 name = f"{case['name']}-{repeat}-{stage}-{STAGES[stage]}"
                 print(name, flush=True)
+                errors: list[str] = []
                 result = dict(case=case, repeat=repeat, stage=stage, mode=STAGES[stage],
-                              switches=switches(stage), errors=[])
-                report["runs"].append(result)
+                              switches=switches(stage), errors=errors)
+                runs.append(result)
                 group.append(result)
                 try:
                     if perf.digest(args.binary) != report["binary_sha256"]:
                         raise ValueError("Binary changed during the benchmark")
                     trial(result, root / name, args.binary)
                 except (OSError, ValueError, KeyError, subprocess.SubprocessError) as error:
-                    result["errors"].append(str(error))
+                    errors.append(str(error))
                 output.write_text(json.dumps(report, indent=2) + "\n")
             # The reference may have run last. A failed comparison must not
             # suppress timings or prevent any other stage from running.
@@ -184,7 +211,7 @@ def run(args, cases):
                 for error in result["errors"]:
                     print("  FAIL", error, flush=True)
             output.write_text(json.dumps(report, indent=2) + "\n")
-    return int(any(r["errors"] for r in report["runs"]))
+    return int(any(r["errors"] for r in runs))
 
 
 def main():

@@ -28,39 +28,39 @@ motion::Mode playerMotion(int mode) {
 }
 
 NSString *displayHelp(int row) {
-    switch (row) {
-    case Options::Resolution: return @"Higher settings draw a sharper picture and take more graphics power.";
-    case Options::FitWindow: return @"Pick a resolution for this window once. Resizing won’t change it.";
-    case Options::FullScreen: return @"Fill the screen or go back to a window.";
-    case Options::Aspect: return @"Choose the shape of the picture. Wider views show more on each side.";
-    case Options::FieldOfView: return @"See more around you. Higher values make distant targets look smaller.";
-    case Options::AntiAliasing: return @"Smooth jagged edges on objects. Higher settings can slow down busy scenes.";
-    case Options::Anisotropy: return @"Keep roads, floors and walls sharp when you look along them at an angle.";
-    case Options::MediaFilter: return @"Bicubic softens blocky pixels in movies and loading screens.";
-    case Options::PersistentBodies: return @"Keep fallen enemies visible until the area unloads. Requires Direct and a restart.";
-    case Options::DynamicHUD: return @"Hide the ammo counter and compass when you’re not using them.";
-    case Options::InputHints: return @"Show reminders for the controls you’re using.";
-    case Options::AutoPause: return @"Pause the game when you switch to another app.";
-    case Options::ShowFPS: return @"Show how many frames the game and display produce each second.";
-    case Options::PerformancePanel: return @"Show game speed, frame times and a count of long frames.";
-    case Options::GameTiming: return @"Native 60 runs solo gameplay at up to 60 FPS with Direct. Performance targets 30 FPS.";
-    case Options::SmoothMotion: return @"Adaptive adds frames between game updates. Selecting it exits Native 60.";
-    case Options::Renderer: return @"Direct draws supported scenes in Metal. Try Reference if graphics look wrong. Restart to apply.";
-    default: return @"";
-    }
+    static NSString *const help[]{
+        @"Higher settings draw a sharper picture and take more graphics power.",
+        @"Pick a resolution for this window once. Resizing won’t change it.",
+        @"Fill the screen or go back to a window.",
+        @"Choose the shape of the picture. Wider views show more on each side.",
+        @"See more around you. Higher values make distant targets look smaller.",
+        @"Smooth jagged edges on objects. Higher settings can slow down busy scenes.",
+        @"Keep roads, floors and walls sharp when you look along them at an angle.",
+        @"Bicubic softens blocky pixels in movies and loading screens.",
+        @"Keep fallen enemies visible until the area unloads. Requires Direct and a restart.",
+        @"Hide the ammo counter and compass when you’re not using them.",
+        @"Show reminders for the controls you’re using.",
+        @"Pause the game when you switch to another app.",
+        @"Show how many frames the game and display produce each second.",
+        @"Show game speed, frame times and a count of long frames.",
+        @"Native 60 runs solo gameplay at up to 60 FPS with Direct. Performance targets 30 FPS.",
+        @"Adaptive adds frames between game updates. Selecting it exits Native 60.",
+        @"Direct draws supported scenes in Metal. Try Reference if graphics look wrong. Restart to apply.",
+    };
+    static_assert(std::size(help) == Options::DisplayRows);
+    return unsigned(row) < std::size(help) ? help[row] : @"";
 }
 
 NSString *rowHelp(Page page, int row) {
+    static NSString *const audioHelp[]{
+        @"Use headphones to hear solo game effects around you, above and below. Music and movies stay in stereo.",
+        @"Turn on Spatial Audio and allow motion access for compatible headphones to keep sounds in place as you turn.",
+        @"Face the screen and select this to set the direction straight ahead.",
+    };
+    static_assert(std::size(audioHelp) == Options::AudioRows);
     if (page != AudioPage)
         return displayHelp(row);
-    switch (row) {
-    case Options::SpatialAudio:
-        return @"Use headphones to hear solo game effects around you, above and below. Music and movies stay in stereo.";
-    case Options::HeadTracking:
-        return @"Turn on Spatial Audio and allow motion access for compatible headphones to keep sounds in place as you turn.";
-    default:
-        return @"Face the screen and select this to set the direction straight ahead.";
-    }
+    return unsigned(row) < std::size(audioHelp) ? audioHelp[row] : @"";
 }
 
 // Read motion only after opt-in, on the AppKit timer. Never send Core Motion
@@ -127,54 +127,27 @@ struct Headphones {
     }
 };
 
-NSArray *keyNames() {
-    return @[
-        @"A",
-        @"B",
-        @"X",
-        @"Y",
-        @"Z",
-        @"Start",
-        @"L",
-        @"R",
-        @"D-pad ↑",
-        @"D-pad ↓",
-        @"D-pad ←",
-        @"D-pad →",
-        @"Move forward",
-        @"Move back",
-        @"Strafe left",
-        @"Strafe right",
-        @"Look up",
-        @"Look down",
-        @"Look left",
-        @"Look right"
-    ];
-}
 NSString *actionName(int row, const PlayerButtons &actions) {
-    NSString *name = keyNames()[row];
-    NSString *action = nil;
-    if (row == actions.use)
-        action = row == actions.reload ? @"Use / reload" : @"Use";
-    else if (row == actions.reload)
-        action = @"Reload";
-    else if (row == actions.cycle)
-        action = @"Change weapon";
-    else if (row == actions.grenade)
-        action = @"Throw grenade";
-    else if (row == actions.melee)
-        action = @"Melee";
-    else if (row == actions.crouch)
-        action = row == B ? @"Crouch / back" : @"Crouch";
-    else if (row == actions.jump)
-        action = @"Jump";
-    else if (row == actions.aim)
-        action = @"Aim";
-    else if (row == actions.fire)
-        action = @"Fire";
-    else if (row == Start)
-        action = @"Pause";
-    return action ? [NSString stringWithFormat:@"%@  ·  %@", action, name] : name;
+    static NSString *const names[]{
+        @"A", @"B", @"X", @"Y", @"Z", @"Start", @"L", @"R",
+        @"D-pad ↑", @"D-pad ↓", @"D-pad ←", @"D-pad →",
+        @"Move forward", @"Move back", @"Strafe left", @"Strafe right",
+        @"Look up", @"Look down", @"Look left", @"Look right"
+    };
+    static_assert(std::size(names) == Count);
+    // Presets can alias buttons. Show the first matching action.
+    struct Label { int button; NSString *title; };
+    const Label labels[]{
+        {actions.use, actions.use == actions.reload ? @"Use / reload" : @"Use"},
+        {actions.reload, @"Reload"}, {actions.cycle, @"Change weapon"},
+        {actions.grenade, @"Throw grenade"}, {actions.melee, @"Melee"},
+        {actions.crouch, actions.crouch == B ? @"Crouch / back" : @"Crouch"},
+        {actions.jump, @"Jump"}, {actions.aim, @"Aim"}, {actions.fire, @"Fire"}, {Start, @"Pause"}
+    };
+    for (const auto &label : labels)
+        if (row == label.button)
+            return [NSString stringWithFormat:@"%@  ·  %@", label.title, names[row]];
+    return names[row];
 }
 
 bool sonyLabels(GCExtendedGamepad *gamepad) {
@@ -182,80 +155,32 @@ bool sonyLabels(GCExtendedGamepad *gamepad) {
            [gamepad isKindOfClass:GCDualShockGamepad.class];
 }
 
-NSArray *padNames(bool sony) {
-    if (sony)
-        return @[ @"Cross", @"Circle", @"Square", @"Triangle", @"R1", @"Options", @"L2", @"R2",
+NSArray<NSString *> *padNames(bool sony) {
+    static NSArray<NSString *> *const playstation = @[ @"Cross", @"Circle", @"Square", @"Triangle", @"R1", @"Options", @"L2", @"R2",
                   @"D-pad ↑", @"D-pad ↓", @"D-pad ←", @"D-pad →", @"L1", @"L3", @"R3" ];
-    return @[
+    static NSArray<NSString *> *const generic = @[
         @"South", @"East", @"West", @"North", @"Right bumper", @"Menu", @"Left trigger",
         @"Right trigger", @"D-pad ↑", @"D-pad ↓", @"D-pad ←", @"D-pad →", @"Left bumper",
         @"Left stick click", @"Right stick click"
     ];
+    return sony ? playstation : generic;
 }
-NSDictionary *keyOptions() {
-    return @{
-        @0 : @"A",
-        @1 : @"S",
-        @2 : @"D",
-        @3 : @"F",
-        @4 : @"H",
-        @5 : @"G",
-        @6 : @"Z",
-        @7 : @"X",
-        @8 : @"C",
-        @9 : @"V",
-        @11 : @"B",
-        @12 : @"Q",
-        @13 : @"W",
-        @14 : @"E",
-        @15 : @"R",
-        @16 : @"Y",
-        @17 : @"T",
-        @18 : @"1",
-        @19 : @"2",
-        @20 : @"3",
-        @21 : @"4",
-        @22 : @"6",
-        @23 : @"5",
-        @25 : @"9",
-        @26 : @"7",
-        @28 : @"8",
-        @29 : @"0",
-        @31 : @"O",
-        @32 : @"U",
-        @34 : @"I",
-        @35 : @"P",
-        @36 : @"Return",
-        @37 : @"L",
-        @38 : @"J",
-        @40 : @"K",
-        @45 : @"N",
-        @46 : @"M",
-        @48 : @"Tab",
-        @49 : @"Space",
-        @51 : @"Delete",
-        @24 : @"=",
-        @27 : @"−",
-        @30 : @"]",
-        @33 : @"[",
-        @39 : @"’",
-        @41 : @";",
-        @42 : @"\\",
-        @43 : @",",
-        @44 : @"/",
-        @47 : @".",
-        @50 : @"`",
-        @56 : @"Left Shift",
-        @60 : @"Right Shift",
-        @58 : @"Left Option",
-        @61 : @"Right Option",
-        @59 : @"Left Control",
-        @62 : @"Right Control",
-        @123 : @"←",
-        @124 : @"→",
-        @125 : @"↓",
-        @126 : @"↑"
+// AppKit virtual key codes. Gaps (including ISO and Caps Lock) are not bindable.
+NSString *keyName(int code) {
+    static NSString *const names[]{
+        @"A", @"S", @"D", @"F", @"H", @"G", @"Z", @"X",
+        @"C", @"V", nil, @"B", @"Q", @"W", @"E", @"R",
+        @"Y", @"T", @"1", @"2", @"3", @"4", @"6", @"5",
+        @"=", @"9", @"7", @"−", @"8", @"0", @"]", @"O",
+        @"U", @"[", @"I", @"P", @"Return", @"L", @"J", @"’",
+        @"K", @";", @"\\", @",", @"/", @"N", @"M", @".",
+        @"Tab", @"Space", @"`", @"Delete", nil, nil, nil, nil,
+        @"Left Shift", nil, @"Left Option", @"Left Control", @"Right Shift", @"Right Option", @"Right Control",
     };
+    static NSString *const arrows[]{@"←", @"→", @"↓", @"↑"};
+    if (code >= 123 && code <= 126)
+        return arrows[code - 123];
+    return unsigned(code) < std::size(names) ? names[code] : nil;
 }
 // Generic AppKit flags remain set while the opposite key is held. Use
 // the device bits when available, including while listening for a binding.
@@ -305,7 +230,7 @@ template <class T, class Valid> void decode(T &dest, NSArray *values, Valid vali
 }
 
 DesktopBindings readBindings(NSDictionary *prefs) {
-    auto key = [](int v) { return keyOptions()[@(v)] != nil; };
+    auto key = [](int v) { return keyName(v) != nil; };
     if (prefs[@"bindings"]) {
         auto result = DefaultBindings;
         decode(result, prefs[@"bindings"], [&](int v) { return isMouseCode(v) || key(v); });
@@ -322,7 +247,7 @@ NSString *inputName(int value) {
     if (isMouseCode(value))
         return @[ @"Left click", @"Right click", @"Middle click", @"Mouse 4", @"Mouse 5" ]
             [value - KeyCodes];
-    return keyOptions()[@(value)] ?: @"Unbound";
+    return keyName(value) ?: @"Unbound";
 }
 
 NSString *promptName(const Input &input, int action, bool pad, bool sony) {
@@ -777,11 +702,11 @@ Pad readPad(GCExtendedGamepad *p) {
         tabX += width;
     }
 
-    const auto mode = options.mode;
-    if (mode != Browse) {
-        const bool overwrite = mode == ConfirmSave;
-        const bool reset = mode == ConfirmReset;
-        const bool listen = mode == Listening;
+    if (!options.browsing()) {
+        const auto *confirm = options.confirmation();
+        const bool overwrite = confirm && confirm->action == Confirmation::Overwrite;
+        const bool reset = confirm && confirm->action == Confirmation::Reset;
+        const bool listen = options.listening();
         NSString *heading = reset ? @"Restore this tab’s defaults?" : [self row:options.row][0];
         const CGFloat y = std::max(96., h / 2 - 33);
         NSString *prompt;
@@ -803,8 +728,8 @@ Pad readPad(GCExtendedGamepad *p) {
             prompt = @"Other tabs will keep their settings.";
         else
             prompt = [NSString stringWithFormat:@"%@ is assigned to %@.",
-                                                [self bindingName:options.pending],
-                                                actionName(options.occupied, session->playerButtons())];
+                                                [self bindingName:options.collision()->pending],
+                                                actionName(options.collision()->occupied, session->playerButtons())];
         label(heading, 12, y, w - 24, 18, white, NSTextAlignmentCenter);
         label(prompt, 12, y + 31, w - 24, 15, gold, NSTextAlignmentCenter);
         if (!listen) {
@@ -815,7 +740,7 @@ Pad readPad(GCExtendedGamepad *p) {
                                          : @[ @"Swap", @"Replace" ];
             for (int i = 0; i < 2; ++i)
                 button(choices[i], 100 + i, NSMakeRect(w / 2 - 145 + 150 * i, y + 68, 140, 36),
-                       options.choice == i);
+                       *options.choice() == i);
             if (overwrite || reset || empty)
                 return; // Cancel is already the second choice.
         }
@@ -905,48 +830,40 @@ Pad readPad(GCExtendedGamepad *p) {
 }
 
 - (void)choose {
-    if (options.mode == Listening)
+    if (options.listening())
         return;
-    if (options.mode == Conflict) {
-        if (options.choice && options.binding(session->input) == Unbound)
-            options.cancel();
-        else {
-            [self assign:options.pending];
+    const auto *confirm = options.confirmation();
+    if (const auto *conflict = options.collision()) {
+        if (!conflict->secondary || options.binding(session->input) != Unbound) {
+            [self assign:conflict->pending];
             return;
         }
-    } else if (options.mode == ConfirmReset) {
-        if (!options.choice) {
+        options.cancel();
+    } else if (confirm && confirm->secondary) {
+        options.cancel();
+    } else if (confirm && confirm->action == Confirmation::Reset) {
+        {
             std::lock_guard lock(session->mutex);
             options.restore(session->input);
-        } else
-            options.cancel();
+        }
         [self save];
         [self refresh];
         return;
     } else if (options.page == Saves) {
         const int slot = options.row / 2;
         const bool load = options.row % 2;
-        if (options.mode != ConfirmSave || !options.choice) {
-            if (const auto *reason = checkpointError(*session, slot, load)) {
-                saveNotice = @(reason);
-                options.cancel();
-                [self drawOptions];
-                return;
-            }
-        }
-        if (!load && options.mode != ConfirmSave &&
-            saves::regular(session->states / saves::slotName(slot))) {
-            options.mode = ConfirmSave;
-            options.choice = 1;
-        } else {
-            const bool proceed = options.mode != ConfirmSave || !options.choice;
+        if (const auto *reason = checkpointError(*session, slot, load)) {
+            saveNotice = @(reason);
             options.cancel();
-            if (proceed && checkpoint(*session, slot, load)) {
+        } else if (!load && !confirm && saves::regular(session->states / saves::slotName(slot))) {
+            options.mode = Confirmation{Confirmation::Overwrite};
+        } else {
+            options.cancel();
+            if (checkpoint(*session, slot, load)) {
                 [self bindings:nil];
                 return;
             }
-            if (proceed)
-                NSBeep();
+            NSBeep();
         }
     } else if (options.page == AudioPage) {
         if (options.row == Options::SpatialAudio) {
@@ -1019,10 +936,9 @@ Pad readPad(GCExtendedGamepad *p) {
         }
         [self save];
     } else if (options.row < options.bindings()) {
-        options.mode = Listening;
+        options.mode = Listening{};
     } else if (options.row == options.rows() - 1) {
-        options.mode = ConfirmReset;
-        options.choice = 1;
+        options.mode = Confirmation{Confirmation::Reset};
     } else {
         {
             std::lock_guard lock(session->mutex);
@@ -1040,7 +956,7 @@ Pad readPad(GCExtendedGamepad *p) {
         [self bindings:nil];
         return;
     }
-    if (tag == -11 && options.mode == Listening) {
+    if (tag == -11 && options.listening()) {
         [self assign:Unbound];
         return;
     }
@@ -1052,15 +968,18 @@ Pad readPad(GCExtendedGamepad *p) {
         [self drawOptions];
         return;
     }
-    if (tag >= 100)
-        options.choice = tag - 100;
-    else
+    if (tag >= 100) {
+        auto *second = options.choice();
+        if (!second)
+            return;
+        *second = tag == 101;
+    } else
         options.row = tag;
     [self choose];
 }
 
 - (void)scroll:(NSEvent *)event {
-    if (options.mode != Browse || !event.scrollingDeltaY)
+    if (!options.browsing() || !event.scrollingDeltaY)
         return;
     if (event.hasPreciseScrollingDeltas && std::abs(event.scrollingDeltaY) < 2)
         return;
@@ -1072,29 +991,29 @@ Pad readPad(GCExtendedGamepad *p) {
 - (void)navigate:(int)code {
     saveNotice = nil;
     if (code == 53) {
-        if (options.mode == Browse) {
+        if (options.browsing()) {
             [self bindings:nil];
             return;
         }
         options.cancel();
-    } else if (options.mode == Listening) {
-        if (options.page == KeyboardMouse && keyOptions()[@(code)])
+    } else if (options.listening()) {
+        if (options.page == KeyboardMouse && keyName(code))
             [self assign:code];
         return;
     } else if (code == 36 || code == 49) {
         [self choose];
         return;
-    } else if (code == 51 && options.mode == Browse && options.row < options.bindings()) {
+    } else if (code == 51 && options.browsing() && options.row < options.bindings()) {
         [self assign:Unbound];
         return;
-    } else if ((code == 116 || code == 121) && options.mode == Browse && options.sections() > 1) {
+    } else if ((code == 116 || code == 121) && options.browsing() && options.sections() > 1) {
         const int change = code == 116 ? -1 : 1; // Page Up / Page Down
         options.jump((options.section() + options.sections() + change) % options.sections());
     } else if (code == 125 || code == 126) {
         options.move(code == 125 ? 1 : -1);
     } else if (code == 123 || code == 124 || code == 48) {
         const int change = code == 123 ? -1 : 1;
-        if (options.mode != Browse)
+        if (!options.browsing())
             options.move(change);
         else
             options.select(static_cast<Page>((options.page + Pages + change) % Pages));
@@ -1138,7 +1057,7 @@ Pad readPad(GCExtendedGamepad *p) {
             }
         } else if (rising(B)) {
             [self navigate:53];
-        } else if (options.mode != Listening) {
+        } else if (!options.listening()) {
             if (rising(A))
                 [self navigate:36];
             else if (rising(Up))
@@ -1251,6 +1170,58 @@ Pad readPad(GCExtendedGamepad *p) {
     session->input.reset();
     session->menus.cancel();
 }
+- (NSEvent *)keyEvent:(NSEvent *)event {
+    const auto kind = event.type;
+    const int code = event.keyCode;
+    const bool modifier = kind == NSEventTypeFlagsChanged;
+    const bool down = kind == NSEventTypeKeyDown;
+    if (down && (event.modifierFlags & NSEventModifierFlagCommand))
+        return event;
+    if (!overlay && down && (code == 96 || code == 100 || code == 101)) {
+        if (!event.isARepeat) {
+            if (code == 101) {
+                [self togglePerformance:nil];
+            } else if (!checkpoint(*session, 0, code == 100))
+                NSBeep();
+            else if (code == 100)
+                releaseGate.arm();
+        }
+        return nil;
+    }
+    if (down && (code == 122 || code == 53)) {
+        if (!event.isARepeat) {
+            if (code == 53 && captured)
+                [self releasePointer];
+            else if (code == 53 && overlay)
+                [self navigate:code];
+            else
+                [self bindings:nil];
+        }
+        return nil;
+    }
+    if (overlay) {
+        if (modifier && options.listening() && options.page == KeyboardMouse &&
+            modifierDown(code, event.modifierFlags))
+            [self assign:code];
+        if (down &&
+            (!event.isARepeat || (code >= 123 && code <= 126 && options.browsing())))
+            [self navigate:code];
+        return nil;
+    }
+    std::lock_guard lock(session->mutex);
+    auto &in = session->input;
+    if (down)
+        session->menus.cancel();
+    if (code >= KeyCodes ||
+        std::find(in.bindings.begin(), in.bindings.end(), code) == in.bindings.end())
+        return event;
+    if (modifier) {
+        in.held[code] = modifierDown(code, event.modifierFlags);
+    } else if (!event.isARepeat)
+        in.held[code] = down;
+    return nil;
+}
+
 - (NSEvent *)event:(NSEvent *)event {
     if (event.window != window || (!session->benchmark && (!window.keyWindow || !NSApp.active)))
         return event;
@@ -1258,82 +1229,34 @@ Pad readPad(GCExtendedGamepad *p) {
         return event;
     const auto kind = event.type;
     const bool menuOpen = session->shell || session->startMenu;
-    if (kind == NSEventTypeKeyDown || kind == NSEventTypeLeftMouseDown ||
-        kind == NSEventTypeRightMouseDown || kind == NSEventTypeOtherMouseDown ||
+    const auto mask = NSEventMaskFromType(kind);
+    const bool down = mask & (NSEventMaskLeftMouseDown | NSEventMaskRightMouseDown | NSEventMaskOtherMouseDown);
+    const bool up = mask & (NSEventMaskLeftMouseUp | NSEventMaskRightMouseUp | NSEventMaskOtherMouseUp);
+    if (kind == NSEventTypeKeyDown || down ||
         ((captured || menuOpen) && kind == NSEventTypeMouseMoved)) {
         if (padActive || !session->single || (kind == NSEventTypeLeftMouseDown && !captured))
             promptUntil = seconds() + 4;
         padActive = false;
     }
-    if (kind == NSEventTypeKeyDown || kind == NSEventTypeKeyUp || kind == NSEventTypeFlagsChanged) {
-        const int code = event.keyCode;
-        const bool modifier = kind == NSEventTypeFlagsChanged;
-        const bool down = kind == NSEventTypeKeyDown;
-        if (down && (event.modifierFlags & NSEventModifierFlagCommand))
-            return event;
-        if (!overlay && down && (code == 96 || code == 100 || code == 101)) {
-            if (!event.isARepeat) {
-                if (code == 101) {
-                    [self togglePerformance:nil];
-                } else if (!checkpoint(*session, 0, code == 100))
-                    NSBeep();
-                else if (code == 100)
-                    releaseGate.arm();
-            }
-            return nil;
-        }
-        if (down && (code == 122 || code == 53)) {
-            if (!event.isARepeat) {
-                if (code == 53 && captured)
-                    [self releasePointer];
-                else if (code == 53 && overlay)
-                    [self navigate:code];
-                else
-                    [self bindings:nil];
-            }
-            return nil;
-        }
-        if (overlay) {
-            if (modifier && options.mode == Listening && options.page == KeyboardMouse &&
-                modifierDown(code, event.modifierFlags))
-                [self assign:code];
-            if (down &&
-                (!event.isARepeat || (code >= 123 && code <= 126 && options.mode == Browse)))
-                [self navigate:code];
-            return nil;
-        }
-        std::lock_guard lock(session->mutex);
-        auto &in = session->input;
-        if (down)
-            session->menus.cancel();
-        if (code >= KeyCodes ||
-            std::find(in.bindings.begin(), in.bindings.end(), code) == in.bindings.end())
-            return event;
-        if (modifier) {
-            in.held[code] = modifierDown(code, event.modifierFlags);
-        } else if (!event.isARepeat)
-            in.held[code] = down;
-        return nil;
-    }
+    if (mask & (NSEventMaskKeyDown | NSEventMaskKeyUp | NSEventMaskFlagsChanged))
+        return [self keyEvent:event];
+
+    // buttonNumber is only valid on button events.
+    const NSInteger button = down || up ? event.buttonNumber : -1;
+    const bool validButton = button >= 0 && button < MouseButtons;
     if (overlay) {
-        if (options.mode == Listening && options.page == KeyboardMouse &&
-            (kind == NSEventTypeLeftMouseDown || kind == NSEventTypeRightMouseDown ||
-             kind == NSEventTypeOtherMouseDown) &&
-            event.buttonNumber >= 0 && event.buttonNumber < MouseButtons) {
+        if (options.listening() && options.page == KeyboardMouse &&
+            down && validButton) {
             NSView *view = [overlay hitTest:[window.contentView convertPoint:event.locationInWindow
                                                                     fromView:nil]];
             if ([view isKindOfClass:NSButton.class] || !view)
                 return event;
-            [self assign:mouseCode((int)event.buttonNumber)];
+            [self assign:mouseCode((int)button)];
             return nil;
         }
         return event;
     }
     if (menuOpen) {
-        const bool down = kind == NSEventTypeLeftMouseDown || kind == NSEventTypeRightMouseDown ||
-                          kind == NSEventTypeOtherMouseDown;
-        const bool up = kind == NSEventTypeLeftMouseUp || kind == NSEventTypeRightMouseUp ||
-                        kind == NSEventTypeOtherMouseUp;
         if (!down && !up && kind != NSEventTypeMouseMoved)
             return event;
         NSView *view = window.contentView;
@@ -1345,10 +1268,9 @@ Pad readPad(GCExtendedGamepad *p) {
         auto local = menu::local({p.x, view.isFlipped ? p.y : size.height - p.y},
                                  size.width, size.height, double(ratio.w) / ratio.h);
         std::lock_guard lock(session->mutex);
-        if ((up || down) && event.buttonNumber >= 0 && event.buttonNumber < MouseButtons &&
-            mappedMenuButton(session->input, (int)event.buttonNumber)) {
+        if (validButton && mappedMenuButton(session->input, (int)button)) {
             session->menus.cancel();
-            session->input.clicks[event.buttonNumber] = down;
+            session->input.clicks[button] = down;
         } else if (!up && kind != NSEventTypeOtherMouseDown) {
             session->menus.point(local, down, kind == NSEventTypeRightMouseDown);
         }
@@ -1363,8 +1285,12 @@ Pad readPad(GCExtendedGamepad *p) {
     }
     std::lock_guard lock(session->mutex);
     auto &in = session->input;
-    switch (kind) {
-    case NSEventTypeScrollWheel:
+    if (validButton)
+        in.clicks[button] = down;
+    else if (mask & (NSEventMaskMouseMoved | NSEventMaskLeftMouseDragged |
+                     NSEventMaskRightMouseDragged | NSEventMaskOtherMouseDragged))
+        in.motion(event.deltaX, event.deltaY);
+    else if (kind == NSEventTypeScrollWheel) {
         if (!in.wheelEnabled || !session->onFoot || !in.actions.unique(in.actions.cycle) ||
             (event.modifierFlags & NSEventModifierFlagCommand))
             return event;
@@ -1372,28 +1298,8 @@ Pad readPad(GCExtendedGamepad *p) {
                             event.phase & NSEventPhaseBegan, event.momentumPhase != NSEventPhaseNone,
                             event.timestamp))
             padActive = false;
-        break;
-    case NSEventTypeLeftMouseDown:
-    case NSEventTypeLeftMouseUp:
-    case NSEventTypeRightMouseDown:
-    case NSEventTypeRightMouseUp:
-    case NSEventTypeOtherMouseDown:
-    case NSEventTypeOtherMouseUp:
-        if (event.buttonNumber < 0 || event.buttonNumber >= MouseButtons)
-            return event;
-        in.clicks[event.buttonNumber] = kind == NSEventTypeLeftMouseDown ||
-                                        kind == NSEventTypeRightMouseDown ||
-                                        kind == NSEventTypeOtherMouseDown;
-        break;
-    case NSEventTypeMouseMoved:
-    case NSEventTypeLeftMouseDragged:
-    case NSEventTypeRightMouseDragged:
-    case NSEventTypeOtherMouseDragged:
-        in.motion(event.deltaX, event.deltaY);
-        break;
-    default:
+    } else
         return event;
-    }
     return nil;
 }
 
@@ -1512,11 +1418,11 @@ Pad readPad(GCExtendedGamepad *p) {
               DefaultBindings;
         [self key:36 down:true];
         [self key:DefaultBindings[B] down:true];
-        ok &= options.mode == Conflict && options.occupied == B;
+        ok &= options.collision() && options.collision()->occupied == B;
         [self key:53 down:true];
         [self key:36 down:true];
         [self mouse:NSEventTypeLeftMouseDown];
-        ok &= options.mode == Conflict && options.occupied == RightTrigger;
+        ok &= options.collision() && options.collision()->occupied == RightTrigger;
         [self key:53 down:true];
 
         // The same Fire row must accept either device, including after a clear.
@@ -1526,14 +1432,14 @@ Pad readPad(GCExtendedGamepad *p) {
         ok &= [fire isKindOfClass:NSButton.class];
         [fire performClick:nil];
         [self key:17 down:true]; // T
-        ok &= options.mode == Browse && options.binding(session->input) == 17;
+        ok &= options.browsing() && options.binding(session->input) == 17;
         ok &= readBindings(@{@"bindings" : encode(session->input.bindings)}) ==
               session->input.bindings;
         [self key:51 down:true];
         ok &= options.binding(session->input) == Unbound;
         [self key:36 down:true];
         [self mouse:NSEventTypeLeftMouseDown];
-        ok &= options.mode == Browse && session->input.bindings == DefaultBindings;
+        ok &= options.browsing() && session->input.bindings == DefaultBindings;
 
         [self key:121 down:true];
         ok &= options.row == Forward && hasHeader(@"Move & look");
@@ -1555,7 +1461,7 @@ Pad readPad(GCExtendedGamepad *p) {
               [[self row:Left][0] containsString:@"Melee"];
         options.row = Options::Restore;
         [self choose];
-        options.choice = 0;
+        options.move(-1);
         [self choose];
         ok &= !session->input.wheelEnabled && !session->input.holdCrouch;
         ok &= !session->input.invert && session->input.sensitivity == 1.0;
@@ -1578,7 +1484,7 @@ Pad readPad(GCExtendedGamepad *p) {
         ok &= options.capturingPad() && session->input.mapping == DefaultPad;
         [self pad:Pad{} back:false];
         [self pad:west back:false];
-        ok &= options.mode == Conflict && options.pending == X;
+        ok &= options.collision() && options.collision()->pending == X;
         [self pad:Pad{} back:false];
         [self choose];
         ok &= session->input.mapping[A] == X && session->input.mapping[X] == A;
@@ -1607,7 +1513,7 @@ Pad readPad(GCExtendedGamepad *p) {
         ok &= session->input.rumbleStrength == 75;
         options.row = Options::PadRestore;
         [self choose];
-        options.choice = 0;
+        options.move(-1);
         [self choose];
         ok &= !session->input.padHoldCrouch && session->input.mapping == DefaultPad &&
               session->input.lookGain == 1 && session->input.rumbleStrength == 50 &&
@@ -1801,7 +1707,12 @@ Pad readPad(GCExtendedGamepad *p) {
 // actions, and require logical time to rewind before testing the next state.
 - (void)exerciseFeatures:(double)t {
     const auto n = session->logical.load();
-    if ((!n && testStep < 12) || t < 14)
+    // Earliest wall time for each action. Later steps also wait for guest state.
+    static constexpr double earliest[]{
+        14, 15, 16, 17, 17, 17, 20, 20, 20, 23, 26.5, 29.5,
+        32, 32.4, 34.5, 35.5, 36, 36.5, 37, 37.5, 37.5
+    };
+    if (unsigned(testStep) >= std::size(earliest) || t < earliest[testStep] || (!n && testStep < 12))
         return;
     switch (testStep) {
     case 0: {
@@ -1833,32 +1744,22 @@ Pad readPad(GCExtendedGamepad *p) {
         [self key:101 down:true];
         [self togglePointer:nil];
         [self mouse:NSEventTypeMouseMoved];
-        ++testStep;
         break;
     }
     case 1:
-        if (t < 15)
-            return;
         std::fprintf(stderr, "[options] panel=%d prompts=%d\n",
                      !stats.hidden && stats.stringValue.length > 0,
                      !hintBar.hidden && ([hintBar.stringValue containsString:@"E  Use"] ||
                                          [hintBar.stringValue containsString:@"E  ACTION"]));
         [self mouse:NSEventTypeRightMouseDown];
-        ++testStep;
         break;
     case 2:
-        if (t < 16)
-            return;
         [self mouse:NSEventTypeMouseMoved];
-        ++testStep;
         break;
     case 3:
-        if (t < 17)
-            return;
         [self mouse:NSEventTypeRightMouseUp];
         [self key:96 down:true];
         savedTick = n;
-        ++testStep;
         break;
     case 4:
         if (!saves::regular(session->states / saves::slotName(0)))
@@ -1868,7 +1769,6 @@ Pad readPad(GCExtendedGamepad *p) {
         if (n < writtenTick + 42)
             return;
         [self key:100 down:true];
-        ++testStep;
         break;
     case 5:
         if (!rewindTick) {
@@ -1885,17 +1785,13 @@ Pad readPad(GCExtendedGamepad *p) {
         [self key:122 down:true];
         [self key:123 down:true];
         savedTick = session->logical;
-        ++testStep;
         break;
     case 6:
-        if (t < 20)
-            return;
         std::fprintf(stderr, "[options] paused=%d\n",
                      session->pause.owned && n == savedTick && options.page == Saves);
         [self key:125 down:true];
         [self key:125 down:true];
         [self key:36 down:true];
-        ++testStep;
         break;
     case 7:
         if (!saves::regular(session->states / saves::slotName(1)))
@@ -1909,99 +1805,74 @@ Pad readPad(GCExtendedGamepad *p) {
         for (int i = 0; i < 3; ++i)
             [self key:125 down:true];
         [self key:36 down:true];
-        ++testStep;
         break;
     case 8:
         if (n < savedTick || n > writtenTick + 8)
             return;
         std::fprintf(stderr, "[options] slot_rewind=1 resumed=%d\n",
                      !session->pause.owned && !overlay);
-        ++testStep;
         break;
     case 9:
-        if (t < 23)
-            return;
         session->requestedAspect = 1;
-        ++testStep;
         break;
     case 10:
-        if (t < 26.5)
-            return;
         session->requestedAspect = 3;
-        ++testStep;
         break;
     case 11:
-        if (t < 29.5)
-            return;
         // Leave room for Metal to build its new sample-count pipelines.
         session->requestedAspect = 2;
         session->samples = 4;
         setDisplay(*session);
-        ++testStep;
         break;
     case 12:
-        if (t < 32)
-            return;
         [controller.extendedGamepad.buttonMenu setValue:1];
-        ++testStep;
         break;
     case 13:
-        if (t < 32.4)
-            return;
         [controller.extendedGamepad.buttonMenu setValue:0];
-        ++testStep;
         break;
     case 14:
-        if (t < 34.5 || n || !session->canSave)
+        if (n || !session->canSave)
             return;
         [self key:122 down:true];
         [self key:123 down:true];
         options.row = 4; // Empty slot 2, while Start is still up.
         [self choose];
-        if (!overlay)
-            ++testStep;
+        if (overlay)
+            return;
         break;
     case 15:
-        if (t < 35.5 || !saves::regular(session->states / saves::slotName(2)))
+        if (!saves::regular(session->states / saves::slotName(2)))
             return;
         [self key:DefaultBindings[Start] down:true];
-        ++testStep;
         break;
     case 16:
-        if (t < 36)
-            return;
         [self key:DefaultBindings[Start] down:false];
-        ++testStep;
         break;
     case 17:
-        if (!n || t < 36.5)
+        if (!n)
             return;
         [self key:122 down:true];
         [self key:123 down:true];
         options.row = 5;
         [self choose];
-        if (!overlay)
-            ++testStep;
+        if (overlay)
+            return;
         break;
     case 18:
-        if (n || !session->canSave || t < 37)
+        if (n || !session->canSave)
             return;
         [controller.extendedGamepad.buttonMenu setValue:1];
-        ++testStep;
         break;
     case 19:
-        if (t < 37.5)
-            return;
         [controller.extendedGamepad.buttonMenu setValue:0];
-        ++testStep;
         break;
     case 20:
         if (!n)
             return;
         std::fprintf(stderr, "[options] start_restore=1\n");
-        ++testStep;
         break;
     }
+    ++testStep;
 }
 // The disposable fresh boot test yields its normal confirm loop while the
 // pointer selects single player. The Start replay visits Notes and returns
@@ -2216,6 +2087,37 @@ Pad readPad(GCExtendedGamepad *p) {
 
 namespace enhanced {
 static RisingControls *controls;
+static void configureTest(Session &session) {
+    if (std::getenv("RISING_SUN_SPATIAL_TEST"))
+        audio::enable(true);
+    if (session.replay && std::getenv("RISING_SUN_16_9")) {
+        session.requestedAspect = session.aspect = 2;
+        session.panel = true;
+    }
+    if (std::getenv("RISING_SUN_ORIGINAL_BUDGET"))
+        session.timing = Timing::Original;
+    else if (std::getenv("RISING_SUN_PERFORMANCE"))
+        session.timing = Timing::Performance;
+    if (const char *mode = std::getenv("RISING_SUN_PRESENTATION"))
+        session.presentation = std::clamp(std::atoi(mode), 0, 3);
+    session.filterMedia = std::getenv("RISING_SUN_FILTER_MEDIA") != nullptr;
+    if (session.profiling || session.featureTest || (session.replay && std::getenv("RISING_SUN_WIDE"))) {
+        session.requestedAspect = session.aspect = 2;
+        session.samples = 2;
+        session.fov = session.profiling && !session.featureTest ? 100 : 110;
+    }
+    if (session.featureTest) {
+        if (const auto *renderer = std::getenv("RISING_SUN_EAGL"))
+            session.directRenderer = std::string_view(renderer) == "direct";
+        session.dynamicHUD = true;
+        session.input.native = true;
+    }
+    if (const char *s = std::getenv("RISING_SUN_FILTER_TEST"))
+        session.anisotropy = std::clamp(std::atoi(s), 0, 4);
+    if (const char *s = std::getenv("RISING_SUN_SCALE"))
+        session.scale = std::clamp(std::atoi(s), 1, MaxScale);
+}
+
 void configure(Session &session) {
     session.freshLook = !std::getenv("RISING_SUN_NO_FRESH_LOOK");
     const char *probe = session.testing && session.profiling ? std::getenv("RISING_SUN_LOOK_TEST") : nullptr;
@@ -2226,47 +2128,8 @@ void configure(Session &session) {
         session.input.padTime = Input::now();
     if (session.lookTest)
         session.input.native = true;
-    if (session.testing) {
-        if (std::getenv("RISING_SUN_SPATIAL_TEST"))
-            audio::enable(true);
-        if (session.replay && std::getenv("RISING_SUN_16_9")) {
-            session.requestedAspect = session.aspect = 2;
-            session.panel = true;
-        }
-        if (std::getenv("RISING_SUN_ORIGINAL_BUDGET"))
-            session.timing = Timing::Original;
-        else if (std::getenv("RISING_SUN_PERFORMANCE"))
-            session.timing = Timing::Performance;
-        if (const char *mode = std::getenv("RISING_SUN_PRESENTATION"))
-            session.presentation = std::clamp(std::atoi(mode), 0, 3);
-        session.filterMedia = std::getenv("RISING_SUN_FILTER_MEDIA") != nullptr;
-        if (session.replay && std::getenv("RISING_SUN_WIDE")) {
-            session.aspect = 2;
-            session.requestedAspect = 2;
-            session.fov = 110;
-            session.samples = 2;
-        }
-        if (session.profiling) {
-            session.requestedAspect = session.aspect = 2;
-            session.samples = 2;
-            session.fov = 100;
-        }
-        if (session.featureTest) {
-            if (const auto *renderer = std::getenv("RISING_SUN_EAGL"))
-                session.directRenderer = std::string_view(renderer) == "direct";
-            session.samples = 2;
-            session.aspect = 2;
-            session.requestedAspect = 2;
-            session.dynamicHUD = true;
-            session.fov = 110;
-            session.input.native = true;
-        }
-        if (const char *s = std::getenv("RISING_SUN_FILTER_TEST"))
-            session.anisotropy = std::clamp(std::atoi(s), 0, 4);
-        if (const char *s = std::getenv("RISING_SUN_SCALE"))
-            session.scale = std::clamp(std::atoi(s), 1, MaxScale);
-        return;
-    }
+    if (session.testing)
+        return configureTest(session);
     NSDictionary *prefs =
         [NSUserDefaults.standardUserDefaults dictionaryForKey:@"EnhancedSettings"];
     audio::enable([prefs[@"spatialAudio"] boolValue]);
@@ -2289,8 +2152,11 @@ void configure(Session &session) {
         motion::Direct : playerMotion([prefs[@"presentation"] intValue]);
     session.persistentBodies = [prefs[@"persistentBodies"] isEqual:@YES];
     session.filterMedia = [prefs[@"filterMedia"] boolValue];
-    if (prefs[@"lookGain"])
-        in.lookGain = std::clamp([prefs[@"lookGain"] doubleValue], 0.5, 2.0);
+    auto loadGain = [&](NSString *key, double &target, double low, double high) {
+        if (NSNumber *value = prefs[key])
+            target = std::clamp(value.doubleValue, low, high);
+    };
+    loadGain(@"lookGain", in.lookGain, 0.5, 2.0);
     if ([prefs[@"rumbleStrength"] isKindOfClass:NSNumber.class]) {
         const int value = [prefs[@"rumbleStrength"] intValue];
         if (value >= 0 && value <= 100 && value % 25 == 0)
@@ -2312,8 +2178,7 @@ void configure(Session &session) {
     if (prefs[@"fov"])
         session.fov = std::clamp([prefs[@"fov"] intValue], 90, 130);
     in.native = [prefs[@"native"] boolValue];
-    if (prefs[@"zoom"])
-        in.zoom = std::clamp([prefs[@"zoom"] doubleValue], 0.25, 1.0);
+    loadGain(@"zoom", in.zoom, 0.25, 1.0);
     if (prefs[@"scale"])
         session.scale = std::clamp([prefs[@"scale"] intValue], 1, MaxScale);
     if (prefs[@"fps"])
@@ -2322,10 +2187,8 @@ void configure(Session &session) {
     in.wheelEnabled = [prefs[@"weaponWheel"] isEqual:@YES];
     in.holdCrouch = [prefs[@"holdCrouch"] isEqual:@YES];
     in.padHoldCrouch = [prefs[@"padHoldCrouch"] isEqual:@YES];
-    if (prefs[@"sensitivity"])
-        in.sensitivity = std::clamp([prefs[@"sensitivity"] doubleValue], 0.5, 2.0);
-    if (prefs[@"deadzone"])
-        in.deadzone = std::clamp([prefs[@"deadzone"] doubleValue], 0.05, 0.25);
+    loadGain(@"sensitivity", in.sensitivity, 0.5, 2.0);
+    loadGain(@"deadzone", in.deadzone, 0.05, 0.25);
     in.bindings = readBindings(prefs);
     decode(in.mapping, prefs[@"pad"], [](int v) { return v >= 0 && v < PadButtons; });
 }

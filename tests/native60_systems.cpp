@@ -6,8 +6,7 @@
 #include <cstring>
 #include <vector>
 #ifdef CHECK_GAME_MODULE
-#include "StaticRecompABI.h"
-#include <dlfcn.h>
+#include "GuestModule.hpp"
 #endif
 
 using namespace enhanced;
@@ -319,14 +318,8 @@ void thresholds() {
 }
 #else
 void translated(const char *file) {
-    auto lib = dlopen(file, RTLD_NOW | RTLD_LOCAL);
-    assert(lib);
-    auto get = reinterpret_cast<StaticRecompGetModuleFn>(dlsym(lib, "staticrecomp_get_module"));
-    assert(get);
-    const auto *module = get();
-    assert(module && module->abi_version == STATICRECOMP_ABI_VERSION);
-    assert(module->cpu_abi_version == GXRUNTIME_CPU_ABI_VERSION && module->cpu_state_size == sizeof(Guest));
-    assert(!std::strcmp(module->game_id, "GR8E69"));
+    const GuestModule guestModule(file);
+    const auto *module = guestModule.module;
     Fixture f;
     auto &cpu = f.cpu;
     auto m = f.m;
@@ -749,7 +742,6 @@ void translated(const char *file) {
     };
     assert(shake(false, {2}) == 60 && shake(false, {1}) == 120);
     assert(shake(true, {1}) == 60 && shake(true, {1, 2, 1, 1, 1}) == 60);
-    dlclose(lib);
 }
 #endif
 } // namespace

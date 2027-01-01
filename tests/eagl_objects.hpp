@@ -903,15 +903,7 @@ void delayedCopies(unsigned samples) {
     assert(gpu.completed == 5 && gpu.published == 5 && !gpu.failed);
 }
 
-int testFittedViews() {
-    auto device = MTLCreateSystemDefaultDevice();
-    if (![device supportsFamily:MTLGPUFamilyApple1])
-        return 77;
-    for (unsigned samples : {1, 2, 4}) {
-        if (![device supportsTextureSampleCount:samples])
-            continue;
-        ViewStrip f;
-        fittedViews(f.mesh, f.d, f.ram, samples);
-    }
-    return 0;
+void testFittedViews(unsigned samples) {
+    ViewStrip f;
+    fittedViews(f.mesh, f.d, f.ram, samples);
 }

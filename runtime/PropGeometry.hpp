@@ -50,6 +50,23 @@ inline XYZ point(Memory m, unsigned address) {
 }
 inline float dot(XYZ a, XYZ b) { return a.x * b.x + a.y * b.y + a.z * b.z; }
 
+template <class Real> struct Vec {
+    Real x, y, z;
+    Vec operator+(Vec p) const { return {x + p.x, y + p.y, z + p.z}; }
+    Vec operator-(Vec p) const { return {x - p.x, y - p.y, z - p.z}; }
+    Vec operator*(Real t) const { return {x * t, y * t, z * t}; }
+    Real dot(Vec p) const { return x * p.x + y * p.y + z * p.z; }
+    Vec cross(Vec p) const { return {y * p.z - z * p.y, z * p.x - x * p.z, x * p.y - y * p.x}; }
+    Real squared() const { return dot(*this); }
+    // Use the same two endpoints for both faces of a shared seam.
+    // Independent barycentric sums can reject *both* faces.
+    bool misses(Vec a, Vec b, Vec c) const {
+        const Real ab = dot(a.cross(b)), bc = dot(b.cross(c)), ca = dot(c.cross(a));
+        return std::min({ab, bc, ca}) < 0 && std::max({ab, bc, ca}) > 0;
+    }
+    bool valid() const { return std::isfinite(squared()); }
+};
+
 struct Reader {
     Memory m;
     unsigned part = 0, primitiveCount = 0, primitives[32]{};
@@ -96,7 +113,7 @@ struct Reader {
             m.word(object + offsetof(StaticObject, flags) + 4) || m.word(object + offsetof(StaticObject, pathState)) ||
             m.word(object + offsetof(StaticObject, previousSpeed)) || m.word(object + offsetof(StaticObject, rotationTime)) ||
             m.word(layout::player::GameFlow + offsetof(layout::player::FlowPrefix, levelIsShell)) ||
-            !m.player() || m.word(layout::player::Multiplayer) || m.word(layout::player::Coop) || m.leavingLevel())
+            !m.soloPlayer() || m.word(layout::player::Coop) || m.leavingLevel())
             return Model::None;
         const auto progress = m.progress();
         if (progress.mission != 1 || (progress.level != 3 && progress.level != 9))

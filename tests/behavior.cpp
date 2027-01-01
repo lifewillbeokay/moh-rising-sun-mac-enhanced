@@ -1,14 +1,11 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
+#include "GameFixture.hpp"
 #include "../runtime/Behavior.hpp"
 #include "../runtime/Dispatch.hpp"
 #include <algorithm>
 #include <cassert>
 #include <string_view>
 #include <vector>
-#ifdef CHECK_GAME_MODULE
-#include "StaticRecompABI.h"
-#include <dlfcn.h>
-#endif
 
 using namespace enhanced;
 using namespace enhanced::behavior;
@@ -18,32 +15,9 @@ constexpr Address EventPool = 0x80326d00, SharedThreat = 0x8031d040;
 constexpr Address BlocksBase = 0x80800000, Stack = 0x80900000, Player = 0x80a00000,
                   First = 0x80b00000, Second = First + 0x100, Source = First + 0x200,
                   Buddy = First + 0x300, Record = First + 0x400;
-#ifdef CHECK_GAME_MODULE
-using Guest = CPUState;
-#else
-struct Guest {
-    Address pc{}, lr{}, gpr[32]{};
-    double fpr[32]{};
-    unsigned char *ram{};
-    unsigned ram_size{}, exception{};
-    std::int64_t downcount{};
-};
-#endif
 
-struct Fixture {
-    std::vector<unsigned char> ram = std::vector<unsigned char>(0x1800000);
-    Memory m{ram.data()};
-    Session session;
-    Guest cpu{};
-
-    Fixture() {
-        play::session = &session;
-        session.logical = 3;
-        cpu.ram = ram.data();
-        cpu.ram_size = ram.size();
-        cpu.gpr[1] = Stack;
-        m.putWord(0x802c1b3c, 1);
-        m.putWord(0x803e6d98, Player);
+struct Fixture : GameFixture {
+    Fixture() : GameFixture(3, Player, Stack) {
         m.putWord(Buddy + 0x38, ~0u);
         m.putWord(Source + 0x24, 101);
         m.putWord(EventPool, 9);
@@ -55,7 +29,6 @@ struct Fixture {
         for (unsigned i = 0; i < 127; ++i)
             m.putWord(BlocksBase + i * 40 + 36, BlocksBase + (i + 1) * 40);
     }
-    ~Fixture() { play::session = nullptr; }
 
     Address hear(Address listener, float x, Address source, unsigned event) {
         m.put(SharedThreat, x);
@@ -80,13 +53,10 @@ void eventFields() {
     const auto m = f.m;
     auto &cpu = f.cpu;
     // Every mismatched allocator field and invalid link must leave the pool untouched.
-    auto reject = [&](Address field, unsigned value) {
-        const auto old = m.word(field);
-        m.putWord(field, value);
+    const auto reject = withChangedWord(m, [&] {
         const auto before = f.ram;
         assert(!snapshot(m) && f.ram == before);
-        m.putWord(field, old);
-    };
+    });
     reject(EventPool, 8);
     reject(EventPool + 4, 9);
     reject(EventPool + 8, 127);
@@ -216,12 +186,7 @@ void gunfireRange() {
     check(0.5f, 5, 0.8f);
     check(0.8f, 5, 0.8f);
     shot(f);
-    auto reject = [&](Address field, unsigned value) {
-        const auto saved = f.m.word(field);
-        f.m.putWord(field, value);
-        check(1, 3, 1);
-        f.m.putWord(field, saved);
-    };
+    const auto reject = withChangedWord(f.m, [&] { check(1, 3, 1); });
     reject(Props + 0xc, 20 << 16);
     reject(Props + 0x64, 0);
     reject(Weapon + 0x300, 0x817ffffc);
@@ -348,12 +313,7 @@ void tankArrivalRange() {
     m.put(Point, 30);
     check(false); // already within the normal range
     m.put(Point, 31);
-    auto reject = [&](Address field, unsigned value) {
-        const auto saved = m.word(field);
-        m.putWord(field, value);
-        check(false);
-        m.putWord(field, saved);
-    };
+    const auto reject = withChangedWord(m, [&] { check(false); });
     reject(Scene + 0x12c, 4); // moving toward the endpoint
     reject(Scene + 0xe0, Buddy); // active spline
     reject(Scene + 0x100, 0x3f800000); // nonzero speed
@@ -395,12 +355,9 @@ void tankAim() {
     cpu.pc = cpu.lr = TankAfterStatus;
     cpu.gpr[31] = Tank;
     const auto before = f.ram;
-    auto reject = [&](Address address, unsigned value) {
-        const auto saved = f.m.word(address);
-        f.m.putWord(address, value);
+    const auto reject = withChangedWord(f.m, [&] {
         assert(!intercept(cpu) && cpu.pc == TankAfterStatus && !cpu.downcount);
-        f.m.putWord(address, saved);
-    };
+    });
     reject(Tank + 0x598, 0x01070000); // allied tank
     reject(Tank + 0x5e8, 4);
     reject(Tank + 0xb0, 0);
@@ -618,14 +575,8 @@ void guards() {
 
 #ifdef CHECK_GAME_MODULE
 void translated(const char *file) {
-    auto lib = dlopen(file, RTLD_NOW | RTLD_LOCAL);
-    assert(lib);
-    auto get = reinterpret_cast<StaticRecompGetModuleFn>(dlsym(lib, "staticrecomp_get_module"));
-    assert(get);
-    const auto *module = get();
-    assert(module && module->abi_version == STATICRECOMP_ABI_VERSION);
-    assert(module->cpu_abi_version == GXRUNTIME_CPU_ABI_VERSION && module->cpu_state_size == sizeof(Guest));
-    assert(!std::strcmp(module->game_id, "GR8E69"));
+    const GuestModule guestModule(file);
+    const auto *module = guestModule.module;
     Fixture f;
     auto m = f.m;
     auto &cpu = f.cpu;
@@ -944,37 +895,21 @@ void translated(const char *file) {
         change(-1);
         assert(!inArea(1) && !inArea(2));
     }
-    dlclose(lib);
 }
+#else
+constexpr auto translated = nullptr;
 #endif
 } // namespace
 
 int main(int argc, char **argv) {
-    assert(argc == 2);
-    const std::string_view test(argv[1]);
-    if (test == "hearing")
-        hearing();
-    else if (test == "events")
-        eventFields();
-    else if (test == "gunfire") {
-        gunfireRange();
-        hearingMatrix();
-    } else if (test == "gunner")
-        gunnerDistance();
-    else if (test == "arrival")
-        tankArrivalRange();
-    else if (test == "tank")
-        tankAim();
-    else if (test == "zones") {
-        zones();
-        zoneSequences();
-    } else if (test == "guards")
-        guards();
-#ifdef CHECK_GAME_MODULE
-    else
-        translated(argv[1]);
-#else
-    else
-        return 1;
-#endif
+    return runCase(argc, argv, {
+        {"hearing", hearing},
+        {"events", eventFields},
+        {"gunfire", [] { gunfireRange(); hearingMatrix(); }},
+        {"gunner", gunnerDistance},
+        {"arrival", tankArrivalRange},
+        {"tank", tankAim},
+        {"zones", [] { zones(); zoneSequences(); }},
+        {"guards", guards},
+    }, translated);
 }

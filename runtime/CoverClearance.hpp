@@ -112,8 +112,7 @@ inline bool keepOutsideAim(Memory m, Address ai, Address best, Address candidate
 }
 
 template <class Guest> bool intercept(Guest &cpu) {
-    if (!enabled || !play::session || !play::session->logical || !cpu.ram ||
-        cpu.ram_size < 0x1800000 || cpu.exception || !boundary(cpu.pc) || cpu.lr != cpu.pc)
+    if (!enabled || !play::logicalFrame(cpu) || !boundary(cpu.pc) || cpu.lr != cpu.pc)
         return false;
     // ChooseCoverPointByType requires ProvidesCover, whereas the untargeted
     // GetClosestUsableCoverPoint path requires !IsBlocked.
@@ -122,7 +121,7 @@ template <class Guest> bool intercept(Guest &cpu) {
         return false;
     Memory m{cpu.ram};
     const Address ai = cpu.gpr[targeted ? 26 : 27], stack = cpu.gpr[1];
-    if (!m.player() || m.word(layout::player::Multiplayer) || m.progress().mission != 1 ||
+    if (!m.soloPlayer() || m.progress().mission != 1 ||
         !Memory::contains(ai, sizeof(npc::SoldierAI)) || !Memory::contains(stack, 20))
         return false;
     const auto kind = m.word(ai + npc::Team) >> 16, actor = m.word(ai + npc::SceneNode);

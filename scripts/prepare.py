@@ -6,6 +6,7 @@ import hashlib
 import json
 from pathlib import Path
 import struct
+from typing import BinaryIO
 
 ROOT = Path(__file__).resolve().parents[1]
 TARGET = json.loads((ROOT / "config/GR8E69.json").read_text())
@@ -14,10 +15,10 @@ TARGET = json.loads((ROOT / "config/GR8E69.json").read_text())
 class Reader:
     """Logical reads from a raw GameCube image or sparse CISO."""
 
-    def __init__(self, stream):
+    def __init__(self, stream: BinaryIO) -> None:
         self.file = stream
         self.size = stream.seek(0, 2)
-        self.blocks = None
+        self.blocks: dict[int, int] | None = None
         stream.seek(0)
         header = stream.read(32768)
         if header[:4] == b"CISO":
@@ -36,7 +37,7 @@ class Reader:
                 raise ValueError("Truncated CISO")
             self.size = len(header[8:]) * self.block
 
-    def read(self, offset, length):
+    def read(self, offset: int, length: int) -> bytes:
         if offset < 0 or length < 0 or offset + length > self.size:
             raise ValueError("Read outside image")
         result = bytearray()
@@ -59,7 +60,7 @@ class Reader:
         return bytes(result)
 
 
-def inspect(image, number):
+def inspect(image: Reader, number: int) -> tuple[bytes, dict[str, bytes]]:
     header = image.read(0, 0x440)
     expected = TARGET["disc_id"].encode() + bytes((number - 1, TARGET["revision"]))
     if header[:8] != expected or header[28:32] != bytes.fromhex("c2339f3d"):
@@ -99,7 +100,7 @@ def inspect(image, number):
     return header, binaries
 
 
-def from_reconstruction(path):
+def from_reconstruction(path: Path) -> dict[int, bytes]:
     """Use the matching project's verified, locally linked code if requested."""
     expected_size, digest = TARGET["reconstruction"]
     data = path.read_bytes()
@@ -109,7 +110,8 @@ def from_reconstruction(path):
     return {table[i + 18]: data[table[i] : table[i] + table[i + 36]] for i in range(7) if table[i]}
 
 
-def translation_input(boot, game, rebuilt=None):
+def translation_input(boot: bytes | bytearray, game: bytes | bytearray,
+                      rebuilt: dict[int, bytes] | None = None) -> bytearray:
     """Pack non-overlapping text for DolRecomp. This DOL is never booted."""
     blocks = []
     for i in range(7):
@@ -135,9 +137,10 @@ def translation_input(boot, game, rebuilt=None):
             blocks.append((addr, code))
     dol = bytearray(256)
     previous = 0
-    if [addr for addr, _ in sorted(blocks)] != [0x80035300, 0x800356A0, 0x80500000, 0x805003A0]:
+    blocks.sort()
+    if [addr for addr, _ in blocks] != [0x80035300, 0x800356A0, 0x80500000, 0x805003A0]:
         raise ValueError("Unexpected executable map")
-    for i, (address, code) in enumerate(sorted(blocks)):
+    for i, (address, code) in enumerate(blocks):
         if address < previous or not code or len(code) % 4:
             raise ValueError("Overlapping or misaligned code")
         dol.extend(bytes(-len(dol) % 32))
@@ -149,15 +152,18 @@ def translation_input(boot, game, rebuilt=None):
     return dol
 
 
-def prepare(paths, build, rebuilt=None):
+def prepare(paths: list[Path], build: Path, rebuilt: Path | None = None) -> None:
+    binaries: dict[str, bytes] | None = None
     for number, path in enumerate(paths, 1):
         with path.open("rb") as f:
             _, checked = inspect(Reader(f), number)
-        if number == 1:
+        if binaries is None:
             binaries = checked
         elif checked != binaries:
             raise ValueError("Discs have different executables")
         print(f"Disc {number} verified, four pinned executables")
+    if binaries is None:
+        raise ValueError("Missing Disc 1")
     linked = from_reconstruction(rebuilt) if rebuilt else None
     packed = translation_input(binaries["boot.dol"], binaries["MOH3RDVD.ELF"], linked)
     if hashlib.sha256(packed).hexdigest() != TARGET["translation_sha256"]:

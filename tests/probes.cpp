@@ -1,34 +1,23 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
+#include "GameFixture.hpp"
 #include "../runtime/CollisionProbes.hpp"
 #include "../runtime/Dispatch.hpp"
 #include "SceneryFixture.hpp"
 #include <cassert>
 #include <limits>
 #include <vector>
-#ifdef CHECK_GAME_MODULE
-#include "StaticRecompABI.h"
-#include <dlfcn.h>
-#endif
 
 using namespace enhanced;
 using namespace enhanced::probes;
 
 namespace {
 constexpr Address Stack = 0x81600000, Player = 0x80800000;
-struct Fixture {
-    Session session;
-    std::vector<unsigned char> ram = std::vector<unsigned char>(0x1800000);
-    Memory m{ram.data()};
 
-    Fixture() {
-        play::session = &session;
-        session.logical = 12;
-        m.putWord(0x802c1b3c, 1);
-        m.putWord(0x803e6d98, Player);
+struct Fixture : GameFixture {
+    Fixture() : GameFixture(12, Player) {
         counters = {};
         flights = {};
     }
-    ~Fixture() { play::session = nullptr; }
 };
 
 // A type-3 shot by an ordinary enemy. Use raw GR8E69 offsets so an
@@ -217,12 +206,7 @@ void muzzle() {
     wrong = cpu;
     wrong.exception = 1;
     check(wrong);
-    const auto reject = [&](Address field, unsigned value) {
-        const auto original = m.word(field);
-        m.putWord(field, value);
-        check(cpu);
-        m.putWord(field, original);
-    };
+    const auto reject = withChangedWord(m, [&] { check(cpu); });
     reject(Stack + 4, 0x8014c8a8); // wrong CreateBullet caller
     reject(Stack + 0x11c, 0x8014bf1c); // different shoot type
     reject(0x803e7568, Factory + 4);
@@ -306,12 +290,7 @@ void playerImpact() {
     auto wrong = cpu;
     wrong.lr += 4;
     hit(wrong, false);
-    const auto reject = [&](Address field, unsigned value) {
-        const auto original = m.word(field);
-        m.putWord(field, value);
-        hit(cpu, false);
-        m.putWord(field, original);
-    };
+    const auto reject = withChangedWord(m, [&] { hit(cpu, false); });
     reject(Bullet - 8, 999); // recycled projectile
     reject(Shooter - 8, 999); // recycled actor
     reject(Bullet + 0xe0, Player);
@@ -561,14 +540,8 @@ template <class Module> void translatedEndpoint(const Module *module) {
 // FixTeleportLocation and DetectGround. Only the scene, volume hits and
 // constants are synthetic. No instruction bytes or assets are included.
 void translated(const char *file) {
-    auto lib = dlopen(file, RTLD_NOW | RTLD_LOCAL);
-    assert(lib);
-    auto get = reinterpret_cast<StaticRecompGetModuleFn>(dlsym(lib, "staticrecomp_get_module"));
-    assert(get);
-    const auto *module = get();
-    assert(module && module->abi_version == STATICRECOMP_ABI_VERSION);
-    assert(module->cpu_abi_version == GXRUNTIME_CPU_ABI_VERSION && module->cpu_state_size == sizeof(CPUState));
-    assert(!std::strcmp(module->game_id, "GR8E69"));
+    const GuestModule guestModule(file);
+    const auto *module = guestModule.module;
 
     translatedShot(module);
     translatedEndpoint(module);
@@ -692,29 +665,21 @@ void translated(const char *file) {
                    m.number(Actor + 0x108) == -3);
         }
     }
-    dlclose(lib);
 }
 #endif
 } // namespace
 
 int main(int argc, char **argv) {
-    assert(argc == 2);
 #ifdef CHECK_GAME_MODULE
+    assert(argc == 2);
     translated(argv[1]);
 #else
-    const std::string_view test{argv[1]};
-    if (test == "rays")
-        rays();
-    else if (test == "mixed")
-        mixed();
-    else if (test == "muzzle")
-        muzzle();
-    else if (test == "player-impact")
-        playerImpact();
-    else if (test == "guards")
-        guards();
-    else
-        return 1;
+    return runCase(argc, argv, {
+        {"rays", rays},
+        {"mixed", mixed},
+        {"muzzle", muzzle},
+        {"player-impact", playerImpact},
+        {"guards", guards},
+    });
 #endif
-    return 0;
 }

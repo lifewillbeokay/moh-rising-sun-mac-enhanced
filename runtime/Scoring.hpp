@@ -141,12 +141,11 @@ inline bool firstContact(const Projectiles &pool, Address p, unsigned slot, Addr
 }
 
 template <class Guest> bool intercept(Guest &cpu) {
-    if (!enabled || (cpu.pc == GetAI && cpu.lr != CheckTeam) || !play::session ||
-        !play::session->logical || !cpu.ram || cpu.ram_size < 0x1800000 || cpu.exception)
+    if (!enabled || (cpu.pc == GetAI && cpu.lr != CheckTeam) || !play::logicalFrame(cpu))
         return false;
     Memory m{cpu.ram};
-    const auto player = m.player();
-    if (!player || m.word(guest::Multiplayer) || m.word(guest::Coop))
+    const auto player = m.soloPlayer();
+    if (!player || m.word(guest::Coop))
         return false;
     if (cpu.pc == Created) {
         tagPellet(cpu, m, player);

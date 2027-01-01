@@ -1,8 +1,8 @@
 """Synthetic timings and private state library validation, without game data."""
 
-from pathlib import Path
 import tempfile
 import unittest
+from pathlib import Path
 
 from scripts import performance as perf
 
@@ -12,7 +12,7 @@ def fixture():
     lines = ["[enhanced] ARM64 rendering ranges active"]
     for n in range(260, 510):
         lines.extend([
-            f"[enhanced] t=15 width=1920 budget=1.50",
+            "[enhanced] t=15 width=1920 budget=1.50",
             f"[scenario] update={n} map=1 level=11 shots={int(n > 387)} timer={2*n} "
             f"ammo={8-int(n > 387)} pad={7 if n >= 387 else 0} fov=100",
             "[features] ratio=2 samples=2 wide=1",

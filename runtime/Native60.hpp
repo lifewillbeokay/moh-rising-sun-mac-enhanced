@@ -46,9 +46,7 @@ inline bool boundary(uint32_t pc) {
 }
 
 template <class Guest> inline bool intercept(Guest &cpu) {
-    const auto *s = play::session;
-    if (!s || !s->native60Active || !dispatch::active || !cpu.ram ||
-        cpu.ram_size < 0x01800000 || cpu.exception || cpu.host_call)
+    if (!play::nativeFrame(cpu) || !dispatch::active)
         return false;
     if (cpu.pc == FlashRandom)
         return muzzleFlash(cpu);
@@ -76,8 +74,6 @@ template <class Guest> inline bool intercept(Guest &cpu) {
     if (cpu.pc != WaitForRetrace || cpu.lr != DriveReturn ||
         cpu.gpr[31] != 1 || cpu.gpr[30] != 0)
         return false;
-    cpu.pc = cpu.lr;
-    --cpu.downcount;
-    return true;
+    return play::skipCall(cpu);
 }
 } // namespace enhanced::native60

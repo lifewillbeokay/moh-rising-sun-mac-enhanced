@@ -1,13 +1,10 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
+#include "GameFixture.hpp"
 #include "../runtime/Dispatch.hpp"
 #include "../runtime/PropProjectiles.hpp"
 #include "PropGeometryFixture.hpp"
 #include <cassert>
 #include <vector>
-#ifdef CHECK_GAME_MODULE
-#include "StaticRecompABI.h"
-#include <dlfcn.h>
-#endif
 
 namespace {
 using namespace prop_fixture;
@@ -42,14 +39,8 @@ void triangles() {
 // candidates. A plain box at x=-.5 must beat the prop face at x=0 even though
 // the prop's coarse box begins earlier. Also test an obstacle behind the gap.
 void detect(const char *path, Memory m) {
-    auto lib = dlopen(path, RTLD_NOW | RTLD_LOCAL);
-    assert(lib);
-    auto get = reinterpret_cast<StaticRecompGetModuleFn>(dlsym(lib, "staticrecomp_get_module"));
-    assert(get);
-    const auto *module = get();
-    assert(module && module->abi_version == STATICRECOMP_ABI_VERSION &&
-           module->cpu_abi_version == GXRUNTIME_CPU_ABI_VERSION &&
-           module->cpu_state_size == sizeof(CPUState) && !std::strcmp(module->game_id, "GR8E69"));
+    const GuestModule guestModule(path);
+    const auto *module = guestModule.module;
     constexpr unsigned Scene = 0x803e6d90, Other = 0x80900000, Block = Other + 0x240,
                        Candidates = Other + 0x400, Results = Other + 0x500, End = 0x80412344;
     m.putWord(Other, 0x802e4920);
@@ -134,7 +125,6 @@ void detect(const char *path, Memory m) {
                     assert(m.number(Results + 8) == .5f * depth);
                     assert(m.word(0x80330b0c) == 1); // guest freed all discarded contacts
                 }
-    dlclose(lib);
 }
 #endif
 } // namespace
@@ -223,12 +213,7 @@ int main() {
         assert(fire(-2, 2, .75f, .25f) == 2 && m.number(Pair + 12) == .25f);
         assert(m.number(Contact + 16) == -1);
     };
-    auto guard = [&](unsigned address, unsigned value) {
-        const auto saved = m.word(address);
-        m.putWord(address, value);
-        unchanged();
-        m.putWord(address, saved);
-    };
+    const auto guard = withChangedWord(m, unchanged);
     // Mounted fire uses a second projectile pool. Never treat a stale
     // allocation, a thrown weapon or an ID from the other pool as a bullet.
     guard(Bullet + 0x40, 3);

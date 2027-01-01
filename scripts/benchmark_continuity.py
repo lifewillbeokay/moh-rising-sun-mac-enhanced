@@ -2,16 +2,21 @@
 """Compare two muted Enhanced builds on identical Adaptive campaign replays."""
 
 import argparse
-from collections import Counter, defaultdict
 import json
 import math
-from pathlib import Path
 import statistics
 import subprocess
 import tempfile
+from collections import Counter, defaultdict
+from itertools import pairwise
+from pathlib import Path
+from typing import TypedDict
 
 if __package__:
-    from . import benchmark_enhancements as bench, campaign, performance as perf, verify_eagl as eagl
+    from . import benchmark_enhancements as bench
+    from . import campaign
+    from . import performance as perf
+    from . import verify_eagl as eagl
 else:
     import benchmark_enhancements as bench
     import campaign
@@ -24,11 +29,57 @@ METRICS = ("fps", "updates", "speed", "cpu_mean", "cpu_p95", "wall_p95", "wall_p
            "gaps50", "gaps100", "late_updates", "underruns")
 
 
-def p95(values):
+class Options(TypedDict, total=False):
+    bodies: bool
+    short_queue: bool
+
+
+class Plan(Options):
+    version: int
+    cases: list[perf.Checkpoint]
+    order: str
+    switches: dict[str, str]
+    binary_sha256: dict[str, str]
+
+
+class Comparison(TypedDict):
+    order: str
+    complete: bool
+    errors: list[str]
+
+
+class Observation(TypedDict, total=False):
+    queue: dict[str, int]
+    bodies: dict[str, int]
+    log_sha256: str
+
+
+class Run(Observation):
+    metrics: dict[str, float]
+    renderer: dict[str, int | dict[str, int]]
+    display: dict[str, float | dict[str, float] | None]
+    trace_sha256: str
+
+
+class Summary(TypedDict, total=False):
+    pooled: dict[str, dict[str, float | None]]
+
+
+class Report(Summary):
+    plan: Plan
+    repeat: int
+    runs: dict[str, Run]
+    pairs: dict[str, Comparison]
+
+
+Trace = tuple[list[list[int]], list[tuple[int, int]]]
+
+
+def p95(values: list[float]) -> float | None:
     return sorted(values)[math.ceil(.95 * len(values)) - 1] if values else None
 
 
-def worst_second(shown):
+def worst_second(shown: list[tuple[int, int, int]]) -> dict[str, float] | None:
     """Slowest trailing second in one replay, including both endpoint updates."""
     first = 0
     worst = None
@@ -67,11 +118,11 @@ def presentation(log, case, pool):
     # require intermediate images to precede their own real frame.
     shown = sorted((r["us"], r["update"], -r["middle"]) for r in rows("shown") if r["us"])
     observed = Counter((n, -m) for _, n, m in shown)
-    if observed - expected or any(a[1:] > b[1:] for a, b in zip(shown, shown[1:])):
+    if observed - expected or any(a[1:] > b[1:] for a, b in pairwise(shown)):
         raise ValueError("Unexpected or out-of-order presentation")
     queued = {r["update"]: r["enqueue"] for r in dispatch}
     leads = [(t - queued[n]) / 1000 for t, n, m in shown if not m and 0 < queued[n] <= t]
-    gaps = [(b[0] - a[0]) / 1000 for a, b in zip(shown, shown[1:])]
+    gaps = [(b[0] - a[0]) / 1000 for a, b in pairwise(shown)]
     timing = bench.presentation(log, case)
     complete = observed == expected and not timing["dropped"] and all(g > 0 for g in gaps)
     # A zero callback may mean the display was locked. Preserve the observed
@@ -87,7 +138,8 @@ def presentation(log, case, pool):
     pool["leads"].extend(leads)
     pool["gaps"].extend(gaps)
     pool["paired"] += sum(bool(r["views"]) for r in frames)
-    pool["missing"] += sum((expected - observed).values())
+    missing = sum((expected - observed).values())
+    pool["missing"] += missing
     return dict(**eagl.view_coverage(frames, start, end),
                 composed_middle=sum(r["views"] for r in frames),
                 worst_second=worst, longest_without_shown_extra=stall,
@@ -96,7 +148,7 @@ def presentation(log, case, pool):
                 lead_median_ms=statistics.median(leads) if leads else None,
                 timestamps_complete=complete,
                 real_without_timestamp=sum(not observed[n, 0] for n in range(start, end)),
-                missing_timestamps=sum((expected - observed).values()),
+                missing_timestamps=missing,
                 **{k: timing[k] for k in ("presented", "middle", "dropped", "missing_real",
                                            "presented_fps", "gap_p95_ms", "gap_max_ms")})
 
@@ -118,40 +170,46 @@ def pooled(pool):
                 lead_samples=len(pool["leads"]), lead_p95_ms=p95(pool["leads"]))
 
 
-def measure(log, case, pool):
+def measure(log: str, case: perf.Checkpoint, pool) -> tuple[Run, Trace]:
     if "[test-audio] muted=1" not in log.splitlines():
         raise ValueError("Missing confirmation of test-only mute")
     eagl.play_sample(log, case)
     if any(r["packet_errors"] or r["errors"] for r in eagl.counters(log, "eagl-play")):
         raise ValueError("Renderer validation failed")
     motion = [r for r in eagl.counters(log, "eagl-motion") if case["start"] <= r["tick"] < case["end"]]
-    renderer = dict(samples=len(motion), **{k: sum(r[k] for r in motion)
-                                          for k in ("actors", "rigid", "held", "paired")})
+    renderer: dict[str, int | dict[str, int]] = {"samples": len(motion)}
+    for key in ("actors", "rigid", "held", "paired"):
+        renderer[key] = sum(r[key] for r in motion)
     raster = [r for r in eagl.counters(log, "eagl-raster") if case["start"] <= r["update"] < case["end"]]
     if raster:
         renderer["raster_widths"] = dict(Counter(str(r["width"]) for r in raster))
     raw = perf.measure(log, case)
-    metrics = {k: raw[k] for k in METRICS}
+    metrics: dict[str, float] = {}
+    for key in METRICS:
+        value = raw[key]
+        if not isinstance(value, (int, float)):
+            raise ValueError(f"Non-numeric performance metric {key}")
+        metrics[key] = value
     timing = perf.records(log, "timing", case)
     pool["cpu"].extend(r["cpu"] / 1000 for r in timing)
     for ms in (50, 100):
         metrics[f"wall_gaps{ms}"] = sum(row["wall"] >= ms * 1000 for row in timing)
     trace = campaign.trace(log, case, 2, 0)
     controls = [(r["pad"], r["mountedShot"]) for r in perf.records(log, "scenario", case)]
-    return dict(metrics=metrics, renderer=renderer, display=presentation(log, case, pool),
-                trace_sha256=campaign.fingerprint([trace, controls])), (trace, controls)
+    return Run(metrics=metrics, renderer=renderer, display=presentation(log, case, pool),
+               trace_sha256=campaign.fingerprint([trace, controls])), (trace, controls)
 
 
-def compare(before, after):
+def compare(before: Trace, after: Trace) -> str | None:
     trace, controls = before
     other, pads = after
-    for i, (a, b) in enumerate(zip(controls, pads)):
+    for i, (a, b) in enumerate(zip(controls, pads, strict=True)):
         if a != b:
             return f"update {trace[i][0]}, pad/mountedShot {a} -> {b}"
     return campaign.compare(trace, other)
 
 
-def plan(args, binaries):
+def plan(args: argparse.Namespace, binaries: dict[str, Path]) -> Plan:
     names = (args.names or list(MISSIONS)) + args.stress
     if len(set(names)) != len(names):
         raise ValueError("Choose distinct checkpoints")
@@ -171,7 +229,7 @@ def plan(args, binaries):
         if not binary or b"[test-audio] muted=" not in binary.read_bytes():
             raise ValueError("Provide --before and --after executables with test mute support")
         hashes[variant] = perf.digest(binary)
-    result = dict(version=1, cases=cases, order=args.order, switches=switches, binary_sha256=hashes)
+    result = Plan(version=1, cases=cases, order=args.order, switches=switches, binary_sha256=hashes)
     if args.bodies:
         result["bodies"] = True
     if args.short_queue:
@@ -195,9 +253,10 @@ def queue_observations(log, case, enabled):
                 trims=sum(r["early_trim"] for r in window))
 
 
-def trial(root, key, binary, case, report, read_only, pool):
+def trial(root: Path, key: str, binary: Path, case: perf.Checkpoint, report: Report,
+          read_only: bool, pool) -> tuple[Run, Trace]:
     path = root / (key + ".log")
-    cached = report["runs"].get(key, {})
+    cached = report["runs"].get(key)
     switches = report["plan"]["switches"].copy()
     bodies = report["plan"].get("bodies") and key.endswith("-B")
     if bodies:
@@ -205,7 +264,7 @@ def trial(root, key, binary, case, report, read_only, pool):
     if report["plan"].get("short_queue") and key.endswith("-B"):
         switches["RISING_SUN_SHORT_QUEUE"] = "1"
 
-    def read(log):
+    def read(log: str) -> tuple[Run, Trace]:
         data, trace = measure(log, case, pool)
         if report["plan"].get("short_queue"):
             data["queue"] = queue_observations(log, case, key.endswith("-B"))
@@ -218,9 +277,11 @@ def trial(root, key, binary, case, report, read_only, pool):
                                   for k in ("deaths", "captured", "unlinked", "frozen", "visible")}
         return data, trace
 
-    if path.is_file() and cached.get("log_sha256") == perf.digest(path):
+    digest = cached and cached.get("log_sha256")
+    if digest and path.is_file() and digest == perf.digest(path):
         data, trace = read(path.read_text(errors="replace"))
-        return dict(data, log_sha256=cached["log_sha256"]), trace
+        data["log_sha256"] = digest
+        return data, trace
     if read_only:
         raise ValueError(f"No verified log for {key}")
     state = perf.LIBRARY / (case["sha256"] + ".sav")
@@ -238,7 +299,8 @@ def trial(root, key, binary, case, report, read_only, pool):
         data, trace = read(log)
         verify()
         (folder / "boot.log").replace(path)
-        return dict(data, log_sha256=perf.digest(path)), trace
+        data["log_sha256"] = perf.digest(path)
+        return data, trace
 
 
 def print_run(key, data):
@@ -280,12 +342,13 @@ def display_failures(display, args):
                    f"{worst['first']}–{worst['last']} (minimum {args.min_rolling_fps})")
 
 
-def run(args):
+def run(args: argparse.Namespace) -> int:
     root = args.output.resolve()
     if perf.BUILD.resolve() not in root.parents:
         raise ValueError("Choose a private output directory under .build")
     target = root / "report.json"
     binaries = dict(A=args.before, B=args.after)
+    report: Report
     if args.report_only or target.exists():
         report = json.loads(target.read_text())
         if args.short_queue and not report["plan"].get("short_queue"):
@@ -294,7 +357,7 @@ def run(args):
             raise ValueError("Different binary or replay plan. Choose a new output directory")
     else:
         root.mkdir(parents=True, exist_ok=True)
-        report = dict(plan=plan(args, binaries), repeat=0, runs={}, pairs={})
+        report = Report(plan=plan(args, binaries), repeat=0, runs={}, pairs={})
 
     def save():
         if not args.report_only:
@@ -314,8 +377,8 @@ def run(args):
         for case in report["plan"]["cases"]:
             perf.validate(case)
             name = f"{case['name']}-{rep}"
-            pair = report["pairs"][name] = dict(order=order, complete=False, errors=[])
-            traces = {}
+            pair = report["pairs"][name] = Comparison(order=order, complete=False, errors=[])
+            traces: dict[str, Trace] = {}
             for variant in order:
                 key = f"{name}-{variant}"
                 pool = pools[case["input"] + "-" + variant]
@@ -331,17 +394,15 @@ def run(args):
                              f"valid leads {display['lead_samples']}/{display['updates']})")
                     pair["errors"].append(error)
                     print(name, error, flush=True)
-                    failed = True
             pair["complete"] = True
             mismatch = compare(traces["A"], traces["B"])
             if mismatch:
                 pair["errors"].append(mismatch)
-                failed = True
             print(name, mismatch or "trace and controls match", flush=True)
             for error in display_failures(report["runs"][name + "-B"]["display"], args):
                 pair["errors"].append(error)
                 print(name, error, flush=True)
-                failed = True
+            failed |= bool(pair["errors"])
             save()
     if not failed:
         report["pooled"] = {key: pooled(pool) for key, pool in pools.items()}

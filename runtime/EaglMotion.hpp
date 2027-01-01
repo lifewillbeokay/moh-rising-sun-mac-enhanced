@@ -292,16 +292,17 @@ struct ViewHistory {
         const bool waiting = pairCooldown != 0;
         if (waiting)
             --pairCooldown;
-        if (complete && limit)
-            objects.finish(history, moves);
-        const bool moving = complete && limit && effects.finish(history.camera);
-        const bool paired = complete && limit && (moving || !moves.empty()) && history.continuous(tick);
-        if (!complete || !limit || history.camera.cut)
+        if (!complete || !limit) {
             scrolls.clear();
-        if (complete && limit)
-            history.advance(tick);
-        else
             history.reset();
+            return 0;
+        }
+        objects.finish(history, moves);
+        const bool moving = effects.finish(history.camera);
+        const bool paired = (moving || !moves.empty()) && history.continuous(tick);
+        if (history.camera.cut)
+            scrolls.clear();
+        history.advance(tick);
         if (!paired || (!verify && !costUs))
             return 0;
         if (fitted && sampling.backoff) {

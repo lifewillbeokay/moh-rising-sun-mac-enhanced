@@ -8,6 +8,8 @@
 #include "FreshLook.hpp"
 #include "FallenFixture.hpp"
 #include <cassert>
+#include <functional>
+#include <string_view>
 #include <vector>
 
 namespace enhanced::eagl {
@@ -2982,227 +2984,137 @@ void lifecycle() {
 
 int main(int argc, char **argv) {
     assert(argc == 2);
-    std::string_view action(argv[1]);
-    if (action == "history") {
-        if (!MTLCreateSystemDefaultDevice())
-            return 77;
-        history();
-    } else if (action == "history-sampling") {
-        if (!MTLCreateSystemDefaultDevice())
-            return 77;
-        historySampling();
-    } else if (action == "isolate")
-        isolate();
-    else if (action == "mixed")
-        mixed();
-    else if (action == "field")
-        fieldBoundary();
-    else if (action == "instances")
-        instances();
-    else if (action == "materials")
-        materials();
-    else if (action == "static-materials")
-        staticMaterials();
-    else if (action == "textures")
-        textures();
-    else if (action == "convert")
-        conversion();
-    else if (action == "reject")
-        reject();
-    else if (action == "pressure")
-        pressure();
-    else if (action == "cache")
-        lifecycle();
-    else if (action == "deferred-save")
-        transport_tests::deferredSave();
-    else if (action == "video-selection")
-        transport_tests::videoSelection();
-    else if (action == "scanout-ranges")
-        transport_tests::scanoutRanges();
-    else if (action == "fifo")
-        transport_tests::fifoWindow();
-    else if (action == "direct-geometry")
-        directGeometry();
-    else if (action == "environment-fade") {
-        if (!MTLCreateSystemDefaultDevice())
-            return 77;
-        environmentAndFade();
-    } else if (action == "world-lighting") {
-        if (!MTLCreateSystemDefaultDevice())
-            return 77;
-        worldLighting();
-    } else if (action == "moving-actors" || action == "moving-vehicles")
-        movingObjects(action == "moving-actors");
-    else if (action == "moving-tracers" || action == "moving-particles")
-        movingEffects(action == "moving-tracers");
-    else if (action == "effect-views") {
-        auto device = MTLCreateSystemDefaultDevice();
-        if (![device supportsFamily:MTLGPUFamilyApple1] ||
-            !device.programmableSamplePositionsSupported || ![device supportsTextureSampleCount:4])
-            return 77;
-        effectViews(false);
-        effectViews(true);
-    } else if (action == "actor-owner")
-        sharedActorPalette();
-    else if (action == "bounded-skin")
-        boundedSkinMotion();
-    else if (action == "bodies")
-        frozenBodies();
-    else if (action == "stress")
-        stress();
-    else if (action == "view-history")
-        viewHistory();
-    else if (action == "rounding") {
-        auto device = MTLCreateSystemDefaultDevice();
-        if (!device)
-            return 77;
-        channelRounding(device);
-    } else if (action == "paired-views") {
-        auto device = MTLCreateSystemDefaultDevice();
-        if (![device supportsFamily:MTLGPUFamilyApple1] ||
-            !device.programmableSamplePositionsSupported || ![device supportsTextureSampleCount:4])
-            return 77;
-        pairedViews();
-    } else if (action == "fresh-look") {
-        if (!MTLCreateSystemDefaultDevice())
-            return 77;
-        freshLook();
-    } else if (action == "fitted-views") {
-        return testFittedViews();
-    } else if (action == "native-views") {
-        if (!MTLCreateSystemDefaultDevice())
-            return 77;
-        nativeViews(60, 1);
-        nativeViews(90, 2);
-        nativeViews(120, 2);
-    } else if (action == "scroll-history") {
-        scrollHistory();
-    } else if (action == "scroll-pixels") {
-        if (!MTLCreateSystemDefaultDevice())
-            return 77;
-        scrollPixels(1);
-        scrollPixels(2);
-    } else if (action == "delayed-copies") {
-        if (!MTLCreateSystemDefaultDevice())
-            return 77;
-        delayedCopies(1);
-        delayedCopies(2);
-    } else if (action == "transfer" || action == "recycle") {
-        if (!MTLCreateSystemDefaultDevice())
-            return 77;
-        transfer(1, action == "recycle");
-        transfer(2, action == "recycle");
-    } else if (action == "particle-replay") {
-        if (!MTLCreateSystemDefaultDevice())
-            return 77;
-        particleReplay();
-    } else if (action == "particle-coordinates") {
-        if (!MTLCreateSystemDefaultDevice())
-            return 77;
-        particleCoordinates();
-    } else if (action == "filtered-channels") {
-        if (!MTLCreateSystemDefaultDevice())
-            return 77;
-        filteredParticleChannels();
-    } else if (action == "stream") {
-        if (!MTLCreateSystemDefaultDevice())
-            return 77;
-        stream();
-    } else if (action == "ammo-icons" || action == "ammo-text") {
-        ammoHud(action == "ammo-text");
-    } else if (action == "colors" || action == "sprites" || action == "glyphs") {
-        if (!MTLCreateSystemDefaultDevice())
-            return 77;
-        if (action == "colors")
-            colors();
-        else if (action == "sprites")
-            sprites();
-        else
-            glyphs();
-    } else if (action == "fog-particles") {
-        if (!MTLCreateSystemDefaultDevice())
-            return 77;
-        fogParticles();
-    } else if (action == "particle-inputs") {
-        particleInputs();
-    } else if (action == "particle-packets") {
-        particlePackets();
-    } else if (action == "particle-geometry") {
-        if (!MTLCreateSystemDefaultDevice())
-            return 77;
-        particleGeometry();
-    } else if (action == "quad" || action == "particle-interrupt") {
-        if (!MTLCreateSystemDefaultDevice())
-            return 77;
-        quad(action == "particle-interrupt");
-    } else if (action == "actors") {
-        if (!MTLCreateSystemDefaultDevice())
-            return 77;
-        actors();
-    } else if (action == "live-dimensions") {
-        transport_tests::liveDimensions();
-    } else if (action == "prepare-live") {
-        if (!MTLCreateSystemDefaultDevice())
-            return 77;
-        transport_tests::testLivePreparation();
-    } else if (action == "mip-edges") {
-        if (!MTLCreateSystemDefaultDevice())
-            return 77;
-        mipEdges();
-    } else if (action == "spark") {
-        if (!MTLCreateSystemDefaultDevice())
-            return 77;
-        spark();
-    } else if (action == "additive-edges") {
-        if (!MTLCreateSystemDefaultDevice())
-            return 77;
-        additiveEdges();
-    } else if (action == "streamed-geometry") {
-        if (!MTLCreateSystemDefaultDevice())
-            return 77;
-        streamedGeometry();
-    } else if (action == "sprite-sampling") {
-        if (!MTLCreateSystemDefaultDevice())
-            return 77;
-        spriteSampling();
-    } else if (action == "covered-texels") {
-        if (!MTLCreateSystemDefaultDevice())
-            return 77;
-        coveredTexels();
-    } else if (action == "pixel-centers") {
-        if (!MTLCreateSystemDefaultDevice())
-            return 77;
-        pixelCenters();
-    } else if (action == "resource-bindings") {
-        if (!MTLCreateSystemDefaultDevice())
-            return 77;
-        resourceBindings();
-    } else if (action == "depth-clears") {
-        auto device = MTLCreateSystemDefaultDevice();
-        if (!device)
-            return 77;
+    const std::string_view action(argv[1]);
+
+    enum class Needs { None, Metal, Apple, Paired };
+    struct Test {
+        std::string_view name;
+        Needs needs;
+        std::function<void()> run;
+    };
+    id<MTLDevice> device = nil;
+    auto forEachSampleCount = [&](void (*run)(unsigned)) {
         for (unsigned samples : {1, 2, 4})
             if ([device supportsTextureSampleCount:samples])
-                depthClears(samples);
-    } else if (action == "surface") {
-        if (!MTLCreateSystemDefaultDevice())
-            return 77;
-        surface(1);
-        surface(2);
-    } else if (action == "metal") {
-        if (!MTLCreateSystemDefaultDevice())
-            return 77;
-        auto mesh = Fixture().build(); // release all source bytes before submission
-        assert(checkMetal(mesh) == 64 * 64);
-        assert(checkMetal({}) == 0);
-    } else {
-        if (action == "direct") {
-            transport_tests::liveSequence();
-        } else if (action == "present") {
+                run(samples);
+    };
+    const Test tests[]{
+        {"actor-owner", Needs::None, sharedActorPalette},
+        {"actors", Needs::Metal, actors},
+        {"additive-edges", Needs::Metal, additiveEdges},
+        {"ammo-icons", Needs::None, [] { ammoHud(false); }},
+        {"ammo-text", Needs::None, [] { ammoHud(true); }},
+        {"bodies", Needs::None, frozenBodies},
+        {"bounded-skin", Needs::None, boundedSkinMotion},
+        {"cache", Needs::None, lifecycle},
+        {"colors", Needs::Metal, colors},
+        {"convert", Needs::None, conversion},
+        {"covered-texels", Needs::Metal, coveredTexels},
+        {"deferred-save", Needs::None, transport_tests::deferredSave},
+        {"delayed-copies", Needs::Metal, [] {
+            delayedCopies(1);
+            delayedCopies(2);
+        }},
+        {"depth-clears", Needs::Metal, [&] { forEachSampleCount(depthClears); }},
+        {"direct", Needs::None, transport_tests::liveSequence},
+        {"direct-geometry", Needs::None, directGeometry},
+        {"effect-views", Needs::Paired, [] {
+            effectViews(false);
+            effectViews(true);
+        }},
+        {"environment-fade", Needs::Metal, environmentAndFade},
+        {"field", Needs::None, fieldBoundary},
+        {"fifo", Needs::None, transport_tests::fifoWindow},
+        {"filtered-channels", Needs::Metal, filteredParticleChannels},
+        {"fitted-views", Needs::Apple, [&] { forEachSampleCount(testFittedViews); }},
+        {"fog-particles", Needs::Metal, fogParticles},
+        {"fresh-look", Needs::Metal, freshLook},
+        {"glyphs", Needs::Metal, glyphs},
+        {"history", Needs::Metal, history},
+        {"history-sampling", Needs::Metal, historySampling},
+        {"instances", Needs::None, instances},
+        {"isolate", Needs::None, isolate},
+        {"live-dimensions", Needs::None, transport_tests::liveDimensions},
+        {"materials", Needs::None, materials},
+        {"metal", Needs::Metal, [] {
+            auto mesh = Fixture().build(); // Release all source bytes before submission.
+            assert(checkMetal(mesh) == 64 * 64);
+            assert(checkMetal({}) == 0);
+        }},
+        {"mip-edges", Needs::Metal, mipEdges},
+        {"mixed", Needs::None, mixed},
+        {"moving-actors", Needs::None, [] { movingObjects(true); }},
+        {"moving-particles", Needs::None, [] { movingEffects(false); }},
+        {"moving-tracers", Needs::None, [] { movingEffects(true); }},
+        {"moving-vehicles", Needs::None, [] { movingObjects(false); }},
+        {"native-views", Needs::Metal, [] {
+            nativeViews(60, 1);
+            nativeViews(90, 2);
+            nativeViews(120, 2);
+        }},
+        {"paired-views", Needs::Paired, pairedViews},
+        {"particle-coordinates", Needs::Metal, particleCoordinates},
+        {"particle-geometry", Needs::Metal, particleGeometry},
+        {"particle-inputs", Needs::None, particleInputs},
+        {"particle-interrupt", Needs::Metal, [] { quad(true); }},
+        {"particle-packets", Needs::None, particlePackets},
+        {"particle-replay", Needs::Metal, particleReplay},
+        {"pixel-centers", Needs::Metal, pixelCenters},
+        {"prepare-live", Needs::Metal, transport_tests::testLivePreparation},
+        {"present", Needs::None, [] {
             assert(mode() == Mode::Native && sceneReplay() && displayTest() && !isolatedStream());
-        } else {
-            assert(!displayTest() && sceneReplay() == (mode() == Mode::Verify));
-            assert(action == (mode() == Mode::Native ? "native" : mode() == Mode::Verify ? "verify" : "off"));
+        }},
+        {"pressure", Needs::None, pressure},
+        {"quad", Needs::Metal, [] { quad(false); }},
+        {"recycle", Needs::Metal, [] {
+            transfer(1, true);
+            transfer(2, true);
+        }},
+        {"reject", Needs::None, reject},
+        {"resource-bindings", Needs::Metal, resourceBindings},
+        {"rounding", Needs::Metal, [&] { channelRounding(device); }},
+        {"scanout-ranges", Needs::None, transport_tests::scanoutRanges},
+        {"scroll-history", Needs::None, scrollHistory},
+        {"scroll-pixels", Needs::Metal, [] {
+            scrollPixels(1);
+            scrollPixels(2);
+        }},
+        {"spark", Needs::Metal, spark},
+        {"sprite-sampling", Needs::Metal, spriteSampling},
+        {"sprites", Needs::Metal, sprites},
+        {"static-materials", Needs::None, staticMaterials},
+        {"stream", Needs::Metal, stream},
+        {"streamed-geometry", Needs::Metal, streamedGeometry},
+        {"stress", Needs::None, stress},
+        {"surface", Needs::Metal, [] {
+            surface(1);
+            surface(2);
+        }},
+        {"textures", Needs::None, textures},
+        {"transfer", Needs::Metal, [] {
+            transfer(1, false);
+            transfer(2, false);
+        }},
+        {"video-selection", Needs::None, transport_tests::videoSelection},
+        {"view-history", Needs::None, viewHistory},
+        {"world-lighting", Needs::Metal, worldLighting},
+    };
+    for (const auto &test : tests) {
+        if (action != test.name)
+            continue;
+        if (test.needs != Needs::None) {
+            device = MTLCreateSystemDefaultDevice();
+            if (!device)
+                return 77;
+            if (test.needs != Needs::Metal && ![device supportsFamily:MTLGPUFamilyApple1])
+                return 77;
+            if (test.needs == Needs::Paired &&
+                (!device.programmableSamplePositionsSupported || ![device supportsTextureSampleCount:4]))
+                return 77;
         }
+        test.run();
+        return 0;
     }
+    assert(!displayTest() && sceneReplay() == (mode() == Mode::Verify));
+    assert(action == (mode() == Mode::Native ? "native" : mode() == Mode::Verify ? "verify" : "off"));
 }

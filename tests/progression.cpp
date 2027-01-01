@@ -1,13 +1,10 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
+#include "GameFixture.hpp"
 #include "../runtime/Progression.hpp"
 #include "../runtime/Dispatch.hpp"
 #include <cassert>
 #include <string_view>
 #include <vector>
-#ifdef CHECK_GAME_MODULE
-#include "StaticRecompABI.h"
-#include <dlfcn.h>
-#endif
 
 using namespace enhanced;
 using namespace enhanced::progression;
@@ -16,36 +13,14 @@ constexpr Address Stack = 0x81700000, Player = 0x81100000, Profile = 0x80400000;
 constexpr Address Goal = 0x80600000, Left = 0x80602000, Right = 0x80604000;
 constexpr Address Buddy = 0x80606000, Sensor = 0x80608000, Door = 0x8060a000;
 constexpr Address Node = 0x80a00000, Reg = 0x80b00000;
-#ifdef CHECK_GAME_MODULE
-using Guest = CPUState;
-#else
-struct Guest {
-    Address pc{}, lr{}, gpr[32]{};
-    double fpr[32]{};
-    unsigned char *ram{};
-    unsigned ram_size{}, exception{};
-};
-#endif
 
-struct Fixture {
-    std::vector<unsigned char> ram = std::vector<unsigned char>(0x1800000);
-    Memory m{ram.data()};
-    Session session;
-    Guest cpu{};
-    Fixture() {
-        play::session = &session;
-        session.logical = 3;
+struct Fixture : GameFixture {
+    Fixture() : GameFixture(3, Player, Stack) {
         counters = {};
-        cpu.ram = ram.data();
-        cpu.ram_size = ram.size();
-        cpu.gpr[1] = Stack;
-        m.putWord(0x802c1b3c, 1);
-        m.putWord(0x803e6d98, Player);
         m.putWord(0x802f80c8, Profile);
         m.putWord(Profile + 0x31664, 0x01020000);
         m.putWord(TriggerCount, 1361);
     }
-    ~Fixture() { play::session = nullptr; }
 
     void string(Address p, const char *s) { std::strcpy(reinterpret_cast<char *>(ram.data() + p - 0x80000000), s); }
     Address prop(TriggerRef ref) {
@@ -513,12 +488,9 @@ void interrogationGuards() {
     InterrogationFixture f(0);
     auto &cpu = f.cpu;
     auto m = f.m;
-    auto reject = [&](Address a, Address value) {
-        const auto original = m.word(a);
-        m.putWord(a, value);
+    const auto reject = withChangedWord(m, [&] {
         assert(!intercept(cpu) && cpu.pc == QueueEvent && cpu.gpr[7] == f.Info);
-        m.putWord(a, original);
-    };
+    });
     reject(Profile + 0x31664, 0x01040000);
     reject(0x802c1b2c, 1); // co-op
     reject(Mode, 2);
@@ -594,14 +566,8 @@ void guards() {
 
 #ifdef CHECK_GAME_MODULE
 void translated(const char *path) {
-    auto lib = dlopen(path, RTLD_NOW | RTLD_LOCAL);
-    assert(lib);
-    auto get = reinterpret_cast<StaticRecompGetModuleFn>(dlsym(lib, "staticrecomp_get_module"));
-    assert(get);
-    const auto module = get();
-    assert(module && module->abi_version == STATICRECOMP_ABI_VERSION);
-    assert(module->cpu_abi_version == GXRUNTIME_CPU_ABI_VERSION && module->cpu_state_size == sizeof(Guest));
-    assert(!std::strcmp(module->game_id, "GR8E69"));
+    const GuestModule guestModule(path);
+    const auto *module = guestModule.module;
     Fixture f;
     auto &cpu = f.cpu;
     auto m = f.m;
@@ -674,8 +640,9 @@ void translated(const char *path) {
     assert(shot.m.word(shot.Timer + 24 + 20) == shot.Timer);
     shot.dispatch(true);
     assert(intercept(impact) && impact.pc == Trigger && impact.gpr[3] == Goal);
-    dlclose(lib);
 }
+#else
+constexpr auto translated = nullptr;
 #endif
 void queueLayout() {
     Fixture f;
@@ -712,21 +679,16 @@ void queueLayout() {
 } // namespace
 
 int main(int argc, char **argv) {
-    assert(argc == 2);
-    const std::string_view arg(argv[1]);
-    if (arg == "queue-layout") queueLayout();
-    else if (arg == "fire") fire();
-    else if (arg == "gates") gates();
-    else if (arg == "escort") escort();
-    else if (arg == "contact") contact();
-    else if (arg == "doors") doors();
-    else if (arg == "interrogation") interrogation(0);
-    else if (arg == "rooftop") interrogation(1);
-    else if (arg == "interrogation-guards") interrogationGuards();
-    else if (arg == "guards") guards();
-#ifdef CHECK_GAME_MODULE
-    else translated(argv[1]);
-#else
-    else return 1;
-#endif
+    return runCase(argc, argv, {
+        {"queue-layout", queueLayout},
+        {"fire", fire},
+        {"gates", gates},
+        {"escort", escort},
+        {"contact", contact},
+        {"doors", doors},
+        {"interrogation", [] { interrogation(0); }},
+        {"rooftop", [] { interrogation(1); }},
+        {"interrogation-guards", interrogationGuards},
+        {"guards", guards},
+    }, translated);
 }

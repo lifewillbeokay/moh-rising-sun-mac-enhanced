@@ -7,6 +7,7 @@
 #include <array>
 #include <functional>
 #include <queue>
+#include <variant>
 #include <vector>
 
 namespace enhanced::navigation {
@@ -207,15 +208,17 @@ inline bool floorHeight(const Mesh &mesh, Address cell, Point &point) {
 
 // Prefer a short sidestep clear of the player-to-buddy line. Search only
 // nearby connected polygons. Interpolate XYZ on the polygon, never toward Z=0.
-enum class RetreatResult { Unsupported, Blocked, Found };
-inline RetreatResult stepAside(const Mesh &mesh, Address start, Point actor, Point player, Point &out,
-                               Address ai = 0) {
+struct UnsupportedRetreat {};
+struct BlockedRetreat {};
+using RetreatResult = std::variant<UnsupportedRetreat, BlockedRetreat, Point>;
+inline RetreatResult stepAside(const Mesh &mesh, Address start, Point actor, Point player, Address ai = 0) {
+    Point out{};
     if (!mesh.enabled(start) || !actor.valid() || !player.valid() ||
         mesh.locate(actor, mesh.network(start)) != start)
-        return RetreatResult::Unsupported;
+        return UnsupportedRetreat{};
     const float gap = xy(actor, player);
     if (gap >= 6)
-        return RetreatResult::Unsupported;
+        return UnsupportedRetreat{};
     const float now = mesh.m.number(AIClock);
     std::array<Address, 64> queue{start};
     unsigned end = 1;
@@ -225,11 +228,11 @@ inline RetreatResult stepAside(const Mesh &mesh, Address start, Point actor, Poi
         auto a = queue[j];
         Point middle;
         if (!mesh.center(a, middle))
-            return RetreatResult::Unsupported;
+            return UnsupportedRetreat{};
         for (unsigned i = 0; i < mesh.corners(a); ++i) {
             Point v;
             if (!mesh.vertex(a, i, v))
-                return RetreatResult::Unsupported;
+                return UnsupportedRetreat{};
             const float radius = xy(v, middle);
             const auto p = toward(v, middle, radius > 0.5f ? 0.5f / radius : 1.f);
             const float away = xy(p, player), travel = xy(p, actor);
@@ -257,9 +260,10 @@ inline RetreatResult stepAside(const Mesh &mesh, Address start, Point actor, Poi
                     std::find(queue.begin(), queue.begin() + end, next) == queue.begin() + end)
                     queue[end++] = next;
             }))
-            return RetreatResult::Unsupported;
+            return UnsupportedRetreat{};
     }
-    return best >= 0 ? RetreatResult::Found : RetreatResult::Blocked;
+    if (best < 0) return BlockedRetreat{};
+    return out;
 }
 
 struct Crossing {
@@ -679,37 +683,42 @@ template <class Guest> bool recover(Guest &cpu, Memory m) {
     return false;
 }
 
+// Six-unit, option-zero script request through FindRunAwayPoint.
+template <class Guest> bool retreatRequest(const Guest &cpu, Memory m, Address player) {
+    const auto sp = cpu.gpr[1];
+    return cpu.lr == 0x800dcbc8 && cpu.gpr[31] == player && !cpu.gpr[5] && cpu.fpr[1] == 6 &&
+           Memory::contains(sp, 0x48) && m.word(sp + 0x44) == 0x800fbd00 &&
+           Memory::contains(cpu.gpr[26], sizeof(npc::XYZ));
+}
+
 template <class Guest> bool intercept(Guest &cpu) {
-    if (!play::session || !play::session->logical || !cpu.ram || cpu.ram_size < 0x1800000 ||
-        cpu.exception)
+    if (!play::logicalFrame(cpu))
         return false;
     Memory m{cpu.ram};
-    if (!m.player() || m.word(layout::player::Multiplayer))
+    const auto player = m.soloPlayer();
+    if (!player)
         return false;
     if (cpu.pc == Retreat) {
-        // Only the six-unit, option-zero script request through FindRunAwayPoint.
-        const auto path = cpu.gpr[3], source = cpu.gpr[4], out = cpu.gpr[26], sp = cpu.gpr[1];
-        if (!retreatEnabled || cpu.gpr[31] != m.player() || cpu.lr != 0x800dcbc8 || cpu.gpr[5] ||
-            cpu.fpr[1] != 6 || !Memory::contains(sp, 0x48) || m.word(sp + 0x44) != 0x800fbd00 ||
+        const auto path = cpu.gpr[3], source = cpu.gpr[4];
+        if (!retreatEnabled || !retreatRequest(cpu, m, player) ||
             !Memory::contains(path, sizeof(AreaWalk)) || !m.word(path + offsetof(AreaWalk, onNetwork)) ||
-            !Memory::contains(source, sizeof(npc::XYZ)) || !Memory::contains(out, sizeof(npc::XYZ)))
+            !Memory::contains(source, sizeof(npc::XYZ)))
             return false;
         const auto body = m.word(path + offsetof(AreaWalk, physics));
         Mesh mesh{m};
-        Point p;
         if (!mesh.valid() || !Memory::contains(body, sizeof(npc::Physics)))
             return false;
         auto result = stepAside(mesh, m.word(path + offsetof(AreaWalk, currentNode)),
-                                read(m, body + offsetof(npc::Physics, position)), read(m, source), p, path - AreaPath);
-        if (result == RetreatResult::Unsupported)
+                                read(m, body + offsetof(npc::Physics, position)), read(m, source), path - AreaPath);
+        if (std::holds_alternative<UnsupportedRetreat>(result))
             return false;
-        if (result == RetreatResult::Blocked) {
+        if (std::holds_alternative<BlockedRetreat>(result)) {
             cpu.gpr[3] = 0;
             cpu.pc = cpu.lr; // normal search failure, no unsafe fallback point
             return true;
         }
         ++counters.retreats;
-        write(m, out, p);
+        write(m, cpu.gpr[26], std::get<Point>(result));
         cpu.pc = 0x800dcbfc; // success and normal FindRunAwayPoint epilogue
         return true;
     }

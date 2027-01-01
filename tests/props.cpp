@@ -1,4 +1,5 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
+#include "GameFixture.hpp"
 #include "../runtime/Scenery.hpp"
 #include "PropGeometryFixture.hpp"
 #include <cassert>
@@ -25,6 +26,7 @@ void box(Memory m) {
 }
 
 void sweep(Memory m) {
+    box(m);
     const Point a{-2, 0, .5f}, b{2, 0, .5f};
     assert(blocked(m, a, b, .3f));
     assert(!enhanced::scenery::clearPath(m, Point{-2, 0, 0}, Point{2, 0, 0}));
@@ -50,6 +52,7 @@ void sweep(Memory m) {
 }
 
 void escape(Memory m) {
+    box(m);
     const Point near{-1.1f, 0, .5f}, inside{-.95f, 0, .5f};
     for (auto p : {near, inside}) {
         assert(blocked(m, p, p, .3f));
@@ -67,6 +70,7 @@ void escape(Memory m) {
 }
 
 void limits(Memory m) {
+    box(m);
     constexpr unsigned end = 0x81800000, prop = end - 0x210, volume = end - 80;
     const Point point{0, 0, .5f};
     auto check = [&] { return blocked(m, point, point, .3f); };
@@ -95,6 +99,7 @@ void limits(Memory m) {
 }
 
 void guards(Memory m) {
+    box(m);
     const Point p{0, 0, .5f};
     auto check = [&] { return blocked(m, p, p, .3f); };
     assert(check());
@@ -135,15 +140,14 @@ void compound(Memory m) {
     constexpr float x = 1265.f / 512, y = 1743.f / 512, z = 1937.f / 512;
     prop_fixture::dimensions(m, x, y, z);
     const Point3 a{3.835f, -4.75f, -3.22f}, b{1.574f, -1.949f, -3.22f};
-    Contact contact{};
     auto stand = [&](Point3 p) {
-        return capsule(m, prop_fixture::Object, prop_fixture::Box, p, {p.x, p.y, p.z + 1.1f}, .39f, contact);
+        return capsule(m, prop_fixture::Object, prop_fixture::Box, p, {p.x, p.y, p.z + 1.1f}, .39f);
     };
-    assert(stand(b) == ShapeResult::Clear);
+    assert(std::holds_alternative<Clear>(stand(b)));
     assert(!blocked(m, a, b, .39f) && !blocked(m, b, a, .39f));
     assert(enhanced::scenery::clearPath(m, Point{a.x, a.y, a.z - .4f}, Point{b.x, b.y, b.z - .4f}));
     assert(enhanced::scenery::clearAt(m, Point{b.x, b.y, b.z - .4f}, 1.4f, .3f));
-    assert(stand({1.4f, b.y, b.z}) == ShapeResult::Hit);
+    const auto contact = std::get<Contact>(stand({1.4f, b.y, b.z}));
     assert(contact.normal.x > .99f && contact.depth > .1f && contact.depth < .2f);
     assert(blocked(m, b, Point3{1.4f, b.y, b.z}, .39f));
     assert(!blocked(m, Point3{1.4f, b.y, b.z}, b, .39f));
@@ -153,11 +157,11 @@ void compound(Memory m) {
     // Swapping the script alone must immediately restore the whole box.
     for (auto script : {"DestructableOnObjective", "BasicNeutralObject", "Door", "FireTrigger"}) {
         prop_fixture::name(m, prop_fixture::Class + 8, script);
-        assert(stand(b) == ShapeResult::Fallback && blocked(m, a, b, .39f));
+        assert(std::holds_alternative<UseOriginal>(stand(b)) && blocked(m, a, b, .39f));
     }
     prop_fixture::name(m, prop_fixture::Class + 8, "TweakableExplodingMech");
     prop_fixture::dimensions(m, x, y, z + .001f);
-    assert(stand(b) == ShapeResult::Fallback && blocked(m, a, b, .39f));
+    assert(std::holds_alternative<UseOriginal>(stand(b)) && blocked(m, a, b, .39f));
 }
 
 void aircraft(Memory m) {
@@ -190,11 +194,14 @@ void aircraft(Memory m) {
         prop_fixture::dimensions(m, h.x/512, h.y/512, h.z/512);
         auto test = [&](Point3 q, bool hit) {
             Point3 p{7 - h.y*q.y/512, 2 + h.x*q.x/512, h.z*q.z/512};
-            Contact c{};
-            assert(capsule(m, prop_fixture::Object, prop_fixture::Box, p, p, .27f, c) == (hit ? ShapeResult::Hit : ShapeResult::Clear));
+            auto result = capsule(m, prop_fixture::Object, prop_fixture::Box, p, p, .27f);
             assert(blocked(m, p, p, .27f) == hit);
-            if (hit)
+            if (hit) {
+                const auto &c = std::get<Contact>(result);
                 assert(c.depth > 0 && std::abs(geometry::dot(c.normal, c.normal)-1) < .0001f);
+            } else {
+                assert(std::holds_alternative<Clear>(result));
+            }
         };
         test(ex.solid, true);
         test(ex.gap, false);
@@ -203,25 +210,13 @@ void aircraft(Memory m) {
 } // namespace
 
 int main(int argc, char **argv) {
-    assert(argc == 2);
     std::vector<unsigned char> ram(0x1800000);
-    Memory m{ram.data()};
-    const std::string_view name{argv[1]};
-    if (name != "compound" && name != "aircraft")
-        box(m);
-    if (name == "sweep")
-        sweep(m);
-    else if (name == "escape")
-        escape(m);
-    else if (name == "limits")
-        limits(m);
-    else if (name == "guards")
-        guards(m);
-    else if (name == "compound")
-        compound(m);
-    else if (name == "aircraft")
-        aircraft(m);
-    else
-        return 1;
-    return 0;
+    return runCase<Memory>(argc, argv, {
+        {"sweep", sweep},
+        {"escape", escape},
+        {"limits", limits},
+        {"guards", guards},
+        {"compound", compound},
+        {"aircraft", aircraft},
+    }, nullptr, Memory{ram.data()});
 }

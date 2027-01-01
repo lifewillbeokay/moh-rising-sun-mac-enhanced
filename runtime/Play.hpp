@@ -8,6 +8,24 @@ namespace enhanced::play {
 namespace guest = layout::player;
 using guest::PlayerPrefix;
 inline Session *session = nullptr; // installed only for GR8E69 Enhanced, before core startup
+
+template <class Guest> bool ready(const Guest &cpu) {
+    return session && cpu.ram && cpu.ram_size >= 0x1800000 && !cpu.exception;
+}
+template <class Guest> bool logicalFrame(const Guest &cpu) {
+    return ready(cpu) && session->logical;
+}
+template <class Guest> bool nativeFrame(const Guest &cpu) {
+    return ready(cpu) && session->native60Active && !cpu.host_call;
+}
+
+// Return a skipped translated call to its caller, charging one instruction.
+template <class Guest> bool skipCall(Guest &cpu) {
+    cpu.pc = cpu.lr;
+    --cpu.downcount;
+    return true;
+}
+
 struct Ratio {
     int w, h;
 };
@@ -70,6 +88,7 @@ struct Memory {
                 word(profile + offsetof(guest::ProfilePrefix, save.stats.levelTimer)),
                 (save & guest::SavePrefix::LevelWon) != 0};
     }
+    uint32_t soloPlayer() const { return word(guest::Multiplayer) ? 0 : player(); }
     uint32_t player() const {
         const auto p = word(guest::Scene + offsetof(guest::ScenePrefix, players));
         return word(guest::PlayerCount) == 1 && contains(p, sizeof(PlayerPrefix)) ? p : 0;
@@ -262,8 +281,7 @@ inline void facing(Session &s, Memory mem, uint32_t p) {
 // Return true only to return from one of two optional HUD draw calls.
 template <class Guest> bool intercept(Guest &cpu) {
     auto *s = session;
-    if (!s || (!s->logical && !(s->pausedView && cpu.pc == 0x8012c4dc)) || !cpu.ram ||
-        cpu.ram_size < 0x1800000 || cpu.exception)
+    if (!ready(cpu) || (!s->logical && !(s->pausedView && cpu.pc == 0x8012c4dc)))
         return false;
     Memory mem{cpu.ram};
     auto p = mem.player();

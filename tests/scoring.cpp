@@ -1,14 +1,11 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
+#include "GameFixture.hpp"
 #include "../runtime/Dispatch.hpp"
 #include "../runtime/Scoring.hpp"
 #include <array>
 #include <cassert>
 #include <string_view>
 #include <vector>
-#ifdef CHECK_GAME_MODULE
-#include "StaticRecompABI.h"
-#include <dlfcn.h>
-#endif
 
 using namespace enhanced;
 using namespace enhanced::scoring;
@@ -22,33 +19,12 @@ constexpr Address Factory = 0x80800000, Pool = Factory + 0x1000, Player = 0x8081
                   Settings = 0x802f80c8, Stop = 0x8014c8a4;
 constexpr Address pellet(unsigned i) { return Pool + 16 + 464 * i; }
 constexpr Address actor(unsigned i) { return ActorPool + 16 + 0x2010 * i; }
-#ifdef CHECK_GAME_MODULE
-using Guest = CPUState;
-#else
-struct Guest {
-    Address pc{}, lr{}, gpr[32]{};
-    unsigned char *ram{};
-    unsigned ram_size{}, exception{};
-};
-#endif
 
-struct Fixture {
-    std::vector<unsigned char> ram = std::vector<unsigned char>(0x1800000);
-    Memory m{ram.data()};
-    Guest cpu{};
-    Session session;
+struct Fixture : GameFixture {
     unsigned serial = 0;
-
-    Fixture() {
-        play::session = &session;
-        session.logical = 100;
+    Fixture() : GameFixture(100, Player, Stack) {
         counters = {};
         enabled = true;
-        cpu.ram = ram.data();
-        cpu.ram_size = ram.size();
-        cpu.gpr[1] = Stack;
-        m.putWord(0x802c1b3c, 1);
-        m.putWord(0x803e6d98, Player);
         m.putWord(Settings, Profile);
         m.putWord(FactoryPointer, Factory);
         m.putWord(Factory + 0x20, 64);
@@ -69,7 +45,6 @@ struct Fixture {
         }
         m.putWord(Player + 0x3204, GetAI);
     }
-    ~Fixture() { play::session = nullptr; }
 
     void allocate(unsigned index, unsigned kind, unsigned part, Address owner = Player) {
         const auto p = pellet(index);
@@ -236,14 +211,8 @@ void guards() {
 
 #ifdef CHECK_GAME_MODULE
 void translated(const char *file) {
-    auto lib = dlopen(file, RTLD_NOW | RTLD_LOCAL);
-    assert(lib);
-    auto get = reinterpret_cast<StaticRecompGetModuleFn>(dlsym(lib, "staticrecomp_get_module"));
-    assert(get);
-    const auto *module = get();
-    assert(module && module->abi_version == STATICRECOMP_ABI_VERSION);
-    assert(module->cpu_abi_version == GXRUNTIME_CPU_ABI_VERSION && module->cpu_state_size == sizeof(Guest));
-    assert(!std::strcmp(module->game_id, "GR8E69"));
+    const GuestModule guestModule(file);
+    const auto *module = guestModule.module;
     Fixture f;
     auto m = f.m;
     auto &cpu = f.cpu;
@@ -387,25 +356,16 @@ void translated(const char *file) {
         hit(i, 1);
     assert(m.word(Stats) == ((100 << 16) | 73) && !rate(75, 100));
     assert(counters.shells == 5 && !counters.untracked);
-    dlclose(lib);
 }
+#else
+constexpr auto translated = nullptr;
 #endif
 } // namespace
 
 int main(int argc, char **argv) {
-    assert(argc == 2);
-    const std::string_view test(argv[1]);
-    if (test == "registration")
-        registration();
-    else if (test == "accuracy")
-        accuracy();
-    else if (test == "guards")
-        guards();
-#ifdef CHECK_GAME_MODULE
-    else
-        translated(argv[1]);
-#else
-    else
-        return 1;
-#endif
+    return runCase(argc, argv, {
+        {"registration", registration},
+        {"accuracy", accuracy},
+        {"guards", guards},
+    }, translated);
 }

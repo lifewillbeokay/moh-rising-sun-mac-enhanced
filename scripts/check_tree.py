@@ -11,17 +11,22 @@ ROOT = Path(__file__).resolve().parents[1]
 ICON_SHA256 = "3518e35eab8c5e28e38049802bf87750dabd658e075fe032a8688abf12f44c14"
 SOURCE = re.compile(
     r"(?:README\.md|AGENTS\.md|LICENSE|\.gitignore|"
-    r"(?:tests/(?:media|motion|geometry|materials|skinning|scene|eagl|eagl_transport|eagl_scene|renderer_options|rumble)\.mm|tests/(?:worker|enhanced|spatial_audio|audio_output|batch|dispatch|native|native60|native60_systems|native60_weapons|native60_flow|navigation|behavior|progression|scoring|soldier_capacity|scenery|body_tracking|props|prop_geometry|prop_movement|prop_projectiles|probes|cover_clearance)\.cpp|tests/(?:SceneryFixture|PropGeometryFixture|FallenFixture|fresh_look)\.hpp|docs/[\w-]+\.md|scripts/[\w-]+\.(?:py|sh)|tests/test_[\w-]+\.py|"
+    r"tests/(?:media|motion|geometry|materials|skinning|scene|eagl|eagl_transport|eagl_scene|renderer_options|rumble)\.mm|"
+    r"tests/(?:worker|enhanced|spatial_audio|audio_output|batch|dispatch|native|native60|native60_systems|native60_weapons|native60_flow|"
+    r"navigation|behavior|progression|scoring|soldier_capacity|scenery|body_tracking|props|prop_geometry|prop_movement|prop_projectiles|probes|cover_clearance)\.cpp|"
+    r"tests/(?:GameFixture|GuestModule|SceneryFixture|PropGeometryFixture|FallenFixture|eagl_objects|fresh_look)\.hpp|"
+    r"docs/[\w-]+\.md|scripts/[\w-]+\.(?:py|sh)|"
+    r"tests/(?:test_[\w-]+|native_fixture)\.py|"
     r"config/GR8E69\.json|apple/(?:(?:Classic|Batch|Dispatch|Geometry|Skinning|Eagl)\.cmake|ControllerHaptics\.hpp|Info\.plist|(?:Main|Enhanced|Eagl|EaglScene)\.mm)|"
-    r"tests/eagl_objects\.hpp|runtime/[\w-]+\.(?:cpp|hpp)))"
+    r"runtime/[\w-]+\.(?:cpp|hpp))"
 )
 
 
-def git(*args):
+def git(*args: str) -> bytes:
     return subprocess.check_output(["git", *args], cwd=ROOT)
 
 
-def audit(name, mode, data):
+def audit(name: str, mode: str, data: bytes) -> None:
     if name == "apple/RisingSun.icns":
         if mode != "100644" or hashlib.sha256(data).hexdigest() != ICON_SHA256:
             raise ValueError(f"Unapproved app icon: {name}")
@@ -35,7 +40,7 @@ def audit(name, mode, data):
         raise ValueError(f"Personal paths or LFS pointer: {name}")
 
 
-def main():
+def main() -> None:
     entries = git("ls-files", "-s", "-z").split(b"\0")
     count = 0
     for entry in filter(None, entries):

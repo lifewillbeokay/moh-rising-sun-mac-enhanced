@@ -2,10 +2,17 @@
 #pragma once
 
 #include "Play.hpp"
+#include <variant>
 
 namespace enhanced {
 enum Page { KeyboardMouse, Controller, Display, AudioPage, Saves, Pages };
-enum Mode { Browse, Listening, Conflict, ConfirmReset, ConfirmSave };
+struct Browse {};
+struct Listening {};
+struct Conflict { int pending, occupied; bool secondary = false; };
+struct Confirmation {
+    enum Action { Reset, Overwrite } action;
+    bool secondary = true; // Default to Cancel for destructive actions.
+};
 
 // UI state runs entirely on the AppKit thread. The game sees a new map
 // only after a complete assignment under Session::mutex.
@@ -30,40 +37,46 @@ struct Options {
         return int(std::clamp(std::ceil(factor - 1e-6), 1., double(MaxScale)));
     }
     Page page = KeyboardMouse;
-    Mode mode = Browse;
-    int row = 0, first = 0, choice = 0;
-    int pending = Unbound, occupied = Unbound;
+    std::variant<Browse, Listening, Conflict, Confirmation> mode;
+    int row = 0, first = 0;
 
-    int bindings() const {
-        return page == KeyboardMouse ? int(Count) : page == Controller ? int(Buttons) : 0;
+    bool browsing() const { return std::holds_alternative<Browse>(mode); }
+    bool listening() const { return std::holds_alternative<Listening>(mode); }
+    const Conflict *collision() const { return std::get_if<Conflict>(&mode); }
+    const Confirmation *confirmation() const { return std::get_if<Confirmation>(&mode); }
+    bool *choice() {
+        if (auto *c = std::get_if<Conflict>(&mode))
+            return &c->secondary;
+        if (auto *c = std::get_if<Confirmation>(&mode))
+            return &c->secondary;
+        return nullptr;
     }
-    int rows() const {
-        if (page == KeyboardMouse)
-            return Restore + 1;
-        if (page == Display)
-            return DisplayRows;
-        if (page == AudioPage)
-            return AudioRows;
-        if (page == Saves)
-            return 12;
-        return PadRestore + 1;
+
+    struct Layout {
+        int rows, bindings, sections;
+        int starts[4];
+    };
+    const Layout &layout() const {
+        static constexpr Layout tabs[]{
+            {Restore + 1, Count, 3, {A, Forward, Sensitivity}},
+            {PadRestore + 1, Buttons, 2, {A, StickDeadZone}},
+            {DisplayRows, 0, 4, {Resolution, AntiAliasing, DynamicHUD, GameTiming}},
+            {AudioRows, 0, 1, {0}},
+            {12, 0, 1, {0}}
+        };
+        static_assert(std::size(tabs) == Pages);
+        return tabs[page];
     }
+    int bindings() const { return layout().bindings; }
+    int rows() const { return layout().rows; }
     bool crouchRow(int index) const {
         return (page == KeyboardMouse && index == CrouchMode) ||
                (page == Controller && index == PadCrouchMode);
     }
     // Jump to a section without changing the setting under the cursor.
     // Arrow keys and scrolling still traverse the entire tab.
-    int sections() const {
-        return page == Display ? 4 : page == KeyboardMouse ? 3 : page == Controller ? 2 : 1;
-    }
-    int sectionStart(int index) const {
-        if (page == Display)
-            return std::array<int, 4>{Resolution, AntiAliasing, DynamicHUD, GameTiming}[index];
-        if (page == KeyboardMouse)
-            return std::array<int, 3>{A, Forward, Sensitivity}[index];
-        return index ? int(StickDeadZone) : int(A);
-    }
+    int sections() const { return layout().sections; }
+    int sectionStart(int index) const { return layout().starts[index]; }
     int sectionFor(int item) const {
         int index = 0;
         while (index + 1 < sections() && item >= sectionStart(index + 1))
@@ -92,7 +105,7 @@ struct Options {
         return end - first;
     }
     void jump(int index) {
-        if (mode == Browse && index >= 0 && index < sections())
+        if (browsing() && index >= 0 && index < sections())
             row = first = sectionStart(index);
     }
     void select(Page next) {
@@ -100,26 +113,22 @@ struct Options {
         page = next;
     }
     void move(int direction) {
-        if (mode == Browse)
+        if (browsing())
             row = (row + direction + rows()) % rows();
-        else if (mode == Conflict || mode == ConfirmReset || mode == ConfirmSave)
-            choice = 1 - choice;
+        else if (auto *second = choice())
+            *second = !*second;
     }
     void scroll(int visible) {
         first = std::clamp(first, std::max(0, row - visible + 1), row);
         first = std::min(first, std::max(0, rows() - visible));
     }
-    bool capturingPad() const { return page == Controller && mode == Listening; }
+    bool capturingPad() const { return page == Controller && listening(); }
     void loseFocus() {
         // A pending capture has no side effects. Dismiss destructive prompts.
         if (!capturingPad())
             cancel();
     }
-    void cancel() {
-        mode = Browse;
-        occupied = pending = Unbound;
-        choice = 0;
-    }
+    void cancel() { mode = Browse{}; }
     int binding(const Input &in) const {
         if (row >= bindings())
             return Unbound;
@@ -130,14 +139,12 @@ struct Options {
             return false;
         auto assignTo = [&](auto &map) {
             const int other = conflict(map, row, value);
-            if (other != Unbound && mode != Conflict) {
-                pending = value;
-                occupied = other;
-                mode = Conflict;
-                choice = 0;
+            const auto *prior = collision();
+            if (other != Unbound && (!prior || prior->pending != value || prior->occupied != other)) {
+                mode = Conflict{value, other};
                 return false;
             }
-            enhanced::bind(map, row, value, choice == 0);
+            enhanced::bind(map, row, value, !prior || !prior->secondary);
             cancel();
             return true;
         };

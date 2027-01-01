@@ -1,21 +1,24 @@
 """Run standalone with --bench for paired dispatch and register timings."""
 
 import os
-from pathlib import Path
 import subprocess
 import sys
 import tempfile
 import unittest
+from pathlib import Path
 
-ROOT = Path(__file__).resolve().parents[1]
+if __package__:
+    from .native_fixture import build
+else:
+    from native_fixture import build
+
 OPT_OUT = "RISING_SUN_NO_DISPATCH_OPT"
 
 
-def run_dispatch(bench=False):
+def run_dispatch(bench: bool = False) -> None:
     with tempfile.TemporaryDirectory() as temp:
         binary = Path(temp) / "dispatch"
-        subprocess.run(["c++", "-std=c++17", "-O3", "-fno-strict-aliasing", "-Wall", "-Werror",
-                        "-I", ROOT / "runtime", ROOT / "tests/dispatch.cpp", "-o", binary], check=True)
+        build(binary, "dispatch.cpp", "-O3", "-fno-strict-aliasing")
         env = dict(os.environ)
         env.pop(OPT_OUT, None)
         subprocess.run([binary, *(["--bench"] if bench else [])], env=env, check=True)

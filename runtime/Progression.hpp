@@ -663,8 +663,7 @@ inline void gateEvent(Memory m, Address receiver, unsigned event) {
 template <class Guest> bool intercept(Guest &cpu) {
     if (cpu.pc == QueueEvent && (!interrogationEnabled || cpu.lr != 0x800f6ec0 || cpu.gpr[9] != DamageEvent))
         return false;
-    if (!play::session || !play::session->logical || !cpu.ram || cpu.ram_size < 0x1800000 ||
-        cpu.exception)
+    if (!play::logicalFrame(cpu))
         return false;
     Memory m{cpu.ram};
     if (m.word(layout::player::PlayerCount) != 1 || m.word(layout::player::Multiplayer))
@@ -676,11 +675,14 @@ template <class Guest> bool intercept(Guest &cpu) {
         return progress.level == 5 && !progress.won && m.word(TriggerCount) == 1688 &&
                !m.word(Mode) && !m.word(layout::player::Coop) && !m.leavingLevel() && !m.inMenu() &&
                interruptInterrogation(cpu, m);
+    // Only before the normal event pump and after earlier sends have drained.
+    const auto drained = [&] {
+        return cpu.lr == 0x800f8a68 && cpu.gpr[3] == 1024 && !m.word(Mode) && m.word(Head) == m.word(Tail);
+    };
     if (progress.level == 1 && fireEnabled && m.word(TriggerCount) == 1103 && !m.word(Mode)) {
         if (cpu.pc == Send)
             cookSend(cpu, m);
-        if (cpu.pc == Process && cpu.lr == 0x800f8a68 && cpu.gpr[3] == 1024 &&
-            m.word(Head) == m.word(Tail))
+        if (cpu.pc == Process && drained())
             recoverFire(m);
         return false;
     }
@@ -696,8 +698,7 @@ template <class Guest> bool intercept(Guest &cpu) {
             gateEvent(m, cpu.gpr[3], cpu.gpr[4]);
         break;
     case Process:
-        // Before the frame's normal pump, only when earlier sends drained.
-        if (cpu.lr == 0x800f8a68 && cpu.gpr[3] == 1024 && !m.word(Mode) && m.word(Head) == m.word(Tail)) {
+        if (drained()) {
             if (gatesEnabled)
                 recoverGates(m);
             if (escortEnabled)

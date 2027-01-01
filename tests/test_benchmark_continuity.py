@@ -11,14 +11,15 @@ from unittest.mock import patch
 from scripts import benchmark_continuity as ab
 
 
-CASE = dict(name="boat", disc=1, mission=2, input="action-v1", start=300, end=450,
-            settings=ab.perf.SETTINGS, sha256="a" * 64)
+CASE = ab.perf.Checkpoint(name="boat", disc=1, mission=2, input="action-v1", start=300, end=450,
+                          settings=ab.perf.SETTINGS, sha256="a" * 64)
 
 
-def fixture(extra=0):
+def fixture(extra: int = 0, missing: tuple[int, ...] = ()) -> str:
     lines = ["[test-audio] muted=1", "[enhanced] ARM64 rendering ranges active", "[staticrecomp] shutdown: native=10",
              "dispatch-site pc=800356a0 samples=10", "[eagl-live] begin=1 checked=2 update=296 width=1920 height=1344 samples=2"]
     for n in range(298, 451):
+        views = 0 if n in missing else extra
         lines.extend([
             f"[enhanced] t=5 width=1920 budget=3.50 gx=3.00 active=1 frames={n} draws=500 audio=1",
             f"[scenario] update={n} map=1 level=11 shots=1 timer={n*2} ammo=5 pad=7 fov=100 mountedShot=0",
@@ -32,11 +33,11 @@ def fixture(extra=0):
             f"[eagl-play] update={n} registered={n} submitted={n} draws={n*10} views={n*extra} moving={n*extra} "
             f"bursts={n*5} batched={n} bridged=0 packet_errors=0 errors=0",
             f"[eagl-motion] tick={n} actors=2 rigid=1 held=7 paired={extra}",
-            f"[eagl-compose] update={n} source={n} views={extra}",
+            f"[eagl-compose] update={n} source={n} views={views}",
             f"[eagl-dispatch] update={n} enqueue={n*40000-30000}",
             f"[shown] update={n} middle=0 us={n*40000}",
         ])
-        if extra:
+        if views:
             lines.append(f"[shown] update={n} middle=1 us={n*40000-20000}")
     return "\n".join(lines)
 
@@ -57,6 +58,7 @@ class ContinuityTests(unittest.TestCase):
                             CASE["sha256"] if p.suffix == ".sav" else self.digest(p)))
         self.library = stack.enter_context(patch.object(ab.perf, "library", return_value=[CASE]))
         self.launch = stack.enter_context(patch.object(ab.perf, "launch", side_effect=self.replay))
+        self.missing_views: tuple[int, ...] = ()
         self.args = ["boat", "--output", str(self.output), "--before", str(self.before), "--after", str(self.after)]
 
     digest = staticmethod(ab.perf.digest)
@@ -66,7 +68,7 @@ class ContinuityTests(unittest.TestCase):
         self.assertEqual(extra_env, dict(RISING_SUN_TEST_MUTE="1", RISING_SUN_EAGL="direct",
                                          RISING_SUN_CAMPAIGN_RATIO="2", RISING_SUN_CAMPAIGN_SEED="0",
                                          RISING_SUN_PRESENTATION="3", RISING_SUN_MOTION_REPORT="1"))
-        log = fixture(int(binary == self.after))
+        log = fixture(int(binary == self.after), self.missing_views)
         (directory / "boot.log").write_text(log)
         (directory / "enhanced-gameplay.png").write_bytes(b"capture")
         return log
@@ -114,7 +116,12 @@ class ContinuityTests(unittest.TestCase):
             change = "\n".join(s.replace(field + "=", field + "=9") if "update=350 " in s else s
                                for s in log.splitlines())
             after = ab.measure(change, case, ab.new_pool())[1]
-            self.assertIn("update 350", ab.compare(before, after))
+            self.assertIn("update 350", ab.compare(before, after) or "")
+
+    def test_invalid_metric_cannot_enter_the_report(self):
+        with patch.object(ab.perf, "measure", return_value={"fps": []}):
+            with self.assertRaisesRegex(ValueError, "Non-numeric performance metric fps"):
+                ab.measure(fixture(1), CASE, ab.new_pool())
 
     def test_composed_and_shown_are_independent(self):
         log = fixture(1)
@@ -129,22 +136,17 @@ class ContinuityTests(unittest.TestCase):
     def test_rolling_second_uses_display_time_within_each_replay(self):
         shown = [(i * 16667, i // 2, 0) for i in range(61)]
         self.assertIsNone(ab.worst_second(shown[:-1]))
-        self.assertAlmostEqual(ab.worst_second(shown)["fps"], 60, places=2)
+        worst = ab.worst_second(shown)
+        if not worst:
+            self.fail("Expected one complete display second")
+        self.assertAlmostEqual(worst["fps"], 60, places=2)
         pool = ab.new_pool()
         for start in (300, 400):
             ab.presentation(fixture(1), dict(start=start, end=start+20), pool)
         self.assertIsNone(ab.pooled(pool)["worst_second_fps"])
 
     def test_sustained_loss_can_hide_in_average(self):
-        def replay(case, directory, binary, state, *, extra_env):
-            log = self.replay(case, directory, binary, state, extra_env=extra_env)
-            if binary == self.after:
-                for n in range(346, 376):
-                    log = log.replace(f"source={n} views=1", f"source={n} views=0")
-                    log = log.replace(f"[shown] update={n} middle=1 us={n*40000-20000}", "")
-                (directory / "boot.log").write_text(log)
-            return log
-        self.launch.side_effect = replay
+        self.missing_views = tuple(range(346, 376))
         self.assertEqual(ab.main(self.args + ["--min-rolling-fps", "40"]), 1)
         report = self.report()
         d = report["runs"]["boat-1-B"]["display"]
@@ -187,15 +189,7 @@ class ContinuityTests(unittest.TestCase):
 
     def test_contiguous_stall_limit_applies_to_candidate_only(self):
         # Only the three consecutive misses should exceed a limit of two.
-        def replay(case, directory, binary, state, *, extra_env):
-            log = self.replay(case, directory, binary, state, extra_env=extra_env)
-            if binary == self.after:
-                for n in (301, 310, 311, 312, 449):
-                    log = log.replace(f"source={n} views=1", f"source={n} views=0")
-                    log = log.replace(f"[shown] update={n} middle=1 us={n*40000-20000}", "")
-                (directory / "boot.log").write_text(log)
-            return log
-        self.launch.side_effect = replay
+        self.missing_views = (301, 310, 311, 312, 449)
         self.assertEqual(ab.main(self.args + ["--max-without-extra", "2"]), 1)
         report = self.report()
         self.assertIn("3 updates", report["pairs"]["boat-1"]["errors"][0])

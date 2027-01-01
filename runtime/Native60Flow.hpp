@@ -8,51 +8,38 @@
 namespace enhanced::native60::flow {
 // Test-only controller routes. A VI field takes the same amount of game
 // time at either update rate, including held directions after a restore.
-inline bool enabled(std::string_view mode) {
-    return mode == "flow-walk" || mode == "flow-sampan" || mode == "flow-rescue" ||
-           mode == "flow-bridge" || mode == "flow-carrier" || mode == "flow-death";
+struct Move {
+    unsigned first, end;
+    double x, y, cx = 0, cy = 0;
+};
+struct Route {
+    std::string_view name;
+    unsigned limit = 900;
+    Move moves[4]{};
+};
+inline constexpr Route routes[]{
+    {"flow-walk", 900, {{20, 660, 0, .75}}},
+    {"flow-sampan", 1000},
+    {"flow-death", 3600},
+    {"flow-bridge", 1900, {{1598, 1700, .95, -.30}, {1700, 1784, 1, 0}}},
+    // Walk the passage and turn across the first enemy spawn trigger.
+    {"flow-carrier", 900, {{20, 178, .77, -.64}, {178, 286, -.64, -.77}, {286, 660, -.77, .64}}},
+    // Approach the POW proximity trigger, then back out of the line of fire.
+    {"flow-rescue", 480, {{20, 88, 0, 1}, {108, 128, 0, 0, .42, -.20}, {192, 254, 0, 1}, {356, 460, 0, -1}}},
+};
+inline Route const &route(std::string_view mode) {
+    static constexpr Route idle{};
+    for (auto &r : routes)
+        if (r.name == mode) return r;
+    return idle;
 }
-inline unsigned limit(std::string_view mode) {
-    if (mode == "flow-death") return 3600;
-    if (mode == "flow-sampan") return 1000;
-    if (mode == "flow-bridge") return 1900;
-    if (mode == "flow-rescue") return 480;
-    return 900;
-}
+inline bool enabled(std::string_view mode) { return !route(mode).name.empty(); }
+inline unsigned limit(std::string_view mode) { return route(mode).limit; }
 inline Pad controls(std::string_view mode, unsigned field) {
-    Pad p{};
-    if (mode == "flow-walk" && field >= 20 && field < 660)
-        p.y = .75;
-    if (mode == "flow-bridge" && field >= 1598 && field < 1784) {
-        p.x = field < 1700 ? .95 : 1;
-        p.y = field < 1700 ? -.30 : 0;
-    }
-    if (mode == "flow-carrier" && field >= 20 && field < 660) {
-        // Walk the passage and turn across the first enemy spawn trigger.
-        if (field < 178) {
-            p.x = .77;
-            p.y = -.64;
-        } else if (field < 286) {
-            p.x = -.64;
-            p.y = -.77;
-        } else {
-            p.x = -.77;
-            p.y = .64;
-        }
-    }
-    if (mode == "flow-rescue") {
-        // Approach the first POW on foot. The objective is a proximity
-        // trigger. No Use input, weapon, or script calls are needed.
-        if ((field >= 20 && field < 88) || (field >= 192 && field < 254))
-            p.y = 1;
-        if (field >= 356 && field < 460)
-            p.y = -1; // Back out of the line of fire after the rescue.
-        if (field >= 108 && field < 128) {
-            p.cx = .42;
-            p.cy = -.20;
-        }
-    }
-    return p;
+    for (auto &move : route(mode).moves)
+        if (field >= move.first && field < move.end)
+            return Pad{{}, move.x, move.y, move.cx, move.cy};
+    return {};
 }
 
 namespace tr = layout::trigger;

@@ -513,6 +513,19 @@ struct Probe {
                      static_cast<unsigned long long>(stats.frame_gaps_ge_100ms));
     }
 
+    struct Shot { int second; const char *name; };
+    static constexpr Shot featureShots[]{
+        {15, "enhanced-objectives"}, {25, "enhanced-16x10"},
+        {28, "enhanced-21x9"}, {34, "enhanced-paused"}
+    };
+    static void capture(const char *name, bool requireRunning = false) {
+        Core::QueueHostJob([name, requireRunning](Core::System &system) {
+            if (!requireRunning || Core::GetState(system) == Core::State::Running)
+                Core::SaveScreenShot(name);
+        });
+        wake_for_probe();
+    }
+
     void start(moderngekko::Runtime &runtime, unsigned duration, enhanced::Session *desktop) {
         const bool press = std::getenv("RISING_SUN_PRESS") != nullptr;
         const bool bench = std::getenv("RISING_SUN_BENCH") != nullptr;
@@ -542,22 +555,14 @@ struct Probe {
             // The AppKit loop may be tracking a click or a menu. Sample on
             // the CPU at VI instead of stopping it and queuing late readings.
             fields = GetVideoEvents().vi_end_field_event.Register(
-                [start, &runtime, desktop, last = 0LL, lastUpdate = 0u]() mutable {
+                [start, &runtime, desktop, last = 0LL]() mutable {
                     const auto now = std::chrono::steady_clock::now();
                     const auto sec =
                         std::chrono::duration_cast<std::chrono::seconds>(now - start).count();
-                    if (desktop->replay) {
-                        const auto update = desktop->logical.load();
-                        if (update != lastUpdate && update) {
-                            lastUpdate = update;
-                            sample(Core::System::GetInstance(), runtime, desktop, start, sec,
-                                   nullptr);
-                        }
+                    const long long tick = desktop->replay ? desktop->logical.load() : sec;
+                    if (!tick || tick == last)
                         return;
-                    }
-                    if (sec <= last)
-                        return;
-                    last = sec;
+                    last = tick;
                     sample(Core::System::GetInstance(), runtime, desktop, start, sec, nullptr);
                 });
         }
@@ -567,16 +572,16 @@ struct Probe {
             const auto *end = std::getenv("RISING_SUN_PROFILE_END");
             const auto target =
                 desktop && desktop->profiling && end ? std::strtoul(end, nullptr, 10) : 0;
+            const bool fieldReplay = desktop && !desktop->fieldReplay.empty();
+            const unsigned limit = fieldReplay && enhanced::native60::flow::enabled(desktop->fieldReplay)
+                ? enhanced::native60::flow::limit(desktop->fieldReplay)
+                : fieldReplay && desktop->fieldReplay == "sweep" ? 2220 : 450;
             while (!finished.load()) {
                 std::this_thread::sleep_for(100ms);
                 auto elapsed = std::chrono::steady_clock::now() - start;
                 const auto sec = std::chrono::duration_cast<std::chrono::seconds>(elapsed).count();
                 const auto ms =
                     std::chrono::duration_cast<std::chrono::milliseconds>(elapsed).count();
-                const bool fieldReplay = desktop && !desktop->fieldReplay.empty();
-                const unsigned limit = fieldReplay && enhanced::native60::flow::enabled(desktop->fieldReplay)
-                    ? enhanced::native60::flow::limit(desktop->fieldReplay)
-                    : fieldReplay && desktop->fieldReplay == "sweep" ? 2220 : 450;
                 if (sec >= duration || (fieldReplay ? desktop->testField >= limit :
                                         target && desktop->logical.load() > target)) {
                     if (desktop && bench) {
@@ -584,11 +589,7 @@ struct Probe {
                         // the graphics thread. Request the final capture only
                         // after all timed samples have been collected.
                         fields.reset();
-                        Core::QueueHostJob([](Core::System &system) {
-                            if (Core::GetState(system) == Core::State::Running)
-                                Core::SaveScreenShot("enhanced-gameplay");
-                        });
-                        wake_for_probe();
+                        capture("enhanced-gameplay", true);
                         for (int i = 0; i < 15 && !finished.load(); ++i)
                             std::this_thread::sleep_for(100ms);
                     }
@@ -612,14 +613,11 @@ struct Probe {
                 last = sec;
                 if (desktop && bench) {
                     if (desktop->replay) {
-                        if (desktop->featureTest && (sec == 15 || sec == 25 || sec == 28 || sec == 34)) {
-                            Core::QueueHostJob([sec](Core::System &) {
-                                Core::SaveScreenShot(sec == 15   ? "enhanced-objectives"
-                                                     : sec == 34 ? "enhanced-paused"
-                                                     : sec == 25 ? "enhanced-16x10"
-                                                                 : "enhanced-21x9");
-                            });
-                            wake_for_probe();
+                        if (desktop->featureTest) {
+                            for (auto [at, name] : featureShots) {
+                                if (sec == at)
+                                    capture(name);
+                            }
                         }
                         if (!restoreQueued &&
                             (sec == 12 || (desktop->profiling && sec >= 7 && desktop->ready))) {
@@ -1001,6 +999,318 @@ struct Monitor {
     }
 };
 
+static void configureEnhanced(enhanced::Session &desktop, const Options &options,
+                              const std::vector<fs::path> &discs) {
+    desktop.featureTest = desktop.replay && std::getenv("RISING_SUN_FEATURE_TEST");
+    desktop.menuTest = desktop.benchmark && std::getenv("RISING_SUN_MENU_TEST") &&
+                       std::getenv("RISING_SUN_TEST_DIR");
+    desktop.profiling =
+        desktop.replay && !desktop.featureTest && std::getenv("RISING_SUN_PROFILE");
+    if (desktop.profiling) {
+        if (const auto *track = std::getenv("RISING_SUN_FIELD_REPLAY"))
+            desktop.fieldReplay = track;
+        if (const auto *start = std::getenv("RISING_SUN_ACTION_START"))
+            desktop.actionStart = std::strtoul(start, nullptr, 10);
+        desktop.sustainedFire = desktop.actionStart && std::getenv("RISING_SUN_HOLD_FIRE");
+        desktop.campaignTrace = desktop.sustainedFire || !desktop.fieldReplay.empty();
+    }
+    desktop.states = options.support / "StateSaves";
+    fs::create_directories(desktop.states);
+    enhanced::saves::enabled = true;
+    if (discs.size() == 2)
+        enhanced::saves::discs.images = {discs[0].string(), discs[1].string()};
+    for (const char *name : {"Card A", "Card B"})
+        if (auto restored = enhanced::saves::recover(options.support / "GC/USA" / name))
+            std::fprintf(stderr, "[enhanced] recovered %d card files\n", restored);
+    enhanced::configure(desktop);
+    if (desktop.profiling) {
+        if (const auto *mode = std::getenv("RISING_SUN_NATIVE60");
+            mode && std::string_view(mode) == "1" && desktop.timing == enhanced::Timing::Performance)
+            desktop.timing = enhanced::Timing::Native60;
+        if (const auto *ratio = std::getenv("RISING_SUN_CAMPAIGN_RATIO")) {
+            desktop.campaignTrace = true;
+            desktop.requestedAspect = desktop.aspect = std::clamp(std::atoi(ratio), 0, 3);
+            if (const auto *seed = std::getenv("RISING_SUN_CAMPAIGN_SEED"))
+                desktop.campaignSeed = std::strtoul(seed, nullptr, 10);
+        }
+    }
+    enhanced::native::engine::enabled = !std::getenv("RISING_SUN_NO_NATIVE_ENGINE");
+    enhanced::native::engine::measure = std::getenv("RISING_SUN_ENGINE_STATS") != nullptr;
+    enhanced::native::engine::counters = {};
+    enhanced::scoring::counters = {};
+    enhanced::scoring::enabled = !std::getenv("RISING_SUN_ORIGINAL_HIT_CREDIT");
+    enhanced::behavior::counters = {};
+    enhanced::behavior::gunfireEnabled = !std::getenv("RISING_SUN_ORIGINAL_GUNFIRE");
+    enhanced::behavior::hearingEnabled = !std::getenv("RISING_SUN_ORIGINAL_HEARING");
+    enhanced::behavior::gunnerEnabled = !std::getenv("RISING_SUN_ORIGINAL_GUNNER");
+    enhanced::behavior::zonesEnabled = !std::getenv("RISING_SUN_ORIGINAL_ZONES");
+    enhanced::behavior::tankArrivalEnabled = !std::getenv("RISING_SUN_ORIGINAL_TANK_ARRIVAL");
+    enhanced::behavior::tankAimEnabled = !std::getenv("RISING_SUN_ORIGINAL_TANK_AIM");
+    enhanced::progression::counters = {};
+    enhanced::progression::gatesEnabled = !std::getenv("RISING_SUN_ORIGINAL_GATES");
+    enhanced::progression::escortEnabled = !std::getenv("RISING_SUN_ORIGINAL_ESCORT");
+    enhanced::progression::doorsEnabled = !std::getenv("RISING_SUN_ORIGINAL_KITCHEN");
+    enhanced::progression::fireEnabled = !std::getenv("RISING_SUN_ORIGINAL_COOK");
+    enhanced::progression::interrogationEnabled = !std::getenv("RISING_SUN_ORIGINAL_INTERROGATION");
+    enhanced::probes::counters = {};
+    enhanced::prop_projectiles::counters = {};
+    enhanced::props::movementCounters = {};
+    enhanced::probes::flights = {};
+    enhanced::probes::enabled = !std::getenv("RISING_SUN_ORIGINAL_PROBES");
+    enhanced::cover::counters = {};
+    enhanced::cover::enabled = !std::getenv("RISING_SUN_ORIGINAL_COVER_CLEARANCE");
+    enhanced::companions::squad = {};
+    enhanced::companions::counters = {};
+    enhanced::companions::retryEnabled = !std::getenv("RISING_SUN_ORIGINAL_BUMP");
+    enhanced::companions::yieldEnabled = !std::getenv("RISING_SUN_ORIGINAL_AIM_YIELD");
+    enhanced::companions::followEnabled = !std::getenv("RISING_SUN_ORIGINAL_FOLLOW");
+    enhanced::navigation::counters = {};
+    enhanced::navigation::retreatEnabled = !std::getenv("RISING_SUN_ORIGINAL_RETREAT");
+    enhanced::navigation::recoveryEnabled = !std::getenv("RISING_SUN_ORIGINAL_RECOVERY");
+    enhanced::navigation::groundRecoveryEnabled = !std::getenv("RISING_SUN_ORIGINAL_GROUND_RECOVERY");
+    enhanced::navigation::routesEnabled = !std::getenv("RISING_SUN_ORIGINAL_ROUTES");
+    enhanced::play::session = &desktop;
+}
+
+static void configureRuntime(const enhanced::Session &desktop, bool isEnhanced) {
+    // The verified DVD ELF's SelectThread polls the empty run queue here.
+    // Let CoreTiming advance to the next event while no guest thread can run.
+    Config::SetBase(Config::MAIN_STATICRECOMP_IDLE_PC, 0x8025a250u);
+    // Draw with general shaders while Metal builds specialized pipelines.
+    // Enhanced prepares known pipelines before the first frame.
+    // In isolated image comparisons, a pipeline finishing one frame
+    // earlier can change the reference itself. Use the specialized shader
+    // from the first draw on both sides. Timed replays keep normal behavior.
+    const bool compareFrames = isEnhanced && desktop.profiling &&
+                               std::getenv("RISING_SUN_CAPTURE_UPDATE");
+    Config::SetBase(Config::GFX_SHADER_COMPILATION_MODE,
+                    compareFrames ? ShaderCompilationMode::Synchronous :
+                                    ShaderCompilationMode::AsynchronousUberShaders);
+    if (compareFrames)
+        std::fprintf(stderr, "[capture] synchronous pipelines\n");
+    Config::SetBase(Config::GFX_SHADER_COMPILER_THREADS, 3);
+    Config::SetBase(Config::GFX_WAIT_FOR_SHADERS_BEFORE_STARTING, isEnhanced);
+    if (desktop.testing && isEnhanced &&
+        (std::getenv("RISING_SUN_OFFSCREEN") || std::getenv("RISING_SUN_TEST_MUTE"))) {
+        Config::SetCurrent(Config::MAIN_AUDIO_MUTED, true);
+        std::fprintf(stderr, "[test-audio] muted=%u\n", unsigned(Config::Get(Config::MAIN_AUDIO_MUTED)));
+    }
+    Config::SetBase(Config::MAIN_AUTO_DISC_CHANGE, isEnhanced && enhanced::saves::discs.available());
+    Config::SetBase(Config::MAIN_OVERCLOCK_ENABLE, false);
+    Config::SetBase(Config::MAIN_EMULATION_SPEED, 1.0f);
+    Config::SetBase(Config::GFX_WIDESCREEN_HACK, false);
+    Config::SetBase(Config::GFX_MSAA, 1u);
+    Config::SetBase(Config::GFX_SSAA, false);
+}
+
+static Common::EventHook trackVisibility(enhanced::Session &desktop) {
+    // On macOS the runtime draws and executes the game on the same
+    // thread. A visible window still needs timely frames without
+    // keyboard focus. Drop the request when the game is occluded.
+    return GetVideoEvents().before_frame_event.Register(
+        [&desktop, normal = QOS_CLASS_UNSPECIFIED, drawing = false]() mutable {
+            const bool visible = desktop.visible.load();
+            if (visible == drawing)
+                return;
+            if (visible)
+                normal = qos_class_self();
+            const auto target =
+                visible ? QOS_CLASS_USER_INTERACTIVE
+                        : (normal == QOS_CLASS_UNSPECIFIED ? QOS_CLASS_DEFAULT : normal);
+            const int result = pthread_set_qos_class_self_np(target, 0);
+            if (desktop.testing)
+                std::fprintf(stderr,
+                             "[scheduling] visible=%d previous=%d active=%d status=%d\n",
+                             visible, int(normal), int(qos_class_self()), result);
+            drawing = visible;
+        });
+}
+
+static void checkInput(enhanced::Session &desktop, const u8 *ram, unsigned n) {
+    // Check the game's own port 1 PADStatus after PADClamp, in
+    // addition to checking that each host device supplied input.
+    const auto *pad = ram + 0x40f398;
+    if (pad[10])
+        return;
+    if (desktop.profiling && desktop.actionStart) {
+        const auto expected = enhanced::campaign::controls(n, desktop.actionStart,
+                                                             desktop.campaignSeed, desktop.sustainedFire);
+        unsigned evidence = 0;
+        if (expected.y && s8(pad[3]) > 0)
+            evidence |= 1;
+        if (expected.cx && s8(pad[4]) > 0)
+            evidence |= 2;
+        if (expected.buttons[enhanced::RightTrigger] && pad[7] > 0)
+            evidence |= 4;
+        desktop.actionEvidence.fetch_or(evidence);
+    }
+    // PADStatus stores signed stick axes and unsigned trigger pressure.
+    struct Check { unsigned begin, end, offset, min, max; };
+    static constexpr Check checks[]{
+        {270, 355, 3, 1, 127}, {370, 389, 2, 128, 255}, {400, 430, 7, 1, 255},
+        {450, 600, 4, 1, 127}, {610, 650, 6, 1, 254},   {690, 840, 4, 128, 255}
+    };
+    unsigned bits = 0;
+    for (unsigned i = 0; i < std::size(checks); ++i) {
+        const auto &check = checks[i];
+        const unsigned v = pad[check.offset];
+        if (n >= check.begin && n < check.end && v >= check.min && v <= check.max)
+            bits |= 1u << i;
+    }
+    desktop.gameInput.fetch_or(bits);
+}
+
+// The CPU owns guest state. Only single-player views override the original aspect.
+struct FieldUpdate {
+    enhanced::Session &desktop;
+    int aspect = 0;
+    unsigned menuFields = 0;
+    enhanced::native60::WeaponClock weapons{};
+    enhanced::native60::DeathHandoff death{};
+    bool prime = enhanced::eagl::directPlay();
+    enhanced::Budget current{1, 1};
+
+    void operator()() {
+        // Start on the CPU thread during boot. The first eligible
+        // BeginFrame still checks the target and qualifies two scenes.
+        if (std::exchange(prime, false)) {
+            const auto size = enhanced::eagl::liveSurface(desktop, g_ActiveConfig.iMultisamples,
+                                                          g_ActiveConfig.bForceTrueColor);
+            enhanced::eagl::livePreparation().start(size);
+        }
+        auto &system = Core::System::GetInstance();
+        desktop.ready = g_static_recomp_core && g_static_recomp_core->IsModuleActive();
+        auto play = desktop.ready ? play_state(system) : PlayState{};
+        desktop.logical = play.mission ? play.logical : 0;
+        enhanced::play::Memory mem{system.GetMemory().GetRAM()};
+        const auto player = (play.mission || play.paused) ? mem.player() : 0;
+        const bool view = player && !mem.letterboxed(player);
+        const bool wasPaused = desktop.pausedView;
+        desktop.pausedView = play.paused && view;
+        const bool wasShell = desktop.shell.exchange(play.shell != 0);
+        desktop.startMenu = desktop.pausedView;
+        desktop.promptAction = play.mission && player ? enhanced::presentation::promptAction(mem)
+                                                       : enhanced::Unbound;
+        if (wasPaused || wasShell || play.shell || desktop.pausedView) {
+            auto page = enhanced::menu::read(mem, play.shell != 0, desktop.pausedView);
+            if (desktop.menuTest && (play.shell || desktop.pausedView) && !(menuFields++ % 30))
+                traceMenu(mem);
+            std::lock_guard lock(desktop.mutex);
+            if (wasPaused != desktop.pausedView || wasShell != (play.shell != 0))
+                desktop.input.releaseMouse();
+            if (desktop.menuTest && (page.screen != desktop.menus.page.screen ||
+                                     page.selected != desktop.menus.page.selected))
+                std::fprintf(stderr, "[pointer] screen=%d selected=%d\n",
+                             int(page.screen), page.selected);
+            desktop.menus.field(page);
+        }
+        desktop.canSave = desktop.ready && mem.ram &&
+            enhanced::play::saveEligible(play, view, mem.inMenu());
+        // A missed retrace costs the original game an extra 16.7 ms.
+        // Allow more guest work between retraces only in single player.
+        // Keep the video rate, real-time throttle and time base unchanged.
+        const auto target = enhanced::budget(desktop.timing, view, enhanced::dispatch::active);
+        if (target.graphics != current.graphics)
+            Config::SetCurrent(Config::MAIN_SYNC_GPU_OVERCLOCK, target.graphics);
+        if (target.cpu != current.cpu) {
+            if (target.cpu != 1)
+                Config::SetCurrent(Config::MAIN_OVERCLOCK, target.cpu);
+            Config::SetCurrent(Config::MAIN_OVERCLOCK_ENABLE, target.cpu != 1);
+        }
+        current = target;
+        desktop.single = play.mission && player;
+        const bool handoff = death.hold(mem, player, desktop.restoreEpoch);
+        desktop.native60Active = !handoff && enhanced::dispatch::active &&
+            enhanced::native60::eligible(desktop, mem, player, enhanced::eagl::directPlay());
+        if (desktop.native60Active)
+            weapons.update(mem, player, play.logical, desktop.restoreEpoch);
+        else
+            weapons = {};
+        if (!desktop.fieldReplay.empty() && mem.ram && (desktop.single || desktop.testField)) {
+            enhanced::native60::record(desktop, mem, play.logical,
+                                        clock_gettime_nsec_np(CLOCK_UPTIME_RAW) / 1000);
+            enhanced::native60::flow::record(desktop, mem);
+        }
+        enhanced::presentation::panel = desktop.single ? enhanced::presentation::popup(mem)
+                                                       : enhanced::presentation::Panel{};
+        enhanced::presentation::dialogue = desktop.single && view
+            ? enhanced::presentation::subtitle(mem) : enhanced::presentation::Subtitle{};
+        const bool foot = play.mission && mem.onFoot(player);
+        {
+            std::lock_guard lock(desktop.mutex);
+            desktop.input.observe(player ? mem.playerButtons() : enhanced::PlayerButtons{},
+                                  foot, foot && (mem.pathFlags(player) & 0x400000));
+            if (desktop.onFoot.exchange(foot) != foot)
+                desktop.input.dx = desktop.input.dy = desktop.input.mx = desktop.input.my = 0;
+        }
+        const int next = view ? desktop.requestedAspect.load() : 0;
+        if (next != aspect) {
+            const auto ratio = enhanced::play::ratios[next];
+            Config::SetBase(Config::GFX_CUSTOM_ASPECT_RATIO_WIDTH, ratio.w);
+            Config::SetBase(Config::GFX_CUSTOM_ASPECT_RATIO_HEIGHT, ratio.h);
+            Config::SetBase(Config::GFX_ASPECT_RATIO,
+                            next ? AspectMode::CustomStretch : AspectMode::ForceStandard);
+            desktop.activeAspect = next;
+            desktop.wide = next != 0;
+            aspect = next;
+        }
+        if (desktop.featureTest && wasPaused != desktop.pausedView)
+            std::fprintf(stderr, "[menu] paused=%d ratio=%d foot=%d playing=%d\n",
+                         desktop.pausedView, aspect, foot, desktop.logical.load() != 0);
+        if (play.mission && desktop.benchmark)
+            checkInput(desktop, mem.ram, play.logical);
+    }
+};
+
+static void reportCounters(const enhanced::Session &desktop) {
+    if (desktop.profiling) {
+        const auto &score = enhanced::scoring::counters;
+        std::fprintf(stderr, "[scoring] shells=%u contacts=%u restored=%u suppressed=%u untracked=%u\n",
+                     score.shells, score.contacts, score.restored, score.suppressed, score.untracked);
+        const auto &behavior = enhanced::behavior::counters;
+        std::fprintf(stderr, "[behavior] snapshots=%u fallbacks=%u staleSources=%u "
+                             "distances=%u overlaps=%u tankAims=%u gunfire=%u tankArrivals=%u\n",
+                     behavior.snapshots, behavior.fallbacks, behavior.staleSources,
+                     behavior.distances, behavior.overlaps, behavior.tankAims, behavior.gunfire,
+                     behavior.tankArrivals);
+        const auto &mission = enhanced::progression::counters;
+        std::fprintf(stderr, "[progression] duplicates=%u gates=%u resumes=%u grazes=%u tracks=%u "
+                             "doors=%u interrogation=%u\n",
+                     mission.duplicates, mission.gates, mission.resumes, mission.grazes,
+                     mission.tracks, mission.doors, mission.interruptions);
+        const auto &squad = enhanced::companions::counters;
+        std::fprintf(stderr, "[companions] expired=%u retries=%u checks=%u yields=%u steps=%u hazards=%u "
+                             "braked=%u coverZones=%u investigations=%u pursuits=%u advances=%u "
+                             "yieldStarts=%u yieldMoves=%u yieldClears=%u yieldTimeouts=%u yieldRetries=%u\n",
+                     squad.expired, squad.retries, squad.checks, squad.yields, squad.steps, mission.hazards,
+                     squad.braked, squad.coverZones, squad.investigations, squad.pursuits, squad.advances,
+                     squad.yieldStarts, squad.yieldMoves, squad.yieldClears, squad.yieldTimeouts, squad.yieldRetries);
+        const auto &movement = enhanced::props::movementCounters;
+        std::fprintf(stderr, "[prop-movement] clear=%u contacts=%u\n", movement.clear, movement.contact);
+        const auto &shots = enhanced::prop_projectiles::counters;
+        std::fprintf(stderr, "[prop-shots] checks=%u gaps=%u hits=%u\n", shots.checked, shots.gaps, shots.hits);
+        std::fprintf(stderr, "[collision] lower=%u mixed=%u coverChecks=%u coverRejected=%u coverAlternatives=%u laneHolds=%u "
+                             "muzzleChecks=%u muzzles=%u hitChecks=%u blockedHits=%u\n",
+                     enhanced::probes::counters.lower, enhanced::probes::counters.mixed,
+                     enhanced::cover::counters.checked, enhanced::cover::counters.rejected,
+                     enhanced::cover::counters.alternatives, enhanced::cover::counters.laneHolds,
+                     enhanced::probes::counters.muzzleChecks, enhanced::probes::counters.muzzles,
+                     enhanced::probes::counters.hitChecks, enhanced::probes::counters.blockedHits);
+        const auto &ai = enhanced::navigation::counters;
+        std::fprintf(stderr, "[navigation] walks=%u retreats=%u retries=%u crossings=%u groundSkips=%u\n",
+                     ai.walks, ai.retreats, ai.retries, ai.crossings, ai.groundSkips);
+    }
+    if (enhanced::native::engine::measure) {
+        const auto &n = enhanced::native::engine::counters;
+        std::fprintf(stderr, "[native-engine] active=%u counts=%u ports=%u actions=%u devices=%u "
+                             "results=%u positions=%u delegated=%u returns=%u fallback=%u\n",
+                     unsigned(enhanced::dispatch::active && enhanced::native::enabled &&
+                              enhanced::native::engine::enabled),
+                     n.counts, n.ports, n.actions, n.devices, n.results, n.positions,
+                     n.delegated, n.returns, n.fallback);
+    }
+}
+
 int run(const std::vector<fs::path> &discs, const Options &options) {
     fs::create_directories(options.support);
     enhanced::Session desktop;
@@ -1011,75 +1321,7 @@ int run(const std::vector<fs::path> &discs, const Options &options) {
     desktop.benchmark = desktop.testing && std::getenv("RISING_SUN_BENCH");
     desktop.replay = desktop.benchmark && std::getenv("RISING_SUN_DECK_STATE");
     if (options.enhanced) {
-        desktop.featureTest = desktop.replay && std::getenv("RISING_SUN_FEATURE_TEST");
-        desktop.menuTest = desktop.benchmark && std::getenv("RISING_SUN_MENU_TEST") &&
-                           std::getenv("RISING_SUN_TEST_DIR");
-        desktop.profiling =
-            desktop.replay && !desktop.featureTest && std::getenv("RISING_SUN_PROFILE");
-        if (desktop.profiling) {
-            if (const auto *track = std::getenv("RISING_SUN_FIELD_REPLAY"))
-                desktop.fieldReplay = track;
-            if (const auto *start = std::getenv("RISING_SUN_ACTION_START"))
-                desktop.actionStart = std::strtoul(start, nullptr, 10);
-            desktop.sustainedFire = desktop.actionStart && std::getenv("RISING_SUN_HOLD_FIRE");
-            desktop.campaignTrace = desktop.sustainedFire || !desktop.fieldReplay.empty();
-        }
-        desktop.states = options.support / "StateSaves";
-        fs::create_directories(desktop.states);
-        enhanced::saves::enabled = true;
-        if (discs.size() == 2)
-            enhanced::saves::discs.images = {discs[0].string(), discs[1].string()};
-        for (const char *name : {"Card A", "Card B"})
-            if (auto restored = enhanced::saves::recover(options.support / "GC/USA" / name))
-                std::fprintf(stderr, "[enhanced] recovered %d card files\n", restored);
-        enhanced::configure(desktop);
-        if (desktop.profiling) {
-            if (const auto *mode = std::getenv("RISING_SUN_NATIVE60");
-                mode && std::string_view(mode) == "1" && desktop.timing == enhanced::Timing::Performance)
-                desktop.timing = enhanced::Timing::Native60;
-            if (const auto *ratio = std::getenv("RISING_SUN_CAMPAIGN_RATIO")) {
-                desktop.campaignTrace = true;
-                desktop.requestedAspect = desktop.aspect = std::clamp(std::atoi(ratio), 0, 3);
-                if (const auto *seed = std::getenv("RISING_SUN_CAMPAIGN_SEED"))
-                    desktop.campaignSeed = std::strtoul(seed, nullptr, 10);
-            }
-        }
-        enhanced::native::engine::enabled = !std::getenv("RISING_SUN_NO_NATIVE_ENGINE");
-        enhanced::native::engine::measure = std::getenv("RISING_SUN_ENGINE_STATS") != nullptr;
-        enhanced::native::engine::counters = {};
-        enhanced::scoring::counters = {};
-        enhanced::scoring::enabled = !std::getenv("RISING_SUN_ORIGINAL_HIT_CREDIT");
-        enhanced::behavior::counters = {};
-        enhanced::behavior::gunfireEnabled = !std::getenv("RISING_SUN_ORIGINAL_GUNFIRE");
-        enhanced::behavior::hearingEnabled = !std::getenv("RISING_SUN_ORIGINAL_HEARING");
-        enhanced::behavior::gunnerEnabled = !std::getenv("RISING_SUN_ORIGINAL_GUNNER");
-        enhanced::behavior::zonesEnabled = !std::getenv("RISING_SUN_ORIGINAL_ZONES");
-        enhanced::behavior::tankArrivalEnabled = !std::getenv("RISING_SUN_ORIGINAL_TANK_ARRIVAL");
-        enhanced::behavior::tankAimEnabled = !std::getenv("RISING_SUN_ORIGINAL_TANK_AIM");
-        enhanced::progression::counters = {};
-        enhanced::progression::gatesEnabled = !std::getenv("RISING_SUN_ORIGINAL_GATES");
-        enhanced::progression::escortEnabled = !std::getenv("RISING_SUN_ORIGINAL_ESCORT");
-        enhanced::progression::doorsEnabled = !std::getenv("RISING_SUN_ORIGINAL_KITCHEN");
-        enhanced::progression::fireEnabled = !std::getenv("RISING_SUN_ORIGINAL_COOK");
-        enhanced::progression::interrogationEnabled = !std::getenv("RISING_SUN_ORIGINAL_INTERROGATION");
-        enhanced::probes::counters = {};
-        enhanced::prop_projectiles::counters = {};
-        enhanced::props::movementCounters = {};
-        enhanced::probes::flights = {};
-        enhanced::probes::enabled = !std::getenv("RISING_SUN_ORIGINAL_PROBES");
-        enhanced::cover::counters = {};
-        enhanced::cover::enabled = !std::getenv("RISING_SUN_ORIGINAL_COVER_CLEARANCE");
-        enhanced::companions::squad = {};
-        enhanced::companions::counters = {};
-        enhanced::companions::retryEnabled = !std::getenv("RISING_SUN_ORIGINAL_BUMP");
-        enhanced::companions::yieldEnabled = !std::getenv("RISING_SUN_ORIGINAL_AIM_YIELD");
-        enhanced::companions::followEnabled = !std::getenv("RISING_SUN_ORIGINAL_FOLLOW");
-        enhanced::navigation::counters = {};
-        enhanced::navigation::retreatEnabled = !std::getenv("RISING_SUN_ORIGINAL_RETREAT");
-        enhanced::navigation::recoveryEnabled = !std::getenv("RISING_SUN_ORIGINAL_RECOVERY");
-        enhanced::navigation::groundRecoveryEnabled = !std::getenv("RISING_SUN_ORIGINAL_GROUND_RECOVERY");
-        enhanced::navigation::routesEnabled = !std::getenv("RISING_SUN_ORIGINAL_ROUTES");
-        enhanced::play::session = &desktop;
+        configureEnhanced(desktop, options, discs);
     }
     moderngekko::RuntimeConfig config;
     config.game_root = options.temporary;
@@ -1099,34 +1341,7 @@ int run(const std::vector<fs::path> &discs, const Options &options) {
     if (!created)
         throw std::runtime_error(created.error->message);
     install_menu(discs);
-    // The verified DVD ELF's SelectThread polls the empty run queue here.
-    // Let CoreTiming advance to the next event while no guest thread can run.
-    Config::SetBase(Config::MAIN_STATICRECOMP_IDLE_PC, 0x8025a250u);
-    // Draw with general shaders while Metal builds specialized pipelines.
-    // Enhanced prepares known pipelines before the first frame.
-    // In isolated image comparisons, a pipeline finishing one frame
-    // earlier can change the reference itself. Use the specialized shader
-    // from the first draw on both sides. Timed replays keep normal behavior.
-    const bool compareFrames = options.enhanced && desktop.profiling &&
-                               std::getenv("RISING_SUN_CAPTURE_UPDATE");
-    Config::SetBase(Config::GFX_SHADER_COMPILATION_MODE,
-                    compareFrames ? ShaderCompilationMode::Synchronous :
-                                    ShaderCompilationMode::AsynchronousUberShaders);
-    if (compareFrames)
-        std::fprintf(stderr, "[capture] synchronous pipelines\n");
-    Config::SetBase(Config::GFX_SHADER_COMPILER_THREADS, 3);
-    Config::SetBase(Config::GFX_WAIT_FOR_SHADERS_BEFORE_STARTING, options.enhanced);
-    if (desktop.testing && options.enhanced &&
-        (std::getenv("RISING_SUN_OFFSCREEN") || std::getenv("RISING_SUN_TEST_MUTE"))) {
-        Config::SetCurrent(Config::MAIN_AUDIO_MUTED, true);
-        std::fprintf(stderr, "[test-audio] muted=%u\n", unsigned(Config::Get(Config::MAIN_AUDIO_MUTED)));
-    }
-    Config::SetBase(Config::MAIN_AUTO_DISC_CHANGE, options.enhanced && enhanced::saves::discs.available());
-    Config::SetBase(Config::MAIN_OVERCLOCK_ENABLE, false);
-    Config::SetBase(Config::MAIN_EMULATION_SPEED, 1.0f);
-    Config::SetBase(Config::GFX_WIDESCREEN_HACK, false);
-    Config::SetBase(Config::GFX_MSAA, 1u);
-    Config::SetBase(Config::GFX_SSAA, false);
+    configureRuntime(desktop, options.enhanced);
     std::unique_ptr<Monitor> monitor;
     if (options.enhanced)
         monitor = std::make_unique<Monitor>(options.support / "Performance");
@@ -1140,196 +1355,47 @@ int run(const std::vector<fs::path> &discs, const Options &options) {
         Config::SetBase(Config::MAIN_SYNC_GPU_OVERCLOCK, 1.f);
         enhanced::setDisplay(desktop);
         connect_input(desktop);
-        // On macOS the runtime draws and executes the game on the same
-        // thread. A visible window still needs timely frames without
-        // keyboard focus. Drop the request when the game is occluded.
-        priority = GetVideoEvents().before_frame_event.Register(
-            [&desktop, normal = QOS_CLASS_UNSPECIFIED, drawing = false]() mutable {
-                const bool visible = desktop.visible.load();
-                if (visible == drawing)
-                    return;
-                if (visible)
-                    normal = qos_class_self();
-                const auto target =
-                    visible ? QOS_CLASS_USER_INTERACTIVE
-                            : (normal == QOS_CLASS_UNSPECIFIED ? QOS_CLASS_DEFAULT : normal);
-                const int result = pthread_set_qos_class_self_np(target, 0);
-                if (desktop.testing)
-                    std::fprintf(stderr,
-                                 "[scheduling] visible=%d previous=%d active=%d status=%d\n",
-                                 visible, int(normal), int(qos_class_self()), result);
-                drawing = visible;
-            });
-        // The CPU owns guest state. Keep presentation in the original aspect
-        // outside single-player missions, including the front end and movies.
-        {
-            field = GetVideoEvents().vi_end_field_event.Register([&desktop, aspect = 0, menuFields = 0u,
-                    weapons = enhanced::native60::WeaponClock{},
-                    death = enhanced::native60::DeathHandoff{},
-                    prime = enhanced::eagl::directPlay(), current = enhanced::Budget{1, 1}]() mutable {
-                // Start on the CPU thread during boot. The first eligible
-                // BeginFrame still checks the target and qualifies two scenes.
-                if (prime) {
-                    prime = false;
-                    const auto size = enhanced::eagl::liveSurface(desktop, g_ActiveConfig.iMultisamples,
-                                                                  g_ActiveConfig.bForceTrueColor);
-                    enhanced::eagl::livePreparation().start(size);
-                }
-                auto &system = Core::System::GetInstance();
-                desktop.ready = g_static_recomp_core && g_static_recomp_core->IsModuleActive();
-                auto play = desktop.ready ? play_state(system) : PlayState{};
-                desktop.logical = play.mission ? play.logical : 0;
-                enhanced::play::Memory mem{system.GetMemory().GetRAM()};
-                const auto player = (play.mission || play.paused) ? mem.player() : 0;
-                const bool view = player && !mem.letterboxed(player);
-                const bool wasPaused = desktop.pausedView;
-                desktop.pausedView = play.paused && view;
-                const bool wasShell = desktop.shell.exchange(play.shell != 0);
-                desktop.startMenu = desktop.pausedView;
-                desktop.promptAction = play.mission && player ? enhanced::presentation::promptAction(mem)
-                                                               : enhanced::Unbound;
-                if (wasPaused || wasShell || play.shell || desktop.pausedView) {
-                    auto page = enhanced::menu::read(mem, play.shell != 0, desktop.pausedView);
-                    if (desktop.menuTest && (play.shell || desktop.pausedView) && !(menuFields++ % 30))
-                        traceMenu(mem);
-                    std::lock_guard lock(desktop.mutex);
-                    if (wasPaused != desktop.pausedView || wasShell != (play.shell != 0))
-                        desktop.input.releaseMouse();
-                    if (desktop.menuTest && (page.screen != desktop.menus.page.screen ||
-                                             page.selected != desktop.menus.page.selected))
-                        std::fprintf(stderr, "[pointer] screen=%d selected=%d\n",
-                                     int(page.screen), page.selected);
-                    desktop.menus.field(page);
-                }
-                desktop.canSave = desktop.ready && mem.ram &&
-                    enhanced::play::saveEligible(play, view, mem.inMenu());
-                // A missed retrace costs the original game an extra 16.7 ms.
-                // Allow more guest work between retraces only in single player.
-                // Keep the video rate, real-time throttle and time base unchanged.
-                const auto target = enhanced::budget(desktop.timing, view, enhanced::dispatch::active);
-                if (target.graphics != current.graphics)
-                    Config::SetCurrent(Config::MAIN_SYNC_GPU_OVERCLOCK, target.graphics);
-                if (target.cpu != current.cpu) {
-                    if (target.cpu != 1)
-                        Config::SetCurrent(Config::MAIN_OVERCLOCK, target.cpu);
-                    Config::SetCurrent(Config::MAIN_OVERCLOCK_ENABLE, target.cpu != 1);
-                }
-                current = target;
-                desktop.single = play.mission && player;
-                const bool handoff = death.hold(mem, player, desktop.restoreEpoch);
-                desktop.native60Active = !handoff && enhanced::dispatch::active &&
-                    enhanced::native60::eligible(desktop, mem, player, enhanced::eagl::directPlay());
-                if (desktop.native60Active)
-                    weapons.update(mem, player, play.logical, desktop.restoreEpoch);
-                else
-                    weapons = {};
-                if (!desktop.fieldReplay.empty() && mem.ram && (desktop.single || desktop.testField)) {
-                    enhanced::native60::record(desktop, mem, play.logical,
-                                                clock_gettime_nsec_np(CLOCK_UPTIME_RAW) / 1000);
-                    enhanced::native60::flow::record(desktop, mem);
-                }
-                enhanced::presentation::panel = desktop.single ? enhanced::presentation::popup(mem)
-                                                               : enhanced::presentation::Panel{};
-                enhanced::presentation::dialogue = desktop.single && view
-                    ? enhanced::presentation::subtitle(mem) : enhanced::presentation::Subtitle{};
-                const bool foot = play.mission && mem.onFoot(player);
-                {
-                    std::lock_guard lock(desktop.mutex);
-                    desktop.input.observe(player ? mem.playerButtons() : enhanced::PlayerButtons{},
-                                          foot, foot && (mem.pathFlags(player) & 0x400000));
-                    if (desktop.onFoot.exchange(foot) != foot)
-                        desktop.input.dx = desktop.input.dy = desktop.input.mx = desktop.input.my = 0;
-                }
-                const int next = view ? desktop.requestedAspect.load() : 0;
-                if (next != aspect) {
-                    const auto ratio = enhanced::play::ratios[next];
-                    Config::SetBase(Config::GFX_CUSTOM_ASPECT_RATIO_WIDTH, ratio.w);
-                    Config::SetBase(Config::GFX_CUSTOM_ASPECT_RATIO_HEIGHT, ratio.h);
-                    Config::SetBase(Config::GFX_ASPECT_RATIO,
-                                    next ? AspectMode::CustomStretch : AspectMode::ForceStandard);
-                    desktop.activeAspect = next;
-                    desktop.wide = next != 0;
-                    aspect = next;
-                }
-                if (desktop.featureTest && wasPaused != desktop.pausedView)
-                    std::fprintf(stderr, "[menu] paused=%d ratio=%d foot=%d playing=%d\n",
-                                 desktop.pausedView, aspect, foot, desktop.logical.load() != 0);
-                if (!play.mission || !desktop.benchmark)
-                    return;
-                // Check the game's own port 1 PADStatus after PADClamp, in
-                // addition to checking that each host device supplied input.
-                const auto *pad = system.GetMemory().GetRAM() + 0x40f398;
-                if (pad[10])
-                    return;
-                const auto n = play.logical;
-                if (desktop.profiling && desktop.actionStart) {
-                    const auto expected = enhanced::campaign::controls(n, desktop.actionStart,
-                                                                         desktop.campaignSeed, desktop.sustainedFire);
-                    unsigned evidence = 0;
-                    if (expected.y && s8(pad[3]) > 0)
-                        evidence |= 1;
-                    if (expected.cx && s8(pad[4]) > 0)
-                        evidence |= 2;
-                    if (expected.buttons[enhanced::RightTrigger] && pad[7] > 0)
-                        evidence |= 4;
-                    desktop.actionEvidence.fetch_or(evidence);
-                }
-                unsigned bits = 0;
-                if (n >= 270 && n < 355 && s8(pad[3]) > 0)
-                    bits |= 1;
-                if (n >= 370 && n < 389 && s8(pad[2]) < 0)
-                    bits |= 2;
-                if (n >= 400 && n < 430 && pad[7] > 0)
-                    bits |= 4;
-                if (n >= 450 && n < 600 && s8(pad[4]) > 0)
-                    bits |= 8;
-                if (n >= 610 && n < 650 && pad[6] > 0 && pad[6] < 255)
-                    bits |= 16;
-                if (n >= 690 && n < 840 && s8(pad[4]) < 0)
-                    bits |= 32;
-                desktop.gameInput.fetch_or(bits);
-            });
-            frame = GetVideoEvents().after_frame_event.Register(
-                [&desktop, &monitor, &created, previous = std::chrono::steady_clock::now(),
-                 lastCPU = uint64_t{0}](Core::System &system) mutable {
-                    const auto now = std::chrono::steady_clock::now();
-                    const auto gap =
-                        std::chrono::duration_cast<std::chrono::milliseconds>(now - previous)
-                            .count();
-                    const auto cpuTime = clock_gettime_nsec_np(CLOCK_THREAD_CPUTIME_ID);
-                    const auto wall =
-                        std::chrono::duration_cast<std::chrono::microseconds>(now - previous)
-                            .count();
-                    const auto cpu = (cpuTime - lastCPU) / 1000;
-                    if (enhanced::perf::resumed.exchange(false)) {
-                        monitor->lastUpdate = 0;
-                        previous = now;
-                        lastCPU = cpuTime;
-                        enhanced::perf::activity();
-                        return;
-                    }
-                    desktop.frameTenths = wall / 100;
+        priority = trackVisibility(desktop);
+        field = GetVideoEvents().vi_end_field_event.Register(FieldUpdate{desktop});
+        frame = GetVideoEvents().after_frame_event.Register(
+            [&desktop, &monitor, &created, previous = std::chrono::steady_clock::now(),
+             lastCPU = uint64_t{0}](Core::System &system) mutable {
+                const auto now = std::chrono::steady_clock::now();
+                const auto cpuTime = clock_gettime_nsec_np(CLOCK_THREAD_CPUTIME_ID);
+                const auto wall =
+                    std::chrono::duration_cast<std::chrono::microseconds>(now - previous)
+                        .count();
+                const auto cpu = (cpuTime - lastCPU) / 1000;
+                if (enhanced::perf::resumed.exchange(false)) {
+                    monitor->lastUpdate = 0;
                     previous = now;
-                    if (lastCPU)
-                        desktop.cpuTenths = (cpuTime - lastCPU) / 100000;
-                    if (gap >= 50 && desktop.logical)
-                        ++desktop.hitches;
-                    if (desktop.benchmark && gap >= 50 && desktop.logical.load())
-                        std::fprintf(stderr, "[pacing] update=%u gap=%lldms cpu=%.2fms\n",
-                                     desktop.logical.load(), static_cast<long long>(gap),
-                                     (cpuTime - lastCPU) / 1e6);
                     lastCPU = cpuTime;
-                    auto &metrics = system.GetPerfMetrics();
-                    desktop.width = metrics.GetEFBWidth();
-                    const double speed = metrics.GetSpeed();
-                    desktop.speed = speed >= 0 && speed < 100 ? int(speed * 100 + 0.5) : 0;
-                    desktop.activeSamples = g_ActiveConfig.iMultisamples;
-                    desktop.counter = g_ActiveConfig.bShowFPS;
-                    monitor->record(desktop, system, *created.runtime, wall, cpu);
-                    const double fps = metrics.GetFPS();
-                    desktop.fpsTenths = fps >= 0 && fps < 1000 ? int(fps * 10 + 0.5) : 0;
-                });
-        }
+                    enhanced::perf::activity();
+                    return;
+                }
+                desktop.frameTenths = wall / 100;
+                previous = now;
+                if (lastCPU)
+                    desktop.cpuTenths = (cpuTime - lastCPU) / 100000;
+                if (wall >= 50000 && desktop.logical) {
+                    ++desktop.hitches;
+                    if (desktop.benchmark)
+                        std::fprintf(stderr, "[pacing] update=%u gap=%lldms cpu=%.2fms\n",
+                                 desktop.logical.load(), static_cast<long long>(wall / 1000),
+                                 (cpuTime - lastCPU) / 1e6);
+                }
+                lastCPU = cpuTime;
+                auto &metrics = system.GetPerfMetrics();
+                desktop.width = metrics.GetEFBWidth();
+                const double speed = metrics.GetSpeed();
+                desktop.speed = speed >= 0 && speed < 100 ? int(speed * 100 + 0.5) : 0;
+                desktop.activeSamples = g_ActiveConfig.iMultisamples;
+                desktop.counter = g_ActiveConfig.bShowFPS;
+                monitor->record(desktop, system, *created.runtime, wall, cpu);
+                const double fps = metrics.GetFPS();
+                desktop.fpsTenths = fps >= 0 && fps < 1000 ? int(fps * 10 + 0.5) : 0;
+            });
+
         enhanced::install(desktop);
     }
     std::fprintf(stderr, "[%s] Metal %dx 4:3, %s audio, %zu disc(s)\n",
@@ -1346,52 +1412,7 @@ int run(const std::vector<fs::path> &discs, const Options &options) {
         frame.reset();
         Pad::GetConfig()->GetController(0)->ClearInputOverrideFunction();
         enhanced::shutdown();
-        if (desktop.profiling) {
-            const auto &score = enhanced::scoring::counters;
-            std::fprintf(stderr, "[scoring] shells=%u contacts=%u restored=%u suppressed=%u untracked=%u\n",
-                         score.shells, score.contacts, score.restored, score.suppressed, score.untracked);
-            const auto &behavior = enhanced::behavior::counters;
-            std::fprintf(stderr, "[behavior] snapshots=%u fallbacks=%u staleSources=%u "
-                                 "distances=%u overlaps=%u tankAims=%u gunfire=%u tankArrivals=%u\n",
-                         behavior.snapshots, behavior.fallbacks, behavior.staleSources,
-                         behavior.distances, behavior.overlaps, behavior.tankAims, behavior.gunfire,
-                         behavior.tankArrivals);
-            const auto &mission = enhanced::progression::counters;
-            std::fprintf(stderr, "[progression] duplicates=%u gates=%u resumes=%u grazes=%u tracks=%u "
-                                 "doors=%u interrogation=%u\n",
-                         mission.duplicates, mission.gates, mission.resumes, mission.grazes,
-                         mission.tracks, mission.doors, mission.interruptions);
-            const auto &squad = enhanced::companions::counters;
-            std::fprintf(stderr, "[companions] expired=%u retries=%u checks=%u yields=%u steps=%u hazards=%u "
-                                 "braked=%u coverZones=%u investigations=%u pursuits=%u advances=%u "
-                                 "yieldStarts=%u yieldMoves=%u yieldClears=%u yieldTimeouts=%u yieldRetries=%u\n",
-                         squad.expired, squad.retries, squad.checks, squad.yields, squad.steps, mission.hazards,
-                         squad.braked, squad.coverZones, squad.investigations, squad.pursuits, squad.advances,
-                         squad.yieldStarts, squad.yieldMoves, squad.yieldClears, squad.yieldTimeouts, squad.yieldRetries);
-            const auto &movement = enhanced::props::movementCounters;
-            std::fprintf(stderr, "[prop-movement] clear=%u contacts=%u\n", movement.clear, movement.contact);
-            const auto &shots = enhanced::prop_projectiles::counters;
-            std::fprintf(stderr, "[prop-shots] checks=%u gaps=%u hits=%u\n", shots.checked, shots.gaps, shots.hits);
-            std::fprintf(stderr, "[collision] lower=%u mixed=%u coverChecks=%u coverRejected=%u coverAlternatives=%u laneHolds=%u "
-                                 "muzzleChecks=%u muzzles=%u hitChecks=%u blockedHits=%u\n",
-                         enhanced::probes::counters.lower, enhanced::probes::counters.mixed,
-                         enhanced::cover::counters.checked, enhanced::cover::counters.rejected,
-                         enhanced::cover::counters.alternatives, enhanced::cover::counters.laneHolds,
-                         enhanced::probes::counters.muzzleChecks, enhanced::probes::counters.muzzles,
-                         enhanced::probes::counters.hitChecks, enhanced::probes::counters.blockedHits);
-            const auto &ai = enhanced::navigation::counters;
-            std::fprintf(stderr, "[navigation] walks=%u retreats=%u retries=%u crossings=%u groundSkips=%u\n",
-                         ai.walks, ai.retreats, ai.retries, ai.crossings, ai.groundSkips);
-        }
-        if (enhanced::native::engine::measure) {
-            const auto &n = enhanced::native::engine::counters;
-            std::fprintf(stderr, "[native-engine] active=%u counts=%u ports=%u actions=%u devices=%u "
-                                 "results=%u positions=%u delegated=%u returns=%u fallback=%u\n",
-                         unsigned(enhanced::dispatch::active && enhanced::native::enabled &&
-                                  enhanced::native::engine::enabled),
-                         n.counts, n.ports, n.actions, n.devices, n.results, n.positions,
-                         n.delegated, n.returns, n.fallback);
-        }
+        reportCounters(desktop);
         enhanced::play::session = nullptr;
         enhanced::saves::enabled = false;
     }

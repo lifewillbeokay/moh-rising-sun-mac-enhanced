@@ -1,4 +1,5 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
+#include "GameFixture.hpp"
 #include "../runtime/WorldLayout.hpp"
 #include "../runtime/Scenery.hpp"
 #include "SceneryFixture.hpp"
@@ -216,16 +217,14 @@ static void hierarchy(Memory m) {
 }
 
 int main(int argc, char **argv) {
-    assert(argc == 2);
     std::vector<unsigned char> ram(0x1800000);
-    Memory m{ram.data()};
-    const std::string_view test = argv[1];
-    if (test == "path") path(m);
-    else if (test == "pose") pose(m);
-    else if (test == "muzzle") muzzle(m);
-    else if (test == "oblique") obliqueShots(m);
-    else if (test == "bullet-materials") bulletMaterials(m);
-    else if (test == "limits") limits(m);
-    else if (test == "hierarchy") hierarchy(m);
-    else return 1;
+    return runCase<Memory>(argc, argv, {
+        {"path", path},
+        {"pose", pose},
+        {"muzzle", muzzle},
+        {"oblique", obliqueShots},
+        {"bullet-materials", bulletMaterials},
+        {"limits", limits},
+        {"hierarchy", hierarchy},
+    }, nullptr, Memory{ram.data()});
 }
