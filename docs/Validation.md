@@ -147,6 +147,32 @@ counts on foot came from one run. A count does not identify a distinct
 audible gap. Queue depth excludes peak lookahead, device buffering and
 Bluetooth delay. Measure acoustic latency separately.
 
+## Ambient fades
+
+The Mac audio fixture in `tests/spatial_audio.cpp` checks spheres,
+cylinders and rotated boxes, including low ceilings, a floor at the
+source and boundaries where distance already silences the sound. It
+also checks channel reuse, restoring a save, stereo output, headphone
+input, mixer failure and unchanged guest memory. Only fixed, looping
+`SoundDefTrigger` sources enabled at level start qualify. One-shots,
+initially disabled cues and triggers that ignore proximity bypass the fade.
+
+To check a crossing, walk across the bridge in Fall of the Philippines.
+Compare the same fire voice by placement and handle, since two fires
+overlap. In muted Native 60 replays, the game kept that voice active
+for the same 444 five-millisecond blocks. Its first and last volume
+targets went from 72.09% and 71.68% of its configured level to 0.18%
+and zero. Stereo and Spatial Audio gave the same fade before headphone
+processing.
+
+The campaign check paired one muted, offscreen checkpoint per mission
+with a pre-change replay at 1× resolution, Direct, Native 60 and Spatial
+Audio. Use `flow-sampan` in Singapore, `flow-carrier` on the carrier and
+`flow-walk` elsewhere. All 8,196 overlapping gameplay updates, 28 milestones
+and 137 recorded state changes matched. Only the bridge replay exercised
+the new fade directly. A separate geometry sweep checked 101 eligible loop
+placements, including 62 with abrupt radial cutoffs.
+
 ## Headphone audio
 
 The headphone test in `tests/test_enhanced.py` uses synthetic voices and

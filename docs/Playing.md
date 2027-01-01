@@ -109,6 +109,10 @@ keeps its direction. On the standard Mac audio output, Enhanced also
 shortens its playback queue when audio arrives steadily. It rebuilds a
 larger reserve if the queue runs low.
 
+In solo missions, local sounds such as a burning fire fade in as you
+approach and out as you leave. This works automatically in stereo and
+Spatial Audio. Missions still control when sounds start and stop.
+
 - **Spatial Audio** works with ordinary stereo headphones. In solo missions,
   sounds with a known position follow your view, even if you aim a mounted
   gun independently of your character. Shots stay at the firing point while
