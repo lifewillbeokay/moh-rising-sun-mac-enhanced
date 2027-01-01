@@ -235,12 +235,16 @@ inline bool nearbyRoute(Memory m, Address ai, Point actor, Point player) {
     return false;
 }
 
+inline void cancelRetreat(Memory m, Address a) {
+    m.putWord(a + npc::MovingAway, 0);
+    m.put(a + npc::MoveExpiry, 0);
+}
+
 template <class Guest>
 bool contact(Guest &cpu, Memory m, Address a, Observation &o, Point player, float now) {
     if (!m.word(a + npc::Enabled)) {
         // The stock function would set movingAway even though no event is sent.
-        m.putWord(a + npc::MovingAway, 0);
-        m.put(a + npc::MoveExpiry, 0);
+        cancelRetreat(m, a);
         cpu.pc = cpu.lr;
         return true;
     }
@@ -286,8 +290,7 @@ inline bool ignoreBump(Memory m, Address a, float now, float gap, bool stopped) 
     const float remaining = m.number(a + npc::MoveExpiry) - now;
     if (!retryEnabled || !stopped || gap > 2 || !(remaining >= 5.65f && remaining <= 6.01f))
         return false;
-    m.putWord(a + npc::MovingAway, 0);
-    m.put(a + npc::MoveExpiry, 0);
+    cancelRetreat(m, a);
     return true;
 }
 
@@ -613,7 +616,7 @@ bool aim(Guest &cpu, Memory m, Observation &o, Address p, float now) {
 }
 
 template <class Guest> bool intercept(Guest &cpu) {
-    if (!play::session || !cpu.ram || cpu.ram_size < 0x1800000 || cpu.exception)
+    if (!play::ready(cpu))
         return false;
     const bool visionResult = cpu.pc == ScoredDistance && cpu.lr == ScoredDistance &&
                               cpu.gpr[28] == Checking && cpu.gpr[29] == ~Checking;
@@ -625,9 +628,8 @@ template <class Guest> bool intercept(Guest &cpu) {
         return false;
     Memory m{cpu.ram};
     const auto progress = m.progress();
-    const auto p = m.player(), level = progress.level;
-    if (!p || m.word(layout::player::Multiplayer) || progress.mission != 1 ||
-        !supportedLevel(level))
+    const auto p = m.soloPlayer(), level = progress.level;
+    if (!p || progress.mission != 1 || !supportedLevel(level))
         return false;
     if (cpu.pc == awareness::UpdateAnimation) {
         const auto soldier = cpu.gpr[3];
@@ -654,17 +656,15 @@ template <class Guest> bool intercept(Guest &cpu) {
     const Point player = navigation::read(m, p + layout::player::WorldPosition);
     if (tactical)
         return tactics(cpu, m, o, p, player, now);
-    if (cpu.pc == Disable || cpu.pc == Enable) {
-        if (cpu.pc == Disable || !m.word(a + npc::Enabled)) {
-            o = {};
-            if (retryEnabled) {
-                m.putWord(a + npc::MovingAway, 0);
-                m.put(a + npc::MoveExpiry, 0);
-            }
-        }
-    } else if (cpu.pc == Bump && retryEnabled) {
+    if (cpu.pc == Disable || (cpu.pc == Enable && !m.word(a + npc::Enabled))) {
+        o = {};
+        if (retryEnabled)
+            cancelRetreat(m, a);
+        return false;
+    }
+    if (cpu.pc == Bump && retryEnabled)
         return contact(cpu, m, a, o, player, now);
-    } else if (cpu.pc == ScoredDistance && !visionResult) {
+    if (cpu.pc == ScoredDistance && !visionResult) {
         if (cpu.lr != ScoredDistance || !Memory::contains(cpu.gpr[1], 0x18) ||
             m.word(cpu.gpr[1] + 0x14) != 0x800e52e0 || !awareness::playing(m, p)) {
             o.follow = {};
@@ -697,10 +697,7 @@ template <class Guest> bool intercept(Guest &cpu) {
                 o.aimRequests = 1;
             ++counters.yields;
         }
-    } else if (cpu.pc == navigation::Retreat && now < o.until && cpu.lr == 0x800dcbc8 &&
-               cpu.gpr[31] == p && !cpu.gpr[5] && cpu.fpr[1] == 6 &&
-               Memory::contains(cpu.gpr[1], 0x48) && m.word(cpu.gpr[1] + 0x44) == 0x800fbd00 &&
-               Memory::contains(cpu.gpr[26], sizeof(npc::XYZ))) {
+    } else if (cpu.pc == navigation::Retreat && now < o.until && navigation::retreatRequest(cpu, m, p)) {
         // Consume only the original six-unit move-point request. The game
         // still walks the route, handles collisions and reports completion.
         // The event can be delayed. Re-check from the current position so

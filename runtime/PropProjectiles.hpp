@@ -15,7 +15,7 @@ using layout::ai::Collision;
 
 // GR8E69 CCollision::Test, immediately after the virtual volume call.
 // DetectFastCollisions has not yet selected the nearest pair per bullet.
-constexpr unsigned Tested = 0x8013429c, FastReturn = 0x8014a5e8;
+using props::contact::Tested;
 constexpr bool boundary(unsigned pc) { return pc == Tested; }
 inline bool enabled = true;
 struct Counters {
@@ -24,21 +24,12 @@ struct Counters {
 inline Counters counters;
 
 namespace detail {
-using props::contact::TestFrame;
 constexpr unsigned Fiber = offsetof(Projectile, fiberStart) - 16;
 static_assert(Fiber == 0x160);
 
 // Work in double for thin faces and long, oblique segments. Test both sides
 // and use shared edges in opposite order so a seam can't lose both triangles.
-struct Vec {
-    double x, y, z;
-    Vec operator+(Vec b) const { return {x + b.x, y + b.y, z + b.z}; }
-    Vec operator-(Vec b) const { return {x - b.x, y - b.y, z - b.z}; }
-    Vec operator*(double k) const { return {x * k, y * k, z * k}; }
-    Vec cross(Vec b) const { return {y * b.z - z * b.y, z * b.x - x * b.z, x * b.y - y * b.x}; }
-    double dot(Vec b) const { return x * b.x + y * b.y + z * b.z; }
-    double squared() const { return dot(*this); }
-};
+using Vec = props::geometry::Vec<double>;
 inline Vec read(Memory m, unsigned a) {
     return {m.number(a), m.number(a + 4), m.number(a + 8)};
 }
@@ -83,9 +74,7 @@ struct Trace {
             t = num / den;
             if (t < 0 || t > 1 || t >= depth)
                 return;
-            const auto side = [&](Vec p, Vec q) { return delta.dot((p - start).cross(q - start)); };
-            const double ab = side(a, b), bc = side(b, c), ca = side(c, a);
-            if (std::min({ab, bc, ca}) < 0 && std::max({ab, bc, ca}) > 0)
+            if (delta.misses(a - start, b - start, c - start))
                 return;
         }
         if (t < depth) {
@@ -95,31 +84,19 @@ struct Trace {
     }
 };
 
-template <class Guest> void refine(Guest &cpu, Memory m) {
-    const unsigned sp = cpu.gpr[1], pair = cpu.gpr[31];
-    if (!Memory::contains(sp, sizeof(TestFrame)) || pair != sp + offsetof(TestFrame, pair) ||
-        pair != cpu.gpr[21] || m.word(sp + offsetof(TestFrame, savedLR)) != FastReturn ||
-        (m.word(pair + offsetof(Pair, flags)) & 0xcc000000u) != 0x80000000u ||
-        m.word(pair + offsetof(Pair, result)) != 2 || m.word(pair + offsetof(Pair, count)) != 1)
-        return;
-
-    // Both dispatch orders end with the box first after CCollision::SwapOrder.
-    const unsigned object = m.word(pair + offsetof(Collision, first));
-    const unsigned bullet = m.word(pair + offsetof(Collision, second));
-    if (!Memory::contains(bullet, sizeof(Projectile)))
+template <class Guest> void refine(Guest &cpu, const props::contact::Hit &original) {
+    Memory m{cpu.ram};
+    const auto [pair, object, box, bullet, contact] = original;
+    if ((m.word(pair + offsetof(Pair, flags)) & 0xcc000000u) != 0x80000000u ||
+        !Memory::contains(bullet, sizeof(Projectile)))
         return;
     const bool mounted = m.word(bullet + offsetof(Projectile, collisionId)) == 3;
-    if (!Memory::contains(object, sizeof(layout::world::StaticObject)) || m.word(object) != 0x802e4920 ||
-        !scoring::Projectiles::read(m, mounted).live(bullet) || m.word(bullet) != 0x802ea210 ||
+    if (!scoring::Projectiles::read(m, mounted).live(bullet) || m.word(bullet) != 0x802ea210 ||
         m.word(bullet + Fiber) != 0x802e9890 ||
         m.word(bullet + offsetof(Projectile, owner)) == object)
         return;
-    const auto box = m.word(object + offsetof(layout::world::StaticObject, worldVolume0));
     if (!((cpu.gpr[28] == box && cpu.gpr[30] == bullet + Fiber) ||
           (cpu.gpr[30] == box && cpu.gpr[28] == bullet + Fiber)))
-        return;
-    const auto contact = m.word(pair + offsetof(Pair, contacts));
-    if (!props::contact::singleContact(m, contact))
         return;
     const auto start = read(m, bullet + offsetof(Projectile, fiberStart));
     const auto delta = read(m, bullet + offsetof(Projectile, fiberEnd)) - start;
@@ -140,8 +117,7 @@ template <class Guest> void refine(Guest &cpu, Memory m) {
     if (shot.depth > 1) {
         // The original miss branch clears lineTest and discards the pair.
         // Leave its allocated contact linked for the guest destructor.
-        cpu.gpr[3] = 1;
-        m.putWord(pair + offsetof(Pair, result), 1);
+        original.clear(cpu);
         ++counters.gaps;
         return;
     }
@@ -155,9 +131,9 @@ template <class Guest> void refine(Guest &cpu, Memory m) {
 } // namespace detail
 
 template <class Guest> bool intercept(Guest &cpu) {
-    if (enabled && cpu.pc == Tested && cpu.lr == Tested && cpu.gpr[3] == 2 &&
-        play::session && play::session->logical && cpu.ram && cpu.ram_size >= 0x1800000 && !cpu.exception)
-        detail::refine(cpu, Memory{cpu.ram});
+    if (enabled)
+        if (auto hit = props::contact::read(cpu, props::contact::Pass::Fast))
+            detail::refine(cpu, *hit);
     return false; // Always resume CCollision::Test, including radius restoration.
 }
 } // namespace enhanced::prop_projectiles

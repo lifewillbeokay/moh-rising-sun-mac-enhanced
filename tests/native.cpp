@@ -7,8 +7,7 @@
 #include <random>
 #include <vector>
 #ifdef CHECK_GAME_MODULE
-#include "StaticRecompABI.h"
-#include <dlfcn.h>
+#include "GuestModule.hpp"
 using Guest = CPUState;
 #else
 struct Guest {
@@ -455,19 +454,12 @@ int main(int argc, char **argv) {
     engine::enabled = enabled = dispatch::active = true;
 #ifdef CHECK_GAME_MODULE
     assert(argc == 2 || argc == 3);
-    auto *lib = dlopen(argv[1], RTLD_NOW | RTLD_LOCAL);
-    assert(lib);
-    auto get = reinterpret_cast<StaticRecompGetModuleFn>(dlsym(lib, "staticrecomp_get_module"));
-    assert(get);
-    const auto *module = get();
-    assert(module && module->abi_version == STATICRECOMP_ABI_VERSION);
-    assert(module->cpu_abi_version == GXRUNTIME_CPU_ABI_VERSION && module->cpu_state_size == sizeof(Guest));
-    assert(!std::strcmp(module->game_id, "GR8E69"));
+    const GuestModule guestModule(argv[1]);
+    const auto *module = guestModule.module;
     checkRouting(*module);
     compareModule(*module);
     if (argc == 3 && !std::strcmp(argv[2], "--benchmark"))
         benchmark(*module);
-    dlclose(lib);
 #else
     assert(argc == 2);
     const std::string_view suite = argv[1];

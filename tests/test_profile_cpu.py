@@ -58,7 +58,7 @@ class ProfileTests(unittest.TestCase):
             directory = Path(temp)
             log = directory / "boot.log"
             process = Mock(pid=123, poll=Mock(return_value=None))
-            case = dict(start=150, end=300)
+            case = profile_cpu.perf.Window(start=150, end=300)
             log.write_text("[timing] update=1500 wall=33\n")
             process.poll.side_effect = [None, 0]
             with self.assertRaises(ValueError):

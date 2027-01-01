@@ -5,10 +5,10 @@ import argparse
 import collections
 import json
 import math
-from pathlib import Path
-import re
 import subprocess
 import tempfile
+from itertools import pairwise
+from pathlib import Path
 
 if __package__:
     from . import performance as perf
@@ -19,11 +19,7 @@ TRACKS = ("action", "move", "fire", "burst", "jump", "idle", "sweep")
 FIRST, LAST = 60, 420
 FIELDS = LAST - FIRST
 SECONDS = FIELDS * 1001 / 60000
-
-
-def rows(text, tag):
-    return [{k: int(v) for k, v in re.findall(r"(\w+)=(-?\d+)\b", line)}
-            for line in text.splitlines() if line.startswith(f"[{tag}] ")]
+rows = perf.rows
 
 
 def interval(fields, native):
@@ -35,14 +31,14 @@ def interval(fields, native):
     first, last = sample[0], sample[-1]
     elapsed = (last["wall"] - first["wall"]) / 1e6
     if elapsed <= 0 or any(b["update"] - a["update"] not in (0, 1) or b["wall"] <= a["wall"]
-                           for a, b in zip(sample, sample[1:])):
+                           for a, b in pairwise(sample)):
         raise ValueError("Invalid clock or discontinuous game updates")
     if not first["update"] < last["update"]:
         raise ValueError("No game progress")
     return dict(start=first["update"], end=last["update"]), elapsed
 
 
-def commands(track, field):
+def commands(track: str, field: int) -> tuple[int, int, int, bool, bool]:
     # Signs of the clamped left X, left Y and right X axes, jump and fire.
     if track == "sweep":
         return 0, 0, -1 if (field + 38) // 76 % 2 else 1, False, True
@@ -55,14 +51,18 @@ def commands(track, field):
     return 0, 0, 0, False, track == "fire" or (track == "burst" and field % 24 < 12)
 
 
+def axis(value: int) -> int:
+    byte = value & 255
+    return -1 if byte >= 128 else int(byte > 0)
+
+
 def check_controls(fields, actors, track):
     by_update = {r["update"]: r for r in actors}
     for row in fields[FIRST:LAST]:
         pad = by_update[row["update"]]
         sticks = pad["sticks"]
-        axes = [(sticks >> shift) & 255 for shift in (24, 16, 8)]
-        actual = tuple(-1 if v >= 128 else int(v > 0) for v in axes)
-        actual += (bool(pad["buttons"] & 0x800), bool(pad["pressure"] & 255))
+        x, y, look = (axis(sticks >> shift) for shift in (24, 16, 8))
+        actual = x, y, look, bool(pad["buttons"] & 0x800), bool(pad["pressure"] & 255)
         # Polling can land on either side of a two-field update boundary.
         field = row["field"] - 1
         if actual not in (commands(track, field + offset) for offset in (0, -1, 1, -2, 2)):
@@ -96,8 +96,8 @@ def presentation(text, start, end):
     count = end - start
     complete = (len(reports) == len(times) == count and
                 [i for _, i in displayed] == list(range(start + 1, end + 1)))
-    gaps = [b - a for a, b in zip(times, times[1:])]
-    adjacent = [b - a for (a, i), (b, j) in zip(displayed, displayed[1:]) if j == i + 1 and b > a]
+    gaps = [b - a for a, b in pairwise(times)]
+    adjacent = [b - a for (a, i), (b, j) in pairwise(displayed) if j == i + 1 and b > a]
     # This is a compositor interval only. It omits input handling,
     # simulation and the scene passes before submitScreen.
     offers = [r for r in rows(text, "native-offer") if start < r["update"] <= end]
@@ -149,7 +149,7 @@ def measure(text, mission, track, native, scale):
     renders = perf.records(text, "eagl-play", window)
     if any(r["views"] or r["errors"] or r["packet_errors"] for r in renders):
         raise ValueError("Renderer errors or interpolated views")
-    if len(set(r["serial"] for r in frames)) != count + 1:
+    if len({r["serial"] for r in frames}) != count + 1:
         raise ValueError("Repeated frame submissions")
     widths = collections.Counter()
     if native:
@@ -169,7 +169,7 @@ def measure(text, mission, track, native, scale):
     # 30 Hz samples. Keep the immediately preceding pose for clock alignment.
     before = next((r for r in rows(text, "campaign") if r["update"] == start - 1), None)
     timer = next((r["timer"] for r in rows(text, "scenario") if r["update"] == start - 1), None)
-    previous = {}
+    previous: dict[str, tuple[float, ...]] = {}
     if before and before["valid"] and timer == game[0]["timer"] - 1:
         previous["start"] = pos(before)
     if game[-2]["timer"] == game[-1]["timer"] - 1:
@@ -211,18 +211,25 @@ def compare(a, b):
     return changes
 
 
-def replay(case, track, native, scale, binary, folder, onscreen):
+def field_log(case: perf.Checkpoint, track: str, native: bool, binary: Path, folder: Path, *,
+              onscreen: bool = False, **options: str) -> str:
+    """Use the same muted input and renderer for timing and mission flow checks."""
     folder.mkdir()
-    case = dict(case, input="neutral", start=FIRST, end=LAST + 1,
-                settings=dict(perf.SETTINGS, scale=scale, budget=perf.smoke.PERFORMANCE_CPU))
     env = dict(RISING_SUN_EAGL="direct", RISING_SUN_PRESENTATION="0", RISING_SUN_TEST_MUTE="1",
-               RISING_SUN_CAMPAIGN_RATIO="2", RISING_SUN_CAMPAIGN_SEED="0", RISING_SUN_FILTER_TEST="4",
+               RISING_SUN_CAMPAIGN_RATIO="2", RISING_SUN_CAMPAIGN_SEED="0",
                RISING_SUN_PERSISTENT_BODIES="1", RISING_SUN_NATIVE60=str(int(native)),
-               RISING_SUN_FIELD_REPLAY=track)
+               RISING_SUN_FIELD_REPLAY=track, **options)
     if not onscreen:
         env["RISING_SUN_OFFSCREEN"] = "1"
     text = perf.launch(case, folder, binary, perf.LIBRARY / (case["sha256"] + ".sav"), extra_env=env)
     perf.smoke.check(text, folder.rglob("enhanced-gameplay*.png"))
+    return text
+
+
+def replay(case: perf.Checkpoint, track: str, native: bool, scale: int, binary: Path, folder: Path, onscreen: bool):
+    case = {**case, "input": "neutral", "start": FIRST, "end": LAST + 1,
+            "settings": dict(perf.SETTINGS, scale=scale, budget=perf.smoke.PERFORMANCE_CPU)}
+    text = field_log(case, track, native, binary, folder, onscreen=onscreen, RISING_SUN_FILTER_TEST="4")
     return measure(text, case["mission"], track, native, scale)
 
 
@@ -245,18 +252,17 @@ def main():
     failed = False
     for index, case in enumerate(cases):
         track = args.track or ("fire" if case["mission"] == 2 or case["input"] == "sustained-v1" else "action")
-        result = dict(name=case["name"], track=track, scale=args.scale, binary_sha256=binary_id,
-                      checkpoint_sha256=case["sha256"], onscreen=args.onscreen, review=[])
+        issues: list[str] = []
+        results = {}
         for native in ((True, False) if index % 2 else (False, True)):
             variant = "native" if native else "control"
             folder = directory / (case["name"] + "-" + variant)
             try:
-                result[variant] = replay(case, track, native, args.scale, args.binary.resolve(), folder, args.onscreen)
+                results[variant] = replay(case, track, native, args.scale, args.binary.resolve(), folder, args.onscreen)
             except (OSError, ValueError, KeyError, subprocess.SubprocessError) as error:
-                result["review"].append(f"{variant} failed: {error}")
-        issues = result["review"]
+                issues.append(f"{variant} failed: {error}")
         if not issues:
-            control, trial = result["control"], result["native"]
+            control, trial = results["control"], results["native"]
             issues.extend(compare(control, trial))
             if trial["fps"] < 58 or not .98 <= trial["speed"] <= 1.02:
                 issues.append("performance")
@@ -265,8 +271,10 @@ def main():
             if args.require_paced:
                 issues.extend(pacing_issues(trial))
         failed |= bool(issues)
+        result = dict(name=case["name"], track=track, scale=args.scale, binary_sha256=binary_id,
+                      checkpoint_sha256=case["sha256"], onscreen=args.onscreen, review=issues, **results)
         (directory / (case["name"] + ".json")).write_text(json.dumps(result, indent=2) + "\n")
-        rates = [result.get(v, {}).get("fps", "failed") for v in ("control", "native")]
+        rates = [results.get(v, {}).get("fps", "failed") for v in ("control", "native")]
         print(case["name"], track, rates[0], "->", rates[1], issues, flush=True)
     return int(failed)
 

@@ -15,6 +15,13 @@ bool checkpoint(Session &, int, bool) { std::abort(); }
 int main(int argc, char **argv) {
     @autoreleasepool {
         assert(argc == 2);
+        int supported = 0;
+        for (int code = 0; code < KeyCodes; ++code)
+            supported += keyName(code) != nil;
+        assert(supported == 61 && !keyName(-1) && !keyName(KeyCodes));
+        assert(!keyName(10) && !keyName(57) && [keyName(42) isEqual:@"\\"]);
+        assert([keyName(123) isEqual:@"←"] && [keyName(126) isEqual:@"↑"]);
+        assert(!displayHelp(-1).length && !displayHelp(Options::DisplayRows).length);
         auto defaults = NSUserDefaults.standardUserDefaults;
         assert(!NSBundle.mainBundle.bundleIdentifier && ![defaults objectForKey:@"EnhancedSettings"]);
         // Launch with no settings in this isolated defaults domain.
@@ -189,8 +196,8 @@ int main(int argc, char **argv) {
         assert(both.input.rumbleStrength == 0);
         panel->options.row = Options::PadRestore;
         [panel choose];
-        assert(panel->options.mode == ConfirmReset);
-        panel->options.choice = 0;
+        assert(panel->options.confirmation()->action == Confirmation::Reset);
+        panel->options.move(-1);
         [panel choose];
         Session reset;
         configure(reset);

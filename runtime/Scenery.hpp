@@ -20,16 +20,7 @@ using abi::VolumeLink;
 using abi::WorldPrefix;
 using abi::XYZ;
 
-struct Vec {
-    float x, y, z;
-    Vec operator+(Vec p) const { return {x + p.x, y + p.y, z + p.z}; }
-    Vec operator-(Vec p) const { return {x - p.x, y - p.y, z - p.z}; }
-    Vec operator*(float t) const { return {x * t, y * t, z * t}; }
-    float dot(Vec p) const { return x * p.x + y * p.y + z * p.z; }
-    Vec cross(Vec p) const { return {y * p.z - z * p.y, z * p.x - x * p.z, x * p.y - y * p.x}; }
-    float squared() const { return dot(*this); }
-    bool valid() const { return std::isfinite(squared()); }
-};
+using Vec = props::geometry::Vec<float>;
 inline Vec read(Memory m, unsigned a) {
     return {m.number(a + offsetof(XYZ, x)), m.number(a + offsetof(XYZ, y)), m.number(a + offsetof(XYZ, z))};
 }
@@ -61,6 +52,30 @@ inline float triangleDistance(Vec p, Vec v, Vec a, Vec b, Vec c) {
         return d * d / n.squared();
     }
     return std::min({edgeDistance(p, v, a, b), edgeDistance(p, v, b, c), edgeDistance(p, v, c, a)});
+}
+
+// Unresolved materials keep the guest bullet impact and block a walking
+// detour. Only the guest's default material path can stop a shot here.
+inline unsigned surfaceFlags(Memory m, unsigned material) {
+    const auto db = m.word((material & abi::NegativeFlags) ? abi::FirstDatabase : abi::SecondDatabase);
+    const unsigned index = material & 0xffff;
+    if (!Memory::contains(db, sizeof(DatabasePrefix)) || index >= m.word(db + offsetof(DatabasePrefix, surfaceCount)))
+        return abi::ShootThrough;
+    const auto table = m.word(db + offsetof(DatabasePrefix, surfaces));
+    return Memory::contains(table, (index + 1) * sizeof(abi::Surface))
+        ? m.word(table + index * sizeof(abi::Surface) + offsetof(abi::Surface, flags)) : abi::ShootThrough;
+}
+
+template <class Query> bool visitTriangle(Query &q, unsigned tri) {
+    const auto m = q.m;
+    if (!q.solid(m.word(tri + offsetof(Triangle, flags)))) return true;
+    Vec vertices[3];
+    for (unsigned i = 0; i < 3; ++i) {
+        const auto v = m.word(tri + offsetof(Triangle, vertices) + i * sizeof(abi::Address));
+        if (!Memory::contains(v, sizeof(XYZ))) return false;
+        vertices[i] = read(m, v);
+    }
+    return q.triangle(vertices[0], vertices[1], vertices[2]);
 }
 
 // Shared read-only CDB traversal. The query chooses which normals to
@@ -170,37 +185,14 @@ struct BulletBarrier {
     float nearest = 2.f;
 
     static bool accepts(Vec) { return true; }
-    bool triangle(unsigned tri) {
-        const auto material = m.word(tri + offsetof(Triangle, flags));
-        // Non-default triangle flags can invoke a compartment texture swap
-        // and let the projectile continue. Leave those impacts to the game.
-        if ((material >> 16) != 0xffff)
-            return true;
-        const auto db = m.word(abi::FirstDatabase);
-        const unsigned index = material & 0xffff;
-        if (!Memory::contains(db, sizeof(DatabasePrefix)) || index >= m.word(db + offsetof(DatabasePrefix, surfaceCount)))
-            return true;
-        const auto table = m.word(db + offsetof(DatabasePrefix, surfaces));
-        if (!Memory::contains(table, (index + 1) * sizeof(abi::Surface)) ||
-            (m.word(table + index * sizeof(abi::Surface) + offsetof(abi::Surface, flags)) & abi::ShootThrough))
-            return true;
-
-        const auto i = m.word(tri + offsetof(Triangle, vertices[0]));
-        const auto j = m.word(tri + offsetof(Triangle, vertices[1]));
-        const auto k = m.word(tri + offsetof(Triangle, vertices[2]));
-        if (!Memory::contains(i, sizeof(XYZ)) || !Memory::contains(j, sizeof(XYZ)) ||
-            !Memory::contains(k, sizeof(XYZ)))
-            return false;
-        const Vec a = read(m, i), b = read(m, j), c = read(m, k);
-        // Test the three oriented edges using the same endpoints on both
-        // faces of a shared seam. Independently rounding barycentric sums
-        // can reject the shared edge on *both* triangles at oblique angles.
+    bool solid(unsigned material) const {
+        // Texture swaps can let shots through even without ShootThrough.
+        return (material >> 16) == 0xffff && !(surfaceFlags(m, material) & abi::ShootThrough);
+    }
+    bool triangle(unsigned tri) { return visitTriangle(*this, tri); }
+    bool triangle(Vec a, Vec b, Vec c) {
         const auto ray = to - from;
-        const auto side = [&](Vec first, Vec second) {
-            return ray.dot((first - from).cross(second - from));
-        };
-        const float ab = side(a, b), bc = side(b, c), ca = side(c, a);
-        if (std::min({ab, bc, ca}) < 0 && std::max({ab, bc, ca}) > 0)
+        if (ray.misses(a - from, b - from, c - from))
             return true;
         const auto normal = (b - a).cross(c - a);
         const float det = normal.dot(ray);
@@ -225,24 +217,9 @@ struct Sweep {
     // Floor support and traversable slopes stay with guest locomotion.
     static bool accepts(Vec n) { return std::abs(n.z) < 0.642f; }
 
-    bool triangle(unsigned tri) {
-        const auto material = m.word(tri + offsetof(Triangle, flags));
-        const auto db = m.word((material & abi::NegativeFlags) ? abi::FirstDatabase : abi::SecondDatabase);
-        const unsigned surface = material & 0xffff;
-        if (Memory::contains(db, sizeof(DatabasePrefix)) &&
-            surface < m.word(db + offsetof(DatabasePrefix, surfaceCount))) {
-            const unsigned table = m.word(db + offsetof(DatabasePrefix, surfaces));
-            if (Memory::contains(table, sizeof(abi::Surface) * (surface + 1)) &&
-                (m.word(table + surface * sizeof(abi::Surface) + offsetof(abi::Surface, flags)) & abi::PassThrough))
-                return true; // CSurfaceType::IsPassThru for animated objects
-        }
-        const auto i = m.word(tri + offsetof(Triangle, vertices[0]));
-        const auto j = m.word(tri + offsetof(Triangle, vertices[1]));
-        const auto k = m.word(tri + offsetof(Triangle, vertices[2]));
-        if (!Memory::contains(i, sizeof(XYZ)) || !Memory::contains(j, sizeof(XYZ)) ||
-            !Memory::contains(k, sizeof(XYZ)))
-            return false;
-        const Vec a = read(m, i), b = read(m, j), c = read(m, k);
+    bool solid(unsigned material) const { return !(surfaceFlags(m, material) & abi::PassThrough); }
+    bool triangle(unsigned tri) { return visitTriangle(*this, tri); }
+    bool triangle(Vec a, Vec b, Vec c) {
         if (!a.valid() || !b.valid() || !c.valid())
             return false;
         const float closest = triangleDistance(from, to - from, a, b, c);

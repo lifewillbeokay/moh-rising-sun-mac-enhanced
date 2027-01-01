@@ -6,13 +6,17 @@ Screenshots force GPU readback. Use benchmark_enhancements for timing instead.
 
 import argparse
 import json
-from pathlib import Path
 import re
 import subprocess
 import tempfile
+from enum import IntEnum
+from itertools import pairwise
+from pathlib import Path
+from typing import Literal, NamedTuple, TypedDict, overload
 
 if __package__:
-    from . import benchmark_enhancements as bench, performance as perf
+    from . import benchmark_enhancements as bench
+    from . import performance as perf
 else:
     import benchmark_enhancements as bench
     import performance as perf
@@ -62,36 +66,59 @@ def draw_sample(log, stats):
     return row
 
 
-def compare_frame(reference, candidate, *, scene_size=None):
+class FrameCounts(TypedDict):
+    pixels: int
+    changed: int
+    maximum: int
+
+
+class FrameDifference(FrameCounts):
+    absolute_rgb: int
+    mean_rgb_error: float
+    peak: dict[str, float | tuple[int, ...] | None] | None
+
+
+@overload
+def compare_frame(reference: Path, candidate: Path, *, scene_size: tuple[int, int]) -> FrameDifference: ...
+
+
+@overload
+def compare_frame(reference: Path, candidate: Path, *, scene_size: None = None) -> FrameCounts: ...
+
+
+def compare_frame(reference: Path, candidate: Path, *, scene_size: tuple[int, int] | None = None) -> FrameCounts:
     from PIL import Image, ImageChops
 
     with Image.open(reference) as a, Image.open(candidate) as b:
         if a.size != b.size:
             raise ValueError("Capture dimensions changed")
         a, b = a.convert("RGB"), b.convert("RGB")
-    if all(lo == hi for lo, hi in a.getextrema()):
+    if a.getcolors(maxcolors=1) is not None:
         raise ValueError("Empty reference frame")
     if scene_size is not None:
         if a.size != scene_size:
             raise ValueError("Scene size changed")
-        if all(lo == hi for lo, hi in b.getextrema()):
+        if b.getcolors(maxcolors=1) is not None:
             raise ValueError("Empty independent scene")
     diff = ImageChops.difference(a, b)
     red, green, blue = diff.split()
     worst = ImageChops.lighter(ImageChops.lighter(red, green), blue)
     histogram = worst.histogram()
-    result = dict(pixels=a.width * a.height, changed=sum(histogram[1:]),
-                  maximum=max(i for i, count in enumerate(histogram) if count))
-    if scene_size is not None:
-        # A subpixel spark can disappear while a rounded mean still
-        # reads 0.000. Keep the first peak and the exact sum per scene.
-        total = sum((i % 256) * count for i, count in enumerate(diff.histogram()))
-        result.update(absolute_rgb=total, mean_rgb_error=total / (3 * result["pixels"]),
-                      peak=None)
-        if result["maximum"]:
-            y, x = divmod(worst.tobytes().index(result["maximum"]), a.width)
-            result["peak"] = dict(x=x, y=y, reference=a.getpixel((x, y)), native=b.getpixel((x, y)))
-    return result
+    maximum = max(i for i, count in enumerate(histogram) if count)
+    counts = FrameCounts(pixels=a.width * a.height, changed=sum(histogram[1:]), maximum=maximum)
+    if scene_size is None:
+        return counts
+    # A subpixel spark can disappear while a rounded mean still reads 0.000.
+    # Keep the first peak and the exact sum per scene.
+    total = sum((i % 256) * count for i, count in enumerate(diff.histogram()))
+    peak = None
+    if maximum:
+        y, x = divmod(worst.tobytes().index(maximum), a.width)
+        peak = dict(x=x, y=y, reference=a.getpixel((x, y)), native=b.getpixel((x, y)))
+    return FrameDifference(**counts, absolute_rgb=total, mean_rgb_error=total / (3 * counts["pixels"]), peak=peak)
+
+
+SCENE_ERRORS = ("differences", "skipped", "mesh_misses", "actor_misses", "particle_misses", "immediate_misses")
 
 
 def scene_samples(log, updates, checkpoint=None):
@@ -99,12 +126,10 @@ def scene_samples(log, updates, checkpoint=None):
     if [row["update"] for row in rows] != list(updates):
         raise ValueError("Missing, repeated or unordered independent scene")
     for row in rows:
-        if (not row["saved"] or not row["draws"] or not row["triangles"] or row["skipped"] or
-                row["changed_rgb"] or row["replay_draws"] != row["draws"] or
-                row["fast_quads"] > row["quads"] or
-                row["differences"] or row["actor_misses"] or row["particle_misses"] or
+        if (not all(row[k] for k in ("saved", "draws", "triangles")) or
+                any(row[k] for k in (*SCENE_ERRORS, "changed_rgb", "unclaimed")) or
+                row["replay_draws"] != row["draws"] or row["fast_quads"] > row["quads"] or
                 row["draws"] != row["meshes"] + row["reused"] or
-                row["immediate_misses"] or row["mesh_misses"] or row["unclaimed"] or
                 row["static_draws"] > row["draws"] or row["hud"] > row["draws"] or
                 row["colors"] + row["arrays"] + row["actors"] > row["draws"] or
                 (row["glyphs"] and not row["hud"]) or
@@ -135,8 +160,7 @@ def stream_sample(log, start, scene, checkpoint=None, *, history=False, length=9
                     not 0 < row["blends"] < row["copies"] < row["completed"] or
                     row["restore"] != row["end"] + 3):
         raise ValueError("Did not observe a safe handoff after active motion blur")
-    if (any(row[k] for k in ("failed", "failures", "differences", "skipped", "mesh_misses",
-                             "actor_misses", "particle_misses", "immediate_misses")) or
+    if (any(row[k] for k in ("failed", "failures", *SCENE_ERRORS)) or
             not row["begun"] == row["submitted"] == row["completed"] or
             row["fast_quads"] > row["quads"] or (checkpoint == "pearl-slot2" and not row["fast_quads"]) or
             row["completed"] < 2 or row["draws"] < row["completed"] or
@@ -160,7 +184,7 @@ def pair_profile(log, stream, checkpoint=None):
         raise ValueError("Invalid offscreen timing")
     ticks = [row["tick"] for row in rows]
     if (ticks[0] < stream["first"] or ticks[-1] > stream["end"] or
-            any(b != a + 1 for a, b in zip(ticks, ticks[1:])) or
+            any(b != a + 1 for a, b in pairwise(ticks)) or
             sum(row["gpu_us"] for row in rows) != stream["total_us"] or
             max(row["gpu_us"] for row in rows) != stream["peak_us"]):
         raise ValueError("Offscreen timing disagrees with the Metal stream")
@@ -185,7 +209,7 @@ def scene_difference(reference, scene, row):
         if a.size != b.size or a.size != (row["width"], row["height"]):
             raise ValueError("Scene size changed")
         a, b = a.convert("RGB"), b.convert("RGB")
-    if all(lo == hi for lo, hi in a.getextrema()):
+    if a.getcolors(maxcolors=1) is not None:
         raise ValueError("Empty independent scene")
     diff = ImageChops.difference(a, b)
     return round(sum(ImageStat.Stat(diff).mean) / 3, 3)
@@ -204,7 +228,7 @@ def compare_scenes(root, scenes):
 def compare_game(reference, candidate, *, same_process_history=True):
     if not reference or len(reference) != len(candidate):
         raise ValueError("Incomplete gameplay evidence")
-    for a, b in zip(reference, candidate):
+    for a, b in zip(reference, candidate, strict=True):
         for key in ("update", "map", "level", "fov", "shots", "ammo", "pad", "timer"):
             # The input evidence mask accumulates since process start.
             # Compare it between the two restores and between full runs.
@@ -301,14 +325,22 @@ def check_output(log, candidate):
     return rows[0]
 
 
-def display_sample(log, candidate, *, live=False):
+class DisplaySample(bench.Presentation):
+    start: int
+    end_exclusive: int
+    composed: int
+    unshown: int
+    paired_updates: int
+
+
+def display_sample(log: str, candidate, *, live: bool = False) -> DisplaySample:
     # The final VI callback drains the last completed copy. Include the
     # callback itself and require a full run of real frame observations.
     end = candidate["end"] + 1
     start = end - candidate["completed"]
     if start <= candidate["first"]:
         raise ValueError("Display timestamps precede the direct stream")
-    data = bench.presentation(log, dict(start=start, end=end))
+    data = bench.presentation(log, perf.Window(start=start, end=end))
     if (not data["presented_fps"] or data["missing_real"] or data["dropped"] or
             data["presented"] - data["middle"] != candidate["completed"]):
         raise ValueError("Incomplete on-screen presentation timestamps")
@@ -326,7 +358,7 @@ def display_sample(log, candidate, *, live=False):
     sources = [r["source"] for r in sorted(screens, key=lambda r: r["update"])]
     submitted = candidate.get("views", 0)
     if (len(offered) != len(screens) or sum(offered.values()) > submitted or
-            any(b <= a for a, b in zip(sources, sources[1:])) or
+            any(b <= a for a, b in pairwise(sources)) or
             submitted > 3 * candidate["completed"] or bool(submitted) != bool(candidate.get("moving")) or
             any(not start <= r["update"] < end or not 1 <= r["views"] <= 3 or
                 not 0 <= r["update"] - r["source"] <= 2 for r in screens)):
@@ -353,8 +385,8 @@ def display_sample(log, candidate, *, live=False):
             if (tick - 1 not in actual or shown[tick] > offered.get(tick, 0) or
                     not actual[tick-1] < r["us"] < actual[tick]):
                 raise ValueError("Unpaired intermediate display timestamp")
-    return dict(start=start, end_exclusive=end, **data, composed=sum(offered.values()),
-                unshown=submitted - data["middle"], paired_updates=len(shown))
+    return DisplaySample(**data, start=start, end_exclusive=end, composed=sum(offered.values()),
+                         unshown=submitted - data["middle"], paired_updates=len(shown))
 
 
 def sustained_display(log, case, direct):
@@ -367,29 +399,33 @@ def sustained_display(log, case, direct):
     return display_gaps(log, start, end)
 
 
-def display_gaps(log, start, end):
+class DisplayGaps(bench.Presentation):
+    unpaired: int
+    composed_unshown: int
+    longest_display_gap: dict[str, int | None] | None
+    longest_unpaired: dict[str, int] | None
+
+
+def display_gaps(log: str, start: int, end: int) -> DisplayGaps:
     """Locate stalls even if zero timestamps invalidate the display run."""
-    data = bench.presentation(log, dict(start=start, end=end))
+    data = bench.presentation(log, perf.Window(start=start, end=end))
     shown = sorted((r["us"], r["update"], r["middle"]) for r in counters(log, "shown")
                    if start <= r.get("update", -1) < end and r.get("us") and r.get("middle") in (0, 1))
     paired = {tick for _, tick, middle in shown if middle}
     composed = {r["update"] for r in counters(log, "eagl-screen")
                 if start <= r.get("update", -1) < end and r.get("views")}
-    data["unpaired"] = end - start - len(paired)
-    data["composed_unshown"] = len(composed - paired)
-
     # Callbacks can arrive out of order. Identify both sides of the worst
     # gap and the host interval at its end without assuming a GPU stall.
-    data["longest_display_gap"] = None
+    gap = None
     if len(shown) >= 2:
-        a, b = max(zip(shown, shown[1:]), key=lambda pair: pair[1][0] - pair[0][0])
+        a, b = max(pairwise(shown), key=lambda pair: pair[1][0] - pair[0][0])
         timing = next((r for r in counters(log, "timing") if r.get("update") == b[1]), {})
-        data["longest_display_gap"] = dict(
+        gap = dict(
             us=b[0] - a[0], previous=a[1], previous_middle=bool(a[2]),
             update=b[1], middle=bool(b[2]), wall_us=timing.get("wall"), cpu_us=timing.get("cpu"))
 
-    data["longest_unpaired"] = longest_gap(paired, start, end)
-    return data
+    return DisplayGaps(**data, unpaired=end - start - len(paired), composed_unshown=len(composed - paired),
+                       longest_display_gap=gap, longest_unpaired=longest_gap(paired, start, end))
 
 
 def longest_gap(paired, start, end):
@@ -462,8 +498,7 @@ def output_frames(root, first, candidate, reference="off", *, offsets=(153, 194)
         check = compare_frame(root / "direct" / f"output-{tick}.png", image)
         if check["changed"]:
             raise ValueError(f"Metal output changed in transit at update {tick}")
-        check["mean_rgb_error"] = scene_difference(root / reference / frame, image, candidate)
-        checks[tick] = check
+        checks[tick] = dict(check, mean_rgb_error=scene_difference(root / reference / frame, image, candidate))
     return checks
 
 
@@ -495,7 +530,7 @@ def blur_handoff(launch, root, case, direct=False, views=False):
         traces.append(trace)
         streams.append(stream_sample(log, start, surface, history=True))
     resolved = compare_frame(root / "verify" / "resolved.png", root / path / "resolved.png")
-    check_isolation(*streams, resolved, direct=direct)
+    check_isolation(streams[0], streams[1], resolved, direct=direct)
     output = {}
     if direct:
         output = dict(transport=check_output(log, streams[1]),
@@ -583,7 +618,7 @@ def screen_sample(log, stream, capture_ticks=()):
         raise ValueError("Missing or repeated native screen composition")
     if (any(not 0 <= r["update"] - r["source"] <= 2 or r["views"] > 3 or
             min(r["width"], r["height"]) <= 0 for r in rows) or
-            any(b["source"] <= a["source"] for a, b in zip(rows, rows[1:]))):
+            any(b["source"] <= a["source"] for a, b in pairwise(rows))):
         raise ValueError("Stale or invalid native screen composition")
     recycled = scanout_sample(log, start, end)
     # Require the layout that actually went to the Metal worker. Only a
@@ -591,7 +626,7 @@ def screen_sample(log, stream, capture_ticks=()):
     layouts = [r for r in counters(log, "eagl-layout") if start <= r["update"] < end]
     if len(layouts) != len(rows):
         raise ValueError("Missing native layout")
-    for r, layout in zip(rows, layouts):
+    for r, layout in zip(rows, layouts, strict=True):
         perf.smoke.check_layout(layout)
         if ((layout["mode"], layout["samples"], layout["compared"]) != (2, 2, r.get("checked")) or
                 any(layout[k] != r[k] for k in ("update", "views", "width", "height"))):
@@ -610,7 +645,7 @@ def screen_sample(log, stream, capture_ticks=()):
     # The VI can consume a previously registered frame. Compare view counts
     # to the producer of that particular texture, not to the latest frame.
     frames = counters(log, "eagl-play")
-    counts = {b["update"]: b["views"] - a["views"] for a, b in zip(frames, frames[1:])
+    counts = {b["update"]: b["views"] - a["views"] for a, b in pairwise(frames)
               if b["update"] == a["update"] + 1}
     if any(counts.get(r["source"]) != r["views"] for r in rows):
         raise ValueError("Native screen lost or duplicated a view")
@@ -673,7 +708,7 @@ def framebuffer_sample(control, log, case):
     if [r["update"] for r, _ in frames] != ticks or [r["update"] for r in native] != ticks:
         raise ValueError("Incomplete framebuffer publications")
     history, blends = [], []
-    for (display, copies), prev, cur in zip(frames[1:], native, native[1:]):
+    for (display, copies), (prev, cur) in zip(frames[1:], pairwise(native), strict=True):
         tick = display["update"]
         if display["addr"] != cur.get("xfb"):
             raise ValueError(f"Wrong display destination at {tick}")
@@ -718,11 +753,11 @@ def play_sample(log, case, *, packets=False):
     if any(b["submitted"] != a["submitted"] + 1 or b["draws"] <= a["draws"] or
            not 0 <= b["views"] - a["views"] <= 3 or b["moving"] < a["moving"] or
            bool(b["moving"] - a["moving"]) != bool(b["views"] - a["views"])
-           for a, b in zip(rows, rows[1:])):
+           for a, b in pairwise(rows)):
         raise ValueError("Discontinuous direct submission")
     if any("bursts" not in r or "batched" not in r or not 0 <= r["batched"] < r["bursts"]
            for r in rows) or any(not 0 <= b["batched"] - a["batched"] < b["bursts"] - a["bursts"]
-                                for a, b in zip(rows, rows[1:])):
+                                for a, b in pairwise(rows)):
         raise ValueError("Missing or discontinuous skipped FIFO traffic")
     checked = {key: rows[-1][key] - rows[0][key] for key in ("bursts", "batched")}
     if not checked["batched"]:
@@ -730,7 +765,7 @@ def play_sample(log, case, *, packets=False):
     if packets:
         if (any(r.get("packet_errors") != 0 or r.get("packets") != r.get("quads") or
                 "quads" not in r for r in rows) or
-                any(b["quads"] < a["quads"] for a, b in zip(rows, rows[1:]))):
+                any(b["quads"] < a["quads"] for a, b in pairwise(rows))):
             raise ValueError("Missing or altered particle packets")
         checked["packets"] = rows[-1]["packets"] - rows[0]["packets"]
         # Recompilation can emit a site more than once. A missing hook
@@ -750,66 +785,95 @@ def play_sample(log, case, *, packets=False):
                 moving=rows[-1]["moving"] - rows[0]["moving"])
 
 
-def replay(binary, digest, root, case, mode, continuous=False, isolated=False, history=False,
-           direct=False, present=False, views=False, sustain=False, profile_pairs=False, save_test=False, play=False, images=False, motion="native"):
-    case = dict(case, settings=dict(case["settings"], budget=perf.smoke.PERFORMANCE_CPU))
+class Stage(IntEnum):
+    # Each level includes all earlier checks.
+    SINGLE = 0
+    CONTINUOUS = 1
+    ISOLATED = 2
+    DIRECT = 3
+    VIEWS = 4
+    PROFILE_PAIRS = 5
+
+
+class Interval(NamedTuple):
+    mode: Literal["verify", "native"]
+    stage: Stage
+    handoff: Literal["save", "blur"] | None
+
+
+class Play(NamedTuple):
+    motion: str
+    images: bool
+    present: bool
+    sustain: bool
+
+
+class Present(NamedTuple):
+    sustain: bool
+
+
+def replay(binary: Path, digest: str, root: Path, case: perf.Checkpoint, plan: Interval | Play | Present):
+    case = {**case, "settings": dict(case["settings"], budget=perf.smoke.PERFORMANCE_CPU)}
     state = perf.LIBRARY / (case["sha256"] + ".sav")
     first = case["start"] + 15
 
-    def launch(name, setting, stream=None, at=first):
+    save_test = isinstance(plan, Interval) and plan.handoff == "save"
+
+    def launch(name: str, setting: str, stream: str | None = None, at: int = first):
         if perf.digest(binary) != digest or perf.digest(state) != case["sha256"]:
             raise ValueError("Binary or checkpoint changed")
         directory = root / name
         directory.mkdir(parents=True)
         env = dict(bench.switches(6), RISING_SUN_EAGL=setting, RISING_SUN_OFFSCREEN="1",
                    RISING_SUN_CAPTURE_UPDATE=str(at))
-        if play:
-            env["RISING_SUN_PRESENTATION"] = str(MOTION.index(motion))
-        if play and not images:
-            del env["RISING_SUN_CAPTURE_UPDATE"]
+        if isinstance(plan, Play):
+            env["RISING_SUN_PRESENTATION"] = str(MOTION.index(plan.motion))
+            if not plan.images:
+                del env["RISING_SUN_CAPTURE_UPDATE"]
         if stream:
             env["RISING_SUN_EAGL_STREAM"] = stream
         if save_test and stream in ("control", "direct"):
             env["RISING_SUN_EAGL_SAVE_TEST"] = "1"
-        if stream == "views" and profile_pairs:
+        if stream == "views" and isinstance(plan, Interval) and plan.stage == Stage.PROFILE_PAIRS:
             env["RISING_SUN_EAGL_PROFILE_PAIRS"] = "1"
-        if stream == "present" or (play and present and setting == "direct"):
+        if stream == "present" or (isinstance(plan, Play) and plan.present and setting == "direct"):
             del env["RISING_SUN_OFFSCREEN"]
-            if sustain and not play:
+            if isinstance(plan, Present) and plan.sustain:
                 env["RISING_SUN_EAGL_UNTIL"] = str(case["end"])
         log = perf.launch(case, directory, binary, state, extra_env=env)
         perf.smoke.check(log, directory.rglob("enhanced-gameplay*.png"))
         perf.measure(log, case)  # confirm scene, settings and input
         # In a sustained run there must be zero bridge draws in the test
         # window. Check the native stream and every transfer below instead.
-        counts = None if play or (sustain and stream == "present") else samples(log, setting, case)
+        live = isinstance(plan, Play) or (isinstance(plan, Present) and plan.sustain and stream == "present")
+        counts = {} if live else samples(log, setting, case)
         return log, perf.records(log, "scenario", case), counts
 
-    if play:
+    if isinstance(plan, Play):
         control, reference, _ = launch("off", "off")
         log, trace, _ = launch("play", "direct")
         compare_game(reference, trace)
         if any(counters(control, tag) for tag in ("eagl-play", "eagl-live", "eagl-frame", "eagl-vi",
                                                   "eagl-compose", "eagl-layout", "eagl-submit", "eagl-pixels")):
             raise ValueError("Direct play active during reference run")
-        result = dict(gameplay_updates=len(trace), stream=play_sample(log, case, packets=images), frames={})
-        ticks = [first + d for d in (0, 2, 60, 62, 120, 122)] if images else []
-        result["framebuffer"] = framebuffer_sample(control, log, case)
-        result["screen"] = screen_sample(log, result["stream"], ticks)
-        if motion != "native":
-            check_motion(log, result["stream"], motion)
-        if not images:
-            result["metrics"] = perf.measure(log, case)
-        if present:
-            check_presentation(log, case, result, sustain, live=True)
+        frames = {}
+        ticks = [first + d for d in (0, 2, 60, 62, 120, 122)] if plan.images else []
+        stream = play_sample(log, case, packets=plan.images)
+        result = dict(gameplay_updates=len(trace), stream=stream, frames=frames,
+                      framebuffer=framebuffer_sample(control, log, case), screen=screen_sample(log, stream, ticks))
+        if plan.motion != "native":
+            check_motion(log, stream, plan.motion)
+        if not plan.images:
+            result = {**result, "metrics": perf.measure(log, case)}
+        if plan.present:
+            check_presentation(log, case, result, plan.sustain, live=True)
         for tick in ticks:
             name = f"frame-{tick}.png"
             a, b = root / "off" / name, root / "play" / name
-            result["frames"][tick] = compare_frame(a, b, scene_size=(2389, 1344))
+            frames[tick] = compare_frame(a, b, scene_size=(2389, 1344))
         return result
-    if history:
-        return blur_handoff(launch, root, case, direct, views)
-    if present:
+    if isinstance(plan, Present):
+        sustain = plan.sustain
         # A separate on-screen experiment. The reference replay remains
         # offscreen and checks gameplay. Use --direct for visual comparisons.
         _, reference, _ = launch("off", "off")
@@ -832,11 +896,17 @@ def replay(binary, digest, root, case, mode, continuous=False, isolated=False, h
         check_presentation(log, case, result, sustain)
         return result
 
+    mode = plan.mode
+    direct = plan.stage >= Stage.DIRECT
+    views = plan.stage >= Stage.VIEWS
+    if plan.handoff == "blur":
+        return blur_handoff(launch, root, case, direct, views)
+
     # The control and isolated streams use the same settings, including
     # screenshot requests. Off is the original gameplay and picture oracle.
-    control = "control" if isolated else None
+    control = "control" if plan.stage >= Stage.ISOLATED else None
     _, reference, _ = launch("off", "off", control)
-    log, trace, stats = launch(mode, mode, control or ("1" if continuous else None))
+    log, trace, stats = launch(mode, mode, control or ("1" if plan.stage >= Stage.CONTINUOUS else None))
     compare_game(reference, trace)
     frames = {}
     requests = (first, first + 60, first + 120)
@@ -847,41 +917,45 @@ def replay(binary, digest, root, case, mode, continuous=False, isolated=False, h
     draws = draw_sample(log, stats)
     result = dict(stats=stats, draw_state=draws, gameplay_updates=len(reference), frames=frames,
                   reference_transforms=stats["submitted"] - draws["transforms"])
-    if mode == "verify":
-        scenes = scene_samples(log, requests, case["name"])
-        compare_scenes(root, scenes)
-        result["world_only"] = scenes
-        length = 33 if save_test else 90
-        if continuous or isolated:
-            result["stream"] = stream_sample(log, first + 130, scenes[first], case["name"], length=length)
-        if isolated:
-            path = "direct" if direct else "isolated"
-            other, trace, counts = launch(path, "verify", "views" if views else path)
-            compare_game(reference, trace)
-            draw_sample(other, counts)
-            scene_samples(other, requests, case["name"])
-            candidate = stream_sample(other, first + 130, scenes[first], case["name"], length=length)
-            resolved = compare_frame(root / mode / "resolved.png", root / path / "resolved.png")
-            result.update(isolated=candidate, resolved=resolved)
-            check_isolation(result["stream"], candidate, resolved, direct=direct)
-            if direct:
-                result.update(transport=check_output(other, candidate),
-                              presentation=output_frames(root, first, candidate,
-                                                         offsets=(153,) if save_test else (153, 194)))
-                if save_test:
-                    runs = [("verify", log, result["stream"]), ("direct", other, candidate)]
-                    result["save_handoff"] = save_handoff(root, binary, digest, case, reference, runs)
-                if views:
-                    result["intermediate"] = intermediate_frames(root, first, candidate)
-                    if profile_pairs:
-                        result["gpu_pairs"] = pair_profile(other, candidate, case["name"])
-                for tick in result["presentation"]:
-                    name = f"frame-{tick}.png"
-                    frames[tick] = compare_frame(root / "off" / name, root / mode / name)
-            for tick in (first + 224, first + 226):
-                name = f"frame-{tick}.png"
-                for source in (mode, path):
-                    frames[f"{source}-{tick}"] = compare_frame(root / "off" / name, root / source / name)
+    if mode != "verify":
+        return result
+    scenes = scene_samples(log, requests, case["name"])
+    compare_scenes(root, scenes)
+    result = {**result, "world_only": scenes}
+    length = 33 if save_test else 90
+    if plan.stage == Stage.SINGLE:
+        return result
+    result["stream"] = stream_sample(log, first + 130, scenes[first], case["name"], length=length)
+    if plan.stage == Stage.CONTINUOUS:
+        return result
+
+    path = "direct" if direct else "isolated"
+    other, trace, counts = launch(path, "verify", "views" if views else path)
+    compare_game(reference, trace)
+    draw_sample(other, counts)
+    scene_samples(other, requests, case["name"])
+    candidate = stream_sample(other, first + 130, scenes[first], case["name"], length=length)
+    resolved = compare_frame(root / mode / "resolved.png", root / path / "resolved.png")
+    result.update(isolated=candidate, resolved=resolved)
+    check_isolation(result["stream"], candidate, resolved, direct=direct)
+    if direct:
+        result["transport"] = check_output(other, candidate)
+        presented = output_frames(root, first, candidate, offsets=(153,) if save_test else (153, 194))
+        result["presentation"] = presented
+        if save_test:
+            runs = [("verify", log, result["stream"]), ("direct", other, candidate)]
+            result = {**result, "save_handoff": save_handoff(root, binary, digest, case, reference, runs)}
+        if views:
+            result["intermediate"] = intermediate_frames(root, first, candidate)
+            if plan.stage == Stage.PROFILE_PAIRS:
+                result["gpu_pairs"] = pair_profile(other, candidate, case["name"])
+        for tick in presented:
+            name = f"frame-{tick}.png"
+            frames[tick] = compare_frame(root / "off" / name, root / mode / name)
+    for tick in (first + 224, first + 226):
+        name = f"frame-{tick}.png"
+        for source in (mode, path):
+            frames[f"{source}-{tick}"] = compare_frame(root / "off" / name, root / source / name)
     return result
 
 
@@ -923,7 +997,48 @@ def rgb_failures(frames, strict):
             if frame["maximum"] > (0 if strict else 1) or frame["changed"] * 100000 > frame["pixels"]]
 
 
-def main():
+def replay_plan(args: argparse.Namespace) -> Interval | Play | Present:
+    """Resolve the cumulative probe switches once, including the fields saved in the report."""
+    requested = {
+        Stage.CONTINUOUS: args.continuous,
+        Stage.ISOLATED: args.isolated or args.blur_handoff,
+        Stage.DIRECT: args.direct or args.save_handoff,
+        Stage.VIEWS: args.views,
+        Stage.PROFILE_PAIRS: args.profile_pairs,
+    }
+    stage = max((s for s, enabled in requested.items() if enabled), default=Stage.SINGLE)
+    args.present = args.present or args.sustain
+    args.views = stage >= Stage.VIEWS
+    args.direct = stage >= Stage.DIRECT
+    args.isolated = stage >= Stage.ISOLATED
+    args.continuous = stage >= Stage.CONTINUOUS
+    if args.motion != "native" and (not args.play or args.strict or args.sustain):
+        raise ValueError("Other motion settings require --play without --strict or --sustain")
+    if args.native_baseline and not args.direct:
+        raise ValueError("--native-baseline needs --direct or --views")
+    if (args.play or args.present) and (args.mode != "verify" or args.continuous):
+        raise ValueError("--play and --present are separate from interval probes")
+    if args.present and args.strict:
+        raise ValueError("--present cannot perform strict image comparisons")
+    if args.play:
+        return Play(args.motion, args.strict, args.present, args.sustain)
+    if args.present:
+        return Present(args.sustain)
+    if args.continuous and args.mode != "verify":
+        raise ValueError("Continuous and isolated replays require --mode verify")
+    if args.save_handoff and (args.views or args.blur_handoff):
+        raise ValueError("--save-handoff needs the standard deck-combat --direct interval")
+    if args.profile_pairs and args.blur_handoff:
+        raise ValueError("--profile-pairs requires the standard view window")
+    handoff = "save" if args.save_handoff else "blur" if args.blur_handoff else None
+    if handoff:
+        if args.names and args.names != ["deck-combat"]:
+            raise ValueError("Handoff probes require the deck-combat checkpoint")
+        args.names = ["deck-combat"]
+    return Interval(args.mode, stage, handoff)
+
+
+def arguments() -> argparse.ArgumentParser:
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("names", nargs="*", help="Default to one checkpoint per campaign mission")
     parser.add_argument("--binary", type=Path, default=perf.BINARY)
@@ -953,42 +1068,14 @@ def main():
                         help="Open a test window and measure direct Metal presentation without image comparisons")
     parser.add_argument("--blur-handoff", action="store_true",
                         help="Verify switching back after the deck-combat explosion's motion blur ends")
+    return parser
+
+
+def main() -> int:
+    parser = arguments()
     args = parser.parse_args()
-    if args.motion != "native" and (not args.play or args.strict or args.sustain):
-        parser.error("Other motion settings require --play without --strict or --sustain")
-    if args.sustain:
-        args.present = True
-    if args.save_handoff:
-        if (args.names and args.names != ["deck-combat"]) or args.views or args.profile_pairs or args.blur_handoff:
-            parser.error("--save-handoff needs the standard deck-combat --direct interval")
-        args.names = ["deck-combat"]
-        args.direct = True
-    if args.profile_pairs:
-        if args.blur_handoff:
-            parser.error("--profile-pairs requires the standard view window")
-        args.views = True
-    if args.views:
-        args.direct = True
-    if args.play and (args.mode != "verify" or args.continuous or args.direct or
-                      args.isolated or args.blur_handoff):
-        parser.error("--play is separate from interval probes. Add --strict for full-screen RGB checks")
-    if args.present and (args.mode != "verify" or args.strict or args.blur_handoff or
-                         args.isolated or args.direct or args.continuous):
-        parser.error("--present is a separate display run. Use --direct for offscreen image comparisons")
-    if args.native_baseline and not args.direct:
-        parser.error("--native-baseline needs --direct or --views")
-    if args.direct:
-        args.isolated = True
-    if args.blur_handoff:
-        if args.names and args.names != ["deck-combat"]:
-            parser.error("--blur-handoff uses the deck-combat checkpoint")
-        args.names = ["deck-combat"]
-        args.isolated = True
-    if args.isolated:
-        args.continuous = True
-    if args.continuous and args.mode != "verify":
-        parser.error("Continuous and isolated replays require --mode verify")
     try:
+        plan = replay_plan(args)
         from PIL import Image  # noqa: F401
         digest = perf.digest(args.binary)
         cases = perf.library(perf.LIBRARY, args.names or CAMPAIGN)
@@ -1000,17 +1087,14 @@ def main():
     for case in cases:
         name = case["name"]
         try:
-            result = replay(args.binary, digest, root / name, case, args.mode,
-                            args.continuous, args.isolated, args.blur_handoff, args.direct,
-                            args.present, args.views, args.sustain, profile_pairs=args.profile_pairs,
-                            save_test=args.save_handoff, play=args.play, images=args.play and args.strict,
-                            motion=args.motion)
+            result = replay(args.binary, digest, root / name, case, plan)
             failures = rgb_failures(result["frames"], args.strict)
             if args.native_baseline:
-                result["native_comparison"] = compare_native(args.native_baseline, root / name, result)
-                failures.extend(rgb_failures(result["native_comparison"], True))
+                comparison = compare_native(args.native_baseline, root / name, result)
+                result = {**result, "native_comparison": comparison}
+                failures.extend(rgb_failures(comparison, True))
             if failures:
-                result["error"] = "RGB differences at updates or images " + ", ".join(map(str, failures))
+                result = {**result, "error": "RGB differences at updates or images " + ", ".join(map(str, failures))}
         except (OSError, ValueError, KeyError, subprocess.SubprocessError) as exc:
             result = dict(error=str(exc))
         results[name] = result

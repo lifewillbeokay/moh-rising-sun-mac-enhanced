@@ -4,9 +4,8 @@
 #include <cassert>
 #include <vector>
 #ifdef CHECK_GAME_MODULE
-#include "StaticRecompABI.h"
+#include "GuestModule.hpp"
 #include <cstdio>
-#include <dlfcn.h>
 #endif
 
 namespace {
@@ -572,14 +571,8 @@ int main(int argc, char **argv) {
     Fixture f;
 #ifdef CHECK_GAME_MODULE
     assert(argc == 2);
-    auto lib = dlopen(argv[1], RTLD_NOW | RTLD_LOCAL);
-    assert(lib);
-    auto get = reinterpret_cast<StaticRecompGetModuleFn>(dlsym(lib, "staticrecomp_get_module"));
-    assert(get);
-    f.module = get();
-    assert(f.module && f.module->abi_version == STATICRECOMP_ABI_VERSION &&
-           f.module->cpu_abi_version == GXRUNTIME_CPU_ABI_VERSION && f.module->cpu_state_size == sizeof(CPUState));
-    assert(!std::strcmp(f.module->game_id, "GR8E69"));
+    const GuestModule guestModule(argv[1]);
+    f.module = guestModule.module;
     for (unsigned type : {2, 3}) {
         f.reset(1, 5, 20, false);
         f.m.putWord(Type, type);

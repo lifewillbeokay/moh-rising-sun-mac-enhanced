@@ -78,13 +78,16 @@ struct Format {
     // Color-only meshes keep the common output layout, with a zero
     // normal. The source has no normal index and no texture coordinates.
     bool colorOnly() const { return fields == 3; }
+    // Color-only lists omit normals. Actors carry a direct matrix byte
+    // instead of an indexed color. Neither has a source array for this slot.
+    bool implicit(unsigned i) const { return (colorOnly() && i == 1) || (skinned && i == 2); }
     unsigned stride() const { return 28 + (fields - 3) * 8; }
     bool operator==(const Format &) const = default;
 };
 constexpr Format method(uint32_t pc) {
+    if (actorMethod(pc))
+        return {4, true, true}; // Skin_LitTextureObjectFog and PlayerSkin
     switch (pc) {
-    case 0x801d6c5c: // Skin_LitTextureObjectFog
-    case 0x801d75d0: return {4, true, true}; // PlayerSkin
     case 0x801c5704: // Cpt_Falloff_Texture1Envmap uses a single UV and no fade stage
     case WorldEnvironment:
     case 0x801b7e68: // Cpt_Texture1
@@ -145,12 +148,7 @@ inline Source read(play::Memory m, uint32_t sp, Format format) {
                              offsetof(PCode, narrowColor), offsetof(PCode, narrowUV[0]),
                              offsetof(PCode, narrowUV[1]), offsetof(PCode, narrowUV[2])};
     for (unsigned i = 0; i < format.fields; ++i) {
-        if (format.colorOnly() && i == 1) {
-            src.bases[i] = src.bases[0];
-            continue;
-        }
-        // Actors have a direct matrix byte instead of an indexed color.
-        if (format.skinned && i == 2) {
+        if (format.implicit(i)) {
             src.bases[i] = src.bases[0];
             continue;
         }
@@ -180,7 +178,7 @@ inline Streams indicesOf(const uint8_t *p, const Source &src) {
     if (src.format.skinned)
         result[2] = *p++;
     for (unsigned i = 0; i < src.format.fields; ++i) {
-        if ((src.format.skinned && i == 2) || (src.format.colorOnly() && i == 1))
+        if (src.format.implicit(i))
             continue;
         if (src.wide & (1u << i)) {
             result[i] = u16be(p);
@@ -976,40 +974,42 @@ template<class Registers> bool skipBursts(Registers &cp, int &ticks) {
     return true;
 }
 
+inline bool captureMesh(Cache &c, Mesh &mesh, play::Memory m, unsigned sp, unsigned pc, unsigned transform) {
+    const auto &format = mesh.src.format;
+    auto &item = c.fifo.active ? c.nativeDraw : c.enqueue(mesh);
+    auto &draw = item.draw;
+    draw = {};
+    item.valid = drawState(m, sp + PCodeStackOffset, pc, format.fields, format.signedPosition, draw);
+    if (!item.valid)
+        return false;
+    ++c.stats.state;
+    if (c.phase != Cache::Phase::Drawing)
+        return true;
+
+    const bool lit = draw.block == 4 && format.signedPosition && !cameraFade(pc);
+    const bool local = pointMaterial(draw);
+    const unsigned params = m.word(sp + PCodeStackOffset + offsetof(guest::PCode, parameters));
+    Skeleton lights{};
+    PointLights points;
+    if (format.signedPosition)
+        modelIdentity(m, sp, transform, draw);
+    if ((lit && !objectLights(m, params, lights)) || (local && !pointLights(m, params, draw, points)))
+        return false;
+    // Submission failure is tracked by the scene's skipped-draw counter.
+    encode(*c.scene, mesh, draw, {m.ram, 0x1800000}, lit ? &lights : nullptr, local ? &points : nullptr);
+    return true;
+}
+
 inline void captureMaterial(const Session *s, uint8_t *ramData, unsigned sp, unsigned pc, unsigned transform) {
-    // Skinned draws remain on the existing gameplay path. Sample their
-    // pre-upload parameters only when producing the independent scene.
     auto &cache = localCache();
-    if (actorMethod(pc) && (!cache || cache->phase != Cache::Phase::Drawing))
+    const auto format = method(pc);
+    const bool drawing = cache && cache->phase == Cache::Phase::Drawing;
+    if (format.skinned && !drawing)
         return;
-    auto src = read({ramData}, sp, method(pc));
-    if (actorMethod(pc)) {
-        cache->sync(s->logical, s->motionEpoch);
-        if (cache->phase != Cache::Phase::Drawing)
-            return;
-        const Bytes ram{ramData, 0x1800000};
-        // Skin matrices and lights change per instance. Only cache the
-        // immutable geometry after comparing the list and attribute bytes.
-        // Keep the reference replay independent of this optimization.
-        Mesh fresh;
-        Mesh *mesh = &fresh;
-        if (cache->fifo.active)
-            mesh = cache->prepare(src, ram);
-        else
-            fresh = Mesh::build(src, ram);
-        Skeleton skeleton{};
-        Draw draw{};
-        if (!mesh || !mesh->storage ||
-            !actorState({ramData}, sp + PCodeStackOffset, pc, mesh->slots, skeleton, draw))
-            ++cache->actorMisses;
-        else {
-            draw.motionOwner = actorOwner({ramData}, sp);
-            encode(*cache->scene, *mesh, draw, ram, &skeleton);
-        }
-        return;
-    }
-    if (!src.size) {
-        if (cache && cache->phase == Cache::Phase::Drawing)
+    const play::Memory m{ramData};
+    const auto src = read(m, sp, format);
+    if (!format.skinned && !src.size) {
+        if (drawing)
             ++cache->meshMisses;
         return;
     }
@@ -1018,48 +1018,43 @@ inline void captureMaterial(const Session *s, uint8_t *ramData, unsigned sp, uns
     if (!cache)
         return;
     cache->sync(s->logical, s->motionEpoch);
-    if (mode() == Mode::Verify && cache->phase == Cache::Phase::Drawing && !cache->stream.active)
-        cache->audit.pending.emplace_back(src.address, src.size);
-    auto *mesh = cache->prepare(src, {ramData, 0x1800000});
-    auto &stats = cache->stats;
-    if (mesh) {
-        auto &item = cache->fifo.active ? cache->nativeDraw : cache->enqueue(*mesh);
-        item.draw = {};
-        item.valid = drawState({ramData}, sp + PCodeStackOffset, pc, src.format.fields,
-                               src.format.signedPosition, item.draw);
-        if (!item.valid && cache->phase == Cache::Phase::Drawing)
-            ++cache->meshMisses;
-        if (item.valid) {
-            ++stats.state;
-            if (cache->phase == Cache::Phase::Drawing) {
-                const bool lit = item.draw.block == 4 && src.format.signedPosition && !cameraFade(pc);
-                const play::Memory m{ramData};
-                Skeleton lights{};
-                const bool local = pointMaterial(item.draw);
-                const unsigned params = m.word(sp + PCodeStackOffset + offsetof(guest::PCode, parameters));
-                PointLights points;
-                if (src.format.signedPosition)
-                    modelIdentity(m, sp, transform, item.draw);
-                if ((lit && !objectLights(m, params, lights)) ||
-                    (local && !pointLights(m, params, item.draw, points)))
-                    ++cache->meshMisses;
-                else
-                    encode(*cache->scene, *mesh, item.draw, {m.ram, 0x1800000},
-                           lit ? &lights : nullptr, local ? &points : nullptr);
-            }
+    const Bytes ram{ramData, 0x1800000};
+    if (format.skinned) {
+        if (cache->phase != Cache::Phase::Drawing)
+            return;
+        // Only Direct reuses immutable geometry. Always read the current
+        // pose and lighting, and keep the reference replay independent.
+        Mesh fresh;
+        Mesh *mesh = &fresh;
+        if (cache->fifo.active)
+            mesh = cache->prepare(src, ram);
+        else
+            fresh = Mesh::build(src, ram);
+        Skeleton skeleton{};
+        Draw draw{};
+        if (!mesh || !mesh->storage || !actorState(m, sp + PCodeStackOffset, pc, mesh->slots, skeleton, draw)) {
+            ++cache->actorMisses;
+            return;
         }
-    } else if (cache->phase == Cache::Phase::Drawing) {
-        ++cache->meshMisses;
+        draw.motionOwner = actorOwner(m, sp);
+        encode(*cache->scene, *mesh, draw, ram, &skeleton);
+        return;
     }
-    if (mesh && mode() == Mode::Verify && !stats.coverage && stats.probes < 3 &&
-        mesh->vertices >= 16) {
+    const bool verify = mode() == Mode::Verify;
+    if (verify && cache->phase == Cache::Phase::Drawing && !cache->stream.active)
+        cache->audit.pending.emplace_back(src.address, src.size);
+    auto *mesh = cache->prepare(src, ram);
+    if (!mesh || !captureMesh(*cache, *mesh, m, sp, pc, transform))
+        cache->meshMisses += cache->phase == Cache::Phase::Drawing;
+    auto &stats = cache->stats;
+    if (mesh && verify && !stats.coverage && stats.probes < 3 && mesh->vertices >= 16) {
         ++stats.probes;
         mesh->probePixels = checkMetal(*mesh);
         std::fprintf(stderr, "[eagl-metal] update=%u vertices=%u strips=%u pixels=%u\n",
                      cache->last, mesh->vertices, mesh->runs, mesh->probePixels);
     }
-    if (s->profiling || mode() == Mode::Verify)
-        cache->stats.report(cache->last);
+    if (s->profiling || verify)
+        stats.report(cache->last);
 }
 
 // Five rigid materials return from ProcessPCode into static chunks.
@@ -1134,34 +1129,38 @@ template<class System> void capture(System *system, unsigned pc) {
         liveBoundary(*s, {memory.GetRAM()}, cpu.gpr[3]);
     // The field callback can report the pause menu between EndFrame
     // and its display copy. The outstanding signals must still fire.
+    auto &cache = localCache();
     if (transport(pc)) {
-        auto *c = localCache().get();
-        if (c && (c->live.stage == Cache::Live::Checking || c->live.stage == Cache::Live::Playing)) {
-            if (pc == CopyTexture)
-                c->stream.copyHistory(cpu.gpr[3], cpu.gpr[4]);
-            if (pc == CopyDisplay && c->stream.pendingHistory)
-                ++c->stream.failures;
-        }
-        if (pc == CopyTexture)
+        if (!cache)
             return;
-        if (c && c->fifo.active && c->stream.direct) {
-            if (pc == CopyDisplay &&
-                !play::Memory::contains(cpu.gpr[3], FifoWindow::Stride * FifoWindow::Height)) {
-                ++c->stream.failures;
-                return;
-            }
-            c->stream.tokens += pc == DrawSync;
-            c->stream.copiesRequested += pc == CopyDisplay;
-            c->stream.finishes += pc == DrawDone;
-            c->fifo.schedule(pc, cpu.gpr[3], queuedBursts());
+        auto &stream = cache->stream;
+        const bool live = cache->live.stage == Cache::Live::Checking || cache->live.stage == Cache::Live::Playing;
+        const auto arg = cpu.gpr[3];
+        if (pc == CopyTexture) {
+            if (live)
+                stream.copyHistory(arg, cpu.gpr[4]);
+            return;
         }
+        if (live && pc == CopyDisplay && stream.pendingHistory)
+            ++stream.failures;
+        if (!cache->fifo.active || !stream.direct)
+            return;
+        if (pc == CopyDisplay && !play::Memory::contains(arg, FifoWindow::Stride * FifoWindow::Height)) {
+            ++stream.failures;
+            return;
+        }
+        stream.tokens += pc == DrawSync;
+        stream.copiesRequested += pc == CopyDisplay;
+        stream.finishes += pc == DrawDone;
+        cache->fifo.schedule(pc, arg, queuedBursts());
         return;
     }
-    if (!playing && !(pc == EndFrame && localCache() && localCache()->fifo.active))
+    if (!playing && !(pc == EndFrame && cache && cache->fifo.active))
         return;
     if (boundary(pc)) {
-        auto &cache = localCache();
-        if (pc == BeginFrame && !directPlay() && cache && (cache->fifo.active || cache->stream.direct)) {
+        if (!cache)
+            return;
+        if (pc == BeginFrame && !directPlay() && (cache->fifo.active || cache->stream.direct)) {
             const bool start = cache->stream.direct && !cache->stream.done(s->logical - cache->recording) &&
                                cache->fifo.compatible({memory.GetRAM()}, cpu.gpr[3]);
             if (start != cache->fifo.active) {
@@ -1172,7 +1171,7 @@ template<class System> void capture(System *system, unsigned pc) {
                     cache->stream.submissionsAtStart = cache->stats.submitted;
             }
         }
-        if (cache && cache->recording && cache->live.stage != Cache::Live::Retiring) {
+        if (cache->recording && cache->live.stage != Cache::Live::Retiring) {
             cache->sync(s->logical, s->motionEpoch);
             play::Memory m{memory.GetRAM()};
             const auto v = cpu.gpr[3];

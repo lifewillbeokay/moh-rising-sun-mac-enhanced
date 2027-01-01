@@ -9,6 +9,7 @@
 #include "VideoCommon/ConstantManager.h"
 #include "VideoCommon/NativeVertexFormat.h"
 #include <bit>
+#include <utility>
 
 namespace enhanced::motion {
 struct Scene {
@@ -20,8 +21,7 @@ struct Scene {
     struct Targets {
         Surface color, depth, resolved, xfb;
     };
-    Surface color, depth, resolved, xfb;
-    std::array<Targets, MaxExtra - 1> additional;
+    std::array<Targets, MaxExtra> targets;
     std::vector<NativePass::Transform> moves;
     unsigned samples = 1;
     bool native = false;
@@ -29,7 +29,8 @@ struct Scene {
     DisplayCopies::Copy direct;
     enum Pass { None, Scene3D, Copy, Screen, DirectScreen } pass = None;
     unsigned epoch = 0, vo = 0, po = 0;
-    bool valid = false, ready = false, consumed = false, redirected = false;
+    enum class Input { None, Resolve, Image } input = Input::None;
+    enum class Seed { Missing, Waiting, Ready } seed = Seed::Missing;
 
     void reset() {
         history.reset();
@@ -39,13 +40,13 @@ struct Scene {
         constants.clear();
         descriptor.Reset();
         pass = None;
-        valid = ready = false;
-        color = depth = resolved = xfb = {};
-        additional = {};
+        seed = Seed::Missing;
+        targets = {};
     }
     void begin(MTLRenderPassDescriptor *src, bool efb) {
         pass = None;
         direct = {};
+        auto &[color, depth, resolved, xfb] = targets.front();
         const int mode = requested();
         if (mode < Smooth) {
             if (color.image)
@@ -58,9 +59,9 @@ struct Scene {
             display.writing->real.Get() == texture;
         const bool offered = screen && display.direct.pending(play::session->logical, generation);
         if (!offered && display.cooldown) {
-            if (valid || history.last || history.attempted)
+            if (seed != Seed::Missing || history.last || history.attempted)
                 history.reset();
-            valid = ready = false;
+            seed = Seed::Missing;
             return;
         }
         const unsigned count = mode == Native ? display.budget.limit(play::session->displayHz) : 1;
@@ -77,10 +78,8 @@ struct Scene {
         if (efb) {
             if (color.source != texture || depth.source != src.depthAttachment.texture)
                 reset();
-            if (!color.match(texture) || !depth.match(src.depthAttachment.texture))
-                return;
-            for (unsigned i = 1; i < samples; ++i) {
-                auto &t = additional[i-1];
+            for (unsigned i = 0; i < samples; ++i) {
+                auto &t = targets[i];
                 if (!t.color.match(texture) || !t.depth.match(src.depthAttachment.texture)) {
                     reset();
                     return;
@@ -92,7 +91,7 @@ struct Scene {
         } else if (offered && display.writing->samples[0]) {
             pass = DirectScreen;
         } else if (display.writing && display.writing->real.Get() == texture &&
-                   display.writing->samples[0] && ready && play::session->logical - history.last <= 1) {
+                   display.writing->samples[0] && seed == Seed::Ready && play::session->logical - history.last <= 1) {
             for (unsigned i = 1; i < samples; ++i)
                 if (!display.writing->samples[i])
                     return;
@@ -100,22 +99,13 @@ struct Scene {
         } else {
             return;
         }
-        consumed = redirected = false;
+        input = Input::None;
         draws.clear();
         bytes.clear();
         constants.clear();
         moves.clear();
         descriptor = MRCTransfer((MTLRenderPassDescriptor *)[src copy]);
-        auto desc = descriptor.Get();
-        desc.visibilityResultBuffer = nil;
-        if (pass == Scene3D) {
-            desc.colorAttachments[0].texture = color.image;
-            desc.depthAttachment.texture = depth.image;
-            if (desc.stencilAttachment.texture)
-                desc.stencilAttachment.texture = depth.image;
-        } else if (pass == Screen || pass == DirectScreen) {
-            desc.colorAttachments[0].texture = display.writing->samples[0];
-        }
+        descriptor.Get().visibilityResultBuffer = nil;
     }
 
     // Match by pipeline, material, primitive size, vertex format and lens.
@@ -183,7 +173,7 @@ struct Scene {
             if (play::session->profiling)
                 std::fprintf(stderr, "[reject] pass=%u v=%u f=%u tex=%u samp=%u\n", unsigned(pass),
                              pipe->GetVertexBuffers(), pipe->GetFragmentBuffers(), pipe->GetTextures(), pipe->GetSamplers());
-            valid = ready = false;
+            seed = Seed::Missing;
             pass = None;
             return;
         }
@@ -213,34 +203,31 @@ struct Scene {
             if (i == 0 && pass == Copy) {
                 // Follow the actual EFB -> optional MSAA resolve -> display
                 // copy chain. Half-size feedback effects keep the real texture.
-                bool resolve = tex == color.source && tex.sampleCount > 1;
-                bool direct = tex == color.source && tex.sampleCount == 1;
-                if (!resolve && !direct && tex != resolved.source) {
-                    pass = None;
-                    ready = false;
-                    return;
-                }
+                auto &[color, depth, resolved, xfb] = targets.front();
+                const bool source = tex == color.source && tex.sampleCount;
+                const bool resolve = source && tex.sampleCount > 1;
                 auto &dest = resolve ? resolved : xfb;
-                if (!dest.match(descriptor.Get().colorAttachments[0].texture)) {
+                auto attachment = descriptor.Get().colorAttachments[0];
+                if ((!source && tex != resolved.source) || !dest.match(attachment.texture)) {
                     pass = None;
-                    ready = false;
+                    if (seed == Seed::Ready)
+                        seed = Seed::Waiting;
                     return;
                 }
-                descriptor.Get().colorAttachments[0].texture = dest.image;
-                redirected = true;
-                tex = (resolve || direct) ? color.image.Get() : resolved.image.Get();
-                consumed = !resolve;
+                attachment.texture = dest.image;
+                tex = source ? color.image.Get() : resolved.image.Get();
+                input = resolve ? Input::Resolve : Input::Image;
             } else if (i == 0 && pass == DirectScreen) {
                 if (!direct.source)
                     direct = display.direct.take(tex);
                 // Another pending VI image can have views when this one has none.
                 if (direct.count && tex == direct.source.Get()) {
                     tex = direct.images[0];
-                    consumed = true;
+                    input = Input::Image;
                 }
-            } else if (i == 0 && pass == Screen && tex == xfb.source) {
-                tex = xfb.image;
-                consumed = true;
+            } else if (i == 0 && pass == Screen && tex == targets.front().xfb.source) {
+                tex = targets.front().xfb.image;
+                input = Input::Image;
             }
             d.textures[i] = tex;
         }
@@ -277,22 +264,22 @@ struct Scene {
         }
     }
 
+    // All paths bind the same per-view resources. Only native multi-view
+    // replay owns an asynchronous packet. Synchronous passes reuse these vectors.
     bool publish(id<MTLCommandBuffer> cmd, Pass kind, MRCOwned<MTLRenderPassDescriptor *> desc) {
         NativePass packet;
-        packet.count = samples;
-        if (kind == Scene3D && play::session->profiling)
+        const bool fromDirect = kind == DirectScreen;
+        const bool queued = native && !fromDirect;
+        packet.count = fromDirect ? direct.count : samples;
+        if (queued && kind == Scene3D && play::session->profiling)
             packet.update = play::session->logical;
+        const auto &first = targets.front();
         packet.views[0].pass = std::move(desc);
-        const bool resolve = kind == Copy && !consumed;
-        const bool useResolve = color.source.Get().sampleCount > 1 && !resolve;
-        if (kind == Screen)
-            packet.views[0].input = xfb.image;
-        if (kind == Copy)
-            packet.views[0].input = useResolve ? resolved.image : color.image;
-        for (unsigned i = 1; i < samples; ++i) {
-            auto &t = additional[i-1];
+        for (unsigned i = 0; i < packet.count; ++i) {
+            auto &t = targets[i];
             auto &view = packet.views[i];
-            view.pass = MRCTransfer((MTLRenderPassDescriptor *)[packet.views[0].pass.Get() copy]);
+            if (i)
+                view.pass = MRCTransfer((MTLRenderPassDescriptor *)[packet.views[0].pass.Get() copy]);
             auto target = view.pass.Get();
             if (kind == Scene3D) {
                 target.colorAttachments[0].texture = t.color.image;
@@ -300,110 +287,85 @@ struct Scene {
                 if (target.stencilAttachment.texture)
                     target.stencilAttachment.texture = t.depth.image;
             } else if (kind == Copy) {
+                const bool resolve = input == Input::Resolve;
                 auto &dest = resolve ? t.resolved : t.xfb;
-                if (!dest.match(resolve ? resolved.source.Get() : xfb.source.Get()))
+                if (i && !dest.match(resolve ? first.resolved.source.Get() : first.xfb.source.Get()))
                     return false;
                 target.colorAttachments[0].texture = dest.image;
-                view.input = useResolve ? t.resolved.image : t.color.image;
+                view.input = !resolve && first.color.source.Get().sampleCount > 1 ? t.resolved.image : t.color.image;
             } else {
+                if (!display.writing->samples[i])
+                    return false;
                 target.colorAttachments[0].texture = display.writing->samples[i];
-                view.input = t.xfb.image;
+                view.input = fromDirect ? direct.images[i] : t.xfb.image;
             }
             if (kind != Scene3D && !view.input)
                 return false;
         }
         packet.transforms.swap(moves);
-        if (!packet.allocate(cmd.device, constants.data(), sizeof(Constants) * constants.size()))
+        if (!fromDirect && !packet.allocate(cmd.device, constants.data(), sizeof(Constants) * constants.size()))
             return false;
         packet.draws.swap(draws);
         packet.bytes.swap(bytes);
-        sceneQueue.pending.push_back(std::move(packet));
+        if (queued) {
+            sceneQueue.pending.push_back(std::move(packet));
+        } else {
+            packet.encode(cmd, false);
+            packet.draws.swap(draws);
+            packet.bytes.swap(bytes);
+        }
         return true;
     }
 
     void finish(id<MTLCommandBuffer> cmd) {
         if (!pass)
             return;
-        const auto kind = pass;
-        pass = None;
+        const auto kind = std::exchange(pass, None);
         auto desc = std::move(descriptor);
         if (kind == DirectScreen) {
             // DirectScreen is the reference fallback for nonstandard output.
-            ready = valid = false;
-            if (!consumed || !direct.count || direct.count > samples)
+            seed = Seed::Missing;
+            if (input != Input::Image || !direct.count || direct.count > samples ||
+                !publish(cmd, kind, std::move(desc)))
                 return;
-            NativePass packet;
-            packet.count = direct.count;
-            for (unsigned i = 0; i < packet.count; ++i) {
-                auto &view = packet.views[i];
-                if (!display.writing->samples[i])
-                    return;
-                view.pass = MRCTransfer((MTLRenderPassDescriptor *)[desc.Get() copy]);
-                view.pass.Get().colorAttachments[0].texture = display.writing->samples[i];
-                view.input = direct.images[i];
-            }
-            packet.bytes.swap(bytes);
-            packet.draws.swap(draws);
-            packet.encode(cmd, false);
-            display.views = {packet.count, play::session->displayHz.load()};
+            display.views = {direct.count, play::session->displayHz.load()};
             if (play::session->profiling)
                 std::fprintf(stderr, "[eagl-screen] update=%u source=%u views=%u\n",
-                             play::session->logical.load(), direct.tick, packet.count);
+                             play::session->logical.load(), direct.tick, direct.count);
             return;
         }
-        if (kind == Copy && !redirected)
-            return;
-        if (kind == Screen && !consumed)
+        if (kind != Scene3D && input == Input::None)
             return;
         // A warmup cannot produce a visible pair. Keep collecting poses,
         // but defer GPU work until we can seed both attachments in one blit.
-        if (!valid && !(kind == Copy && consumed))
-            return;
-        const unsigned tick = play::session->logical;
-        if (kind == Copy && consumed) {
-            ready = valid && history.continuous(tick);
+        if (kind == Copy && input == Input::Image) {
+            const unsigned tick = play::session->logical;
+            const bool ready = seed != Seed::Missing && history.continuous(tick);
             if (play::session->profiling)
                 std::fprintf(stderr, "[motion] update=%u accepted=%u poses=%u changed=%u pair=%d\n",
                              tick, history.accepted, history.attempted, history.changed, ready);
             history.advance(tick);
-            if (!valid) {
+            if (seed == Seed::Missing) {
                 sceneQueue.barrier(cmd);
-                valid = seedHistory(cmd, color, depth);
-                for (unsigned i = 1; valid && i < samples; ++i)
-                    valid = seedHistory(cmd, additional[i-1].color, additional[i-1].depth);
+                for (unsigned i = 0; i < samples; ++i)
+                    if (!seedHistory(cmd, targets[i].color, targets[i].depth))
+                        return;
             }
-            // A rejected pair has no screen pass to consume a display copy.
+            seed = ready ? Seed::Ready : Seed::Waiting;
             if (!ready)
                 return;
         }
-        if (kind == Screen) {
-            display.views = {ready ? samples : 0};
-            ready = false;
-        }
-        if (native) {
-            if (!publish(cmd, kind, std::move(desc))) {
-                valid = ready = false;
-                display.views = {};
-            }
+        if (seed == Seed::Missing)
             return;
+        if (kind == Screen) {
+            display.views = {seed == Seed::Ready ? samples : 0};
+            seed = Seed::Waiting;
         }
-        MRCOwned<id<MTLBuffer>> uniforms;
-        if (!constants.empty()) {
-            uniforms = MRCTransfer([cmd.device newBufferWithBytes:constants.data()
-                length:constants.size() * sizeof(Constants) options:MTLResourceStorageModeShared]);
-            if (!uniforms) {
-                valid = ready = false;
-                return;
-            }
+        if (!publish(cmd, kind, std::move(desc))) {
+            seed = Seed::Missing;
+            if (native)
+                display.views = {};
         }
-        auto enc = [cmd renderCommandEncoderWithDescriptor:desc];
-        [enc setLabel:@"Enhanced intermediate scene"];
-        const Draw *prior = nullptr;
-        for (const auto &draw : draws) {
-            draw.replay(enc, uniforms, bytes.data(), prior);
-            prior = &draw;
-        }
-        [enc endEncoding];
     }
 };
 inline Scene scene;

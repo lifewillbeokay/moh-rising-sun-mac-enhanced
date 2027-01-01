@@ -2,14 +2,18 @@
 #pragma once
 
 #include "PropGeometry.hpp"
+#include <variant>
 
 namespace enhanced::props {
 using Point3 = layout::world::XYZ;
-enum class ShapeResult { Fallback, Clear, Hit };
 struct Contact {
     Point3 point, normal;
     float depth;
 };
+
+struct UseOriginal {};
+struct Clear {};
+using ShapeResult = std::variant<UseOriginal, Clear, Contact>;
 
 namespace shape {
 // Closed pieces in percent of the original half extents, in the box's
@@ -57,20 +61,13 @@ struct Parts {
 constexpr Parts parts(Model kind) {
     // Original box half lengths in half-vertex units (1/512).
     switch (kind) {
-    case Model::Generator:
-        return {Generator, {1265, 1743, 1937}};
-    case Model::KateWings:
-        return {KateWings, {1676, 939, 1136}};
-    case Model::KateProp:
-        return {Prop, {833, 207, 766}};
-    case Model::KateTail:
-        return {Tail, {1256, 525, 573}};
-    case Model::ZeroWings:
-        return {ZeroWings, {3332, 717, 555}};
-    case Model::ZeroProp:
-        return {Prop, {832, 207, 766}};
-    case Model::ZeroTail:
-        return {Tail, {1267, 579, 520}};
+    case Model::Generator:   return {Generator, {1265, 1743, 1937}};
+    case Model::KateWings:   return {KateWings, {1676, 939, 1136}};
+    case Model::KateProp:    return {Prop, {833, 207, 766}};
+    case Model::KateTail:    return {Tail, {1256, 525, 573}};
+    case Model::ZeroWings:   return {ZeroWings, {3332, 717, 555}};
+    case Model::ZeroProp:    return {Prop, {832, 207, 766}};
+    case Model::ZeroTail:    return {Tail, {1267, 579, 520}};
     default:
         return {};
     }
@@ -88,12 +85,11 @@ struct Frame {
         using Box = layout::world::Box;
         if (!m.ram || !play::Memory::contains(box, sizeof(Box)))
             return false;
-        auto read = [&](unsigned at) -> Point3 { return {m.number(at), m.number(at + 4), m.number(at + 8)}; };
-        center = read(box + offsetof(Box, center));
+        center = geometry::point(m, box + offsetof(Box, center));
         auto local = [&](Point3 p) -> Point3 { return {p.x - center.x, p.y - center.y, p.z - center.z}; };
         for (unsigned i = 0; i < 3; ++i) {
             Axis &v = axes[i];
-            v.direction = read(box + offsetof(Box, axes) + i * sizeof(layout::world::Row));
+            v.direction = geometry::point(m, box + offsetof(Box, axes) + i * sizeof(layout::world::Row));
             v.half = m.number(box + offsetof(Box, half) + 4 * i);
             if (!(std::abs(v.dot(v.direction) - 1) < .001f && v.half > 0 && std::isfinite(v.half)))
                 return false;
@@ -229,30 +225,20 @@ inline bool test(const Frame &f, Piece piece, float radius, Contact *contact) {
     return true;
 }
 
-inline ShapeResult query(play::Memory m, unsigned object, unsigned box, const Frame &frame, float radius,
-                         Contact *contact) {
-    const auto pieces = parts(model(m, object, box));
-    if (!frame.matches(pieces))
-        return ShapeResult::Fallback;
-    if (contact)
-        *contact = {};
-    bool hit = false;
-    for (unsigned i = 0; i < pieces.count; ++i) {
-        if (test(frame, pieces.first[i], radius, contact)) {
-            hit = true;
-            if (!contact)
-                break;
-        }
-    }
-    return hit ? ShapeResult::Hit : ShapeResult::Clear;
-}
 } // namespace shape
 
-inline ShapeResult capsule(play::Memory m, unsigned object, unsigned box, Point3 a, Point3 b, float radius,
-                           Contact &contact) {
-    shape::Frame f;
-    if (!(radius > 0 && radius <= 1) || !f.load(m, box, a, b))
-        return ShapeResult::Fallback;
-    return shape::query(m, object, box, f, radius, &contact);
+inline ShapeResult capsule(play::Memory m, unsigned object, unsigned box, Point3 a, Point3 b, float radius) {
+    shape::Frame frame;
+    if (!(radius > 0 && radius <= 1) || !frame.load(m, box, a, b))
+        return UseOriginal{};
+    const auto pieces = shape::parts(model(m, object, box));
+    if (!frame.matches(pieces))
+        return UseOriginal{};
+    Contact deepest{};
+    bool hit = false;
+    for (unsigned i = 0; i < pieces.count; ++i)
+        hit |= shape::test(frame, pieces.first[i], radius, &deepest);
+    if (!hit) return Clear{};
+    return deepest;
 }
 } // namespace enhanced::props

@@ -299,11 +299,10 @@ inline bool area(Memory m, Address buddy, unsigned id, bool enter) {
 }
 
 template <class Guest> bool intercept(Guest &cpu) {
-    if (!play::session || !play::session->logical || !cpu.ram || cpu.ram_size < 0x1800000 ||
-        cpu.exception)
+    if (!play::logicalFrame(cpu))
         return false;
     Memory m{cpu.ram};
-    if (!m.player() || m.word(layout::player::Multiplayer))
+    if (!m.soloPlayer())
         return false;
     const auto record = cpu.gpr[31];
     switch (cpu.pc) {

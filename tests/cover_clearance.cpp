@@ -1,37 +1,19 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
+#include "GameFixture.hpp"
 #include "../runtime/CoverClearance.hpp"
 #include "../runtime/Dispatch.hpp"
 #include "SceneryFixture.hpp"
 #include <cassert>
-#ifdef CHECK_GAME_MODULE
-#include "StaticRecompABI.h"
-#include <dlfcn.h>
-#endif
 
 namespace {
 using namespace enhanced;
 using namespace enhanced::cover;
 constexpr Address AI = 0x80804000, Actor = 0x80806000, Stack = 0x80808000,
                   Trigger = 0x80809000, Data = 0x8080a000, Profile = 0x80900000;
-struct Guest {
-    Address pc{}, lr{}, gpr[32]{};
-    unsigned char *ram = nullptr;
-    unsigned ram_size = 0x1800000, exception = 0;
-};
 
-struct Fixture {
-    Session session;
-    Guest cpu;
-    std::vector<unsigned char> ram = std::vector<unsigned char>(cpu.ram_size);
-    Memory m{ram.data()};
-
-    Fixture() {
-        cpu.ram = ram.data();
-        play::session = &session;
-        session.logical = 1;
+struct Fixture : GameFixture {
+    Fixture() : GameFixture(1, 0x80800000) {
         counters = {};
-        m.putWord(0x802c1b3c, 1);
-        m.putWord(0x803e6d98, 0x80800000);
         m.putWord(0x802f80c8, Profile);
         m.putWord(Profile + 0x31664, 0x01030000);
         m.putWord(AI + 0x598, 0x01040001);
@@ -51,7 +33,6 @@ struct Fixture {
         navigation::write(m, Stack + 8, {1, 2, 5});
         wall(0.8f, 1.0f);
     }
-    ~Fixture() { play::session = nullptr; }
     void wall(float bottom, float top, float offset = 0.1f, unsigned flags = 0) {
         scenery_fixture::wall(m, 1 + offset, 1, 1 + offset, 3, 5 + bottom, 5 + top, flags);
     }
@@ -284,14 +265,8 @@ void guards() {
 // Stub only the callee's success value. The module must dispatch the return,
 // keep the previous best when blocked, and unwind at the original caller.
 void translated(const char *path) {
-    auto lib = dlopen(path, RTLD_NOW | RTLD_LOCAL);
-    assert(lib);
-    auto get = reinterpret_cast<StaticRecompGetModuleFn>(dlsym(lib, "staticrecomp_get_module"));
-    assert(get);
-    const auto *module = get();
-    assert(module && module->abi_version == STATICRECOMP_ABI_VERSION);
-    assert(module->cpu_abi_version == GXRUNTIME_CPU_ABI_VERSION && module->cpu_state_size == sizeof(CPUState));
-    assert(!std::strcmp(module->game_id, "GR8E69"));
+    const GuestModule guestModule(path);
+    const auto *module = guestModule.module;
     Combat f;
     constexpr Address it = Trigger + 0x200,
                       end = Trigger + 0x300, stop = 0x800fbd00;
@@ -323,24 +298,16 @@ void translated(const char *path) {
         }
     }
     assert(counters.laneHolds == 1 && counters.rejected == 2);
-    dlclose(lib);
 }
+#else
+constexpr auto translated = nullptr;
 #endif
 } // namespace
 
 int main(int argc, char **argv) {
-    assert(argc == 2);
-    if (!std::strcmp(argv[1], "choices"))
-        choices();
-    else if (!std::strcmp(argv[1], "posture"))
-        posture();
-    else if (!std::strcmp(argv[1], "guards"))
-        guards();
-#ifdef CHECK_GAME_MODULE
-    else
-        translated(argv[1]);
-#else
-    else
-        return 1;
-#endif
+    return runCase(argc, argv, {
+        {"choices", choices},
+        {"posture", posture},
+        {"guards", guards},
+    }, translated);
 }

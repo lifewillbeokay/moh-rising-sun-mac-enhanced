@@ -12,7 +12,7 @@ from unittest.mock import patch
 from scripts import benchmark_enhancements as bench
 
 
-CASE = dict(name="boat", disc=1, mission=2, start=300, end=450, input="neutral",
+CASE = bench.perf.Checkpoint(name="boat", disc=1, mission=2, start=300, end=450, input="neutral",
             sha256="a" * 64, settings=bench.perf.SETTINGS)
 
 

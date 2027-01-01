@@ -1,12 +1,13 @@
 """Offline campaign progression regressions without game data."""
 
-from pathlib import Path
 import subprocess
 import tempfile
 import unittest
+from pathlib import Path
 from unittest import mock
 
 from scripts import native60_flow as flow
+from tests.native_fixture import fixture
 
 
 def trace(track, native, steps, *, mission=None, death=500, restart=900):
@@ -35,11 +36,8 @@ def trace(track, native, steps, *, mission=None, death=500, restart=900):
 
 class Native60FlowTests(unittest.TestCase):
     def test_read_only_probe_and_controller_routes(self):
-        with tempfile.TemporaryDirectory() as directory:
-            exe = Path(directory) / "flow"
-            subprocess.run(["c++", "-std=c++17", "-Wall", "-Wextra", "-Werror",
-                            Path(__file__).with_name("native60_flow.cpp"), "-o", exe], check=True)
-            result = subprocess.run([exe], check=True, stderr=subprocess.PIPE, text=True)
+        exe = fixture(self, "native60_flow.cpp")
+        result = subprocess.run([exe], check=True, stderr=subprocess.PIPE, text=True)
         self.assertEqual([e["field"] for e in flow.bench.rows(result.stderr, "native-flow")], [1, 2, 3])
         self.assertEqual(flow.bench.rows(result.stderr, "native-event"), [
             dict(field=1, trigger=471, before=flow.MISSING, after=2),
@@ -86,9 +84,9 @@ class Native60FlowTests(unittest.TestCase):
              mock.patch.object(flow.perf, "launch", side_effect=["control", "native"]) as launch, \
              mock.patch.object(flow.perf.smoke, "check"):
             with self.assertRaises(ValueError):
-                flow.replay("deck", 6, "flow-rescue", "binary")
+                flow.replay("deck", 6, "flow-rescue", Path("binary"))
             launch.assert_not_called()
-            self.assertEqual(flow.replay("deck", 1, "flow-walk", "binary"), ["control", "native"])
+            self.assertEqual(flow.replay("deck", 1, "flow-walk", Path("binary")), ["control", "native"])
             for i, call in enumerate(launch.call_args_list):
                 env = call.kwargs["extra_env"]
                 self.assertEqual(env["RISING_SUN_NATIVE60"], str(i))

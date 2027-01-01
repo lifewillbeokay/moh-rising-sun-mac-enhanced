@@ -8,7 +8,7 @@ from scripts import campaign as c
 
 class CampaignTests(unittest.TestCase):
     def setUp(self):
-        self.case = dict(name="pistol", input="neutral", start=100, end=300, mission=5,
+        self.case = c.perf.Checkpoint(disc=1, sha256="0" * 64, name="pistol", input="neutral", start=100, end=300, mission=5,
                          settings=dict(fov=100))
         self.log = "".join(
             f"[scenario] update={i} map=1 level=4 shots=12 timer={i} ammo=2 pad=0 fov=100\n"
@@ -20,7 +20,7 @@ class CampaignTests(unittest.TestCase):
         before = c.trace(self.log, self.case, 2, 0)
         after = [row.copy() for row in before]
         after[7][c.FIELDS.index("decisions")] = 88
-        self.assertIn("update 107, decisions", c.compare(before, after))
+        self.assertIn("update 107, decisions", c.compare(before, after) or "")
         self.assertNotEqual(c.fingerprint(before), c.fingerprint(after))
         self.assertIsNone(c.compare(before, before))
 

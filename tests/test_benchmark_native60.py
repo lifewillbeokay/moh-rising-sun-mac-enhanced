@@ -35,8 +35,10 @@ class Native60BenchmarkTests(unittest.TestCase):
         self.assertEqual(b["widths"], {1280: 360})
         self.assertEqual(bench.compare(a, b), [])
         for key in ("shots", "ammo", "mounted", "won", "living", "friendly", "yaw", "pitch", "aim_yaw", "aim_pitch", "fields"):
+            value = b[key]
+            assert isinstance(value, int), key
             self.assertIn("timer" if key == "fields" else key,
-                          bench.compare(a, dict(b, **{key: b[key] + 50})))
+                          bench.compare(a, dict(b, **{key: value + 50})))
         self.assertIn("end", bench.compare(a, dict(b, end=(1, 0, 0))))
 
     def test_display_requires_one_distinct_timestamp_per_frame(self):
@@ -93,9 +95,11 @@ class Native60BenchmarkTests(unittest.TestCase):
         b = bench.measure(log(True), 1, "action", True, 4)
         b["end"] = (1, 0, 0)
         self.assertIn("end", bench.compare(a, b))
-        b["clocks"]["end"] += 1
+        self.assertEqual(b["clocks"], {"start": bench.FIRST, "end": bench.LAST})
+        b["clocks"] = {"start": bench.FIRST, "end": bench.LAST + 1}
         self.assertNotIn("end", bench.compare(a, b))
-        b["previous"]["end"] = (1, 0, 0)
+        self.assertEqual(b["previous"], {"start": (0, 0, 0), "end": (0, 0, 0)})
+        b["previous"] = {"start": (0, 0, 0), "end": (1, 0, 0)}
         self.assertIn("end", bench.compare(a, b))
 
     def test_handoff_requires_win_and_native_timing_release(self):

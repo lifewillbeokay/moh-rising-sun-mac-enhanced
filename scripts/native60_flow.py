@@ -3,8 +3,8 @@
 
 import argparse
 import json
-from pathlib import Path
 import tempfile
+from pathlib import Path
 
 if __package__:
     from . import benchmark_native60 as bench
@@ -96,7 +96,7 @@ def check(text, mission, track, native):
         if not death or death < 60:
             raise ValueError("Missing death in active encounter")
         start = fields[0]["update"]
-        restart = next((r["field"] for r, f in zip(fields[death:], flow[death:])
+        restart = next((r["field"] for r, f in zip(fields[death:], flow[death:], strict=True)
                         if 0 < r["update"] < start and f["single"] and not f["death"]
                         and not f["letterbox"] and not f["exit"]), None)
         if not restart or restart + 60 > limit:
@@ -115,9 +115,9 @@ def check(text, mission, track, native):
         markers.insert(1, count_field)
     if win and not 0 <= win - markers[-1] <= 2:
         raise ValueError("Win disconnected from group death")
-    for row, f in zip(fields, flow):
+    for row, f in zip(fields, flow, strict=True):
         i = row["field"]
-        transitioning = death and death <= i < restart
+        transitioning = death is not None and restart is not None and death <= i < restart
         outro = bool(win and i >= win)
         if bool(row["won"]) != outro or (not transitioning and bool(f["exit"]) != outro):
             raise ValueError(f"Unexpected mission transition at {i}")
@@ -152,28 +152,18 @@ def compare(control, native, mission, track):
     return {"control": a, "native": b}
 
 
-def replay(name, mission, track, binary):
+def replay(name: str, mission: int, track: str, binary: Path) -> list[str]:
     validate_route(mission, track)
-    case, = perf.library(perf.LIBRARY, [name])
+    checkpoint, = perf.library(perf.LIBRARY, [name])
+    case = checkpoint.copy()
     if case["mission"] != mission:
         raise ValueError("Wrong registered checkpoint mission")
     root = Path(tempfile.mkdtemp(dir=perf.BUILD, prefix="native60-flow-"))
     print(f"Muted traces in {root}", flush=True)
-    case = dict(case, input="neutral", start=4, end=LIMITS[track] + 4,
+    case.update(input="neutral", start=4, end=LIMITS[track] + 4,
                 settings=dict(perf.SETTINGS, scale=1, budget=perf.smoke.PERFORMANCE_CPU))
-    logs = []
-    for native in (False, True):
-        directory = root / ("native" if native else "control")
-        directory.mkdir()
-        env = dict(RISING_SUN_EAGL="direct", RISING_SUN_PRESENTATION="0", RISING_SUN_TEST_MUTE="1",
-                   RISING_SUN_CAMPAIGN_RATIO="2", RISING_SUN_CAMPAIGN_SEED="0", RISING_SUN_OFFSCREEN="1",
-                   RISING_SUN_PERSISTENT_BODIES="1", RISING_SUN_NATIVE60=str(int(native)),
-                   RISING_SUN_FIELD_REPLAY=track)
-        log = perf.launch(case, directory, binary, perf.LIBRARY / (case["sha256"] + ".sav"),
-                          extra_env=env)
-        perf.smoke.check(log, directory.rglob("enhanced-gameplay*.png"))
-        logs.append(log)
-    return logs
+    return [bench.field_log(case, track, False, binary, root / "control"),
+            bench.field_log(case, track, True, binary, root / "native")]
 
 
 def main():
@@ -186,9 +176,11 @@ def main():
     args = parser.parse_args()
     if len(args.logs) != (0 if args.checkpoint else 2):
         parser.error("Specify two boot logs or --checkpoint NAME")
-    logs = (replay(args.checkpoint, args.mission, args.track, args.binary.resolve()) if args.checkpoint
-            else [p.read_text(errors="replace") for p in args.logs])
-    print(json.dumps(compare(*logs, args.mission, args.track), indent=2))
+    if args.checkpoint:
+        control, native = replay(args.checkpoint, args.mission, args.track, args.binary.resolve())
+    else:
+        control, native = (p.read_text(errors="replace") for p in args.logs)
+    print(json.dumps(compare(control, native, args.mission, args.track), indent=2))
 
 
 if __name__ == "__main__":

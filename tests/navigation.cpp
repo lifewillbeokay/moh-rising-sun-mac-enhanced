@@ -1,4 +1,5 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
+#include "GameFixture.hpp"
 #include "../runtime/NetworkLayout.hpp"
 #include "../runtime/AILayout.hpp"
 #include "../runtime/Dispatch.hpp"
@@ -7,10 +8,6 @@
 #include <cassert>
 #include <cstdio>
 #include <string_view>
-#ifdef CHECK_GAME_MODULE
-#include "StaticRecompABI.h"
-#include <dlfcn.h>
-#endif
 
 using namespace enhanced;
 using namespace enhanced::navigation;
@@ -22,25 +19,9 @@ constexpr Address Base = 0x80800000, Cells = Base + 0x100, Vertices = Base + 0x2
                   Result = Base + 0xa00, Player = Base + 0xb00, Stack = Base + 0x3000;
 constexpr Address A = Cells, B = Cells + 16, C = Cells + 32, D = Cells + 48;
 
-struct Guest {
-    Address pc{}, lr{}, gpr[32]{};
-    double fpr[32]{};
-    unsigned char *ram = nullptr;
-    unsigned ram_size = 0x1800000, exception = 0;
-};
 
-struct Fixture {
-    Guest cpu;
-    std::vector<unsigned char> ram = std::vector<unsigned char>(cpu.ram_size);
-    Memory m{ram.data()};
-    Session session;
-
-    Fixture() {
-        cpu.ram = ram.data();
-        play::session = &session;
-        session.logical = 12;
-        m.putWord(0x802c1b3c, 1);
-        m.putWord(0x803e6d98, Player);
+struct Fixture : GameFixture {
+    Fixture() : GameFixture(12, Player) {
         m.putWord(0x802c3470, Vertices);
         m.putWord(0x802c3474, 16);
         m.putWord(0x802c3478, Cells);
@@ -67,7 +48,6 @@ struct Fixture {
         for (unsigned i = 0; i < 4; ++i)
             polygon(i, 10);
     }
-    ~Fixture() { play::session = nullptr; }
 
     void polygon(unsigned i, float z, float rise = 0) {
         const Address a = Cells + i * 16, indices = Base + 0x340 + i * 12;
@@ -391,12 +371,7 @@ void doorwayGuards() {
         ++f.session.motionEpoch;
         assert(f.scoreGap(1, 4) == 4 && f.scoreGap(1.2f, 4) == 4);
     };
-    auto guard = [&](Address field, unsigned value) {
-        const auto previous = m.word(field);
-        m.putWord(field, value);
-        blocked();
-        m.putWord(field, previous);
-    };
+    const auto guard = withChangedWord(m, blocked);
     guard(Ally + 16, 4); // combat
     guard(Ally + 0xb4, Script);
     guard(Ally + 0xb8, Script);
@@ -631,7 +606,7 @@ struct AwarenessFixture : TacticsFixture {
             write(Memory{expected.data()}, Soldier + 0x130, {28, 0, 10});
             Memory{expected.data()}.putWord(Soldier + 0x290, 1);
         }
-        Guest prior = cpu;
+        auto prior = cpu;
         assert(!buddies::intercept(cpu));
         assert(cpu.pc == prior.pc && cpu.lr == prior.lr && cpu.gpr[3] == prior.gpr[3]);
         assert(!std::memcmp(ram.data(), expected.data(), ram.size()));
@@ -1384,12 +1359,9 @@ void groundRecovery() {
     // Reject malformed, stale or inapplicable flags and mismatched owners.
     assert(missingGround(m, Ally, body, move));
     assert(!missingGround(m, Ally, Body, move) && !missingGround(m, Ally, body, Move));
-    auto ignore = [&](Address field, unsigned value) {
-        const auto original = m.word(field);
-        m.putWord(field, value);
+    const auto ignore = withChangedWord(m, [&] {
         assert(!missingGround(m, Ally, body, move));
-        m.putWord(field, original);
-    };
+    });
     ignore(Ally + 8, 0x81800000 - 0x15a8);
     ignore(Ally + 0x730, 0);
     ignore(Ally + 0x598, 0x02070000);
@@ -1427,13 +1399,12 @@ void pathClearance() {
     assert(!f.at(Walk) && m.number(move + 20) == 2);
 
     // A script asking for the generic retreat can get the same wall.
-    Point out;
     const Point actor{0, 0, 10}, player{-0.6f, 0, 10};
     scenery_fixture::wall(m, 1, -3, 1, 0, 9, 11);
-    assert(stepAside(Mesh{m}, A, actor, player, out, Ally) == RetreatResult::Found);
+    const auto out = std::get<Point>(stepAside(Mesh{m}, A, actor, player, Ally));
     assert(out.y > 0 && scenery::clearPath(m, actor, out));
     scenery_fixture::wall(m, 1, -3, 1, 3, 9, 11);
-    assert(stepAside(Mesh{m}, A, actor, player, out, Ally) == RetreatResult::Blocked);
+    assert(std::holds_alternative<BlockedRetreat>(stepAside(Mesh{m}, A, actor, player, Ally)));
 
     f.link(0, 1);
     const Point start{5.6f, 0, 10}, end{6.95f, 0, 10};
@@ -1589,8 +1560,7 @@ void torsoMovement() {
     write(m, Move + 16, goal);
     steer(Mesh{m}, A, actor, Move + 16, 2, Ally);
     assert(distance(read(m, Move + 16), goal) == 0);
-    Point out;
-    assert(stepAside(Mesh{m}, A, player, {-0.6f, 0, 10}, out, Ally) == RetreatResult::Blocked);
+    assert(std::holds_alternative<BlockedRetreat>(stepAside(Mesh{m}, A, player, {-0.6f, 0, 10}, Ally)));
 }
 
 void rampCorner() {
@@ -2007,14 +1977,8 @@ void guards() {
 // Check the actual guest stack unwind and link register on the translated
 // continuations. No instruction bytes or game records are part of the fixture.
 void moduleReturns(const char *file) {
-    auto lib = dlopen(file, RTLD_NOW | RTLD_LOCAL);
-    assert(lib);
-    auto get = reinterpret_cast<StaticRecompGetModuleFn>(dlsym(lib, "staticrecomp_get_module"));
-    assert(get);
-    const auto *module = get();
-    assert(module && module->abi_version == STATICRECOMP_ABI_VERSION);
-    assert(module->cpu_abi_version == GXRUNTIME_CPU_ABI_VERSION && module->cpu_state_size == sizeof(CPUState));
-    assert(!std::strcmp(module->game_id, "GR8E69"));
+    const GuestModule guestModule(file);
+    const auto *module = guestModule.module;
     Fixture f;
     auto m = f.m;
     constexpr Address stop = 0x800fbd00;
@@ -2263,8 +2227,9 @@ void moduleReturns(const char *file) {
         assert(mem.word(Base + 0x4200) == Base + 0x48fc);
         assert(!mem.word(Base + 0x48fc) && cpu.gpr[1] == Stack + 32);
     }
-    dlclose(lib);
 }
+#else
+constexpr auto moduleReturns = nullptr;
 #endif
 // Assert the audit's movement guards and print the individual observations.
 void auditMovement() {
@@ -2428,100 +2393,54 @@ void triggerLayouts() {
     assert(!trigger(m, 0x817ffff8, p));
 }
 
+static void narrowPosts() {
+    for (float speed : {2.f, 3.f, 4.f})
+        for (float halfWidth : {0.50f, 0.55f, 0.60f})
+            for (float post : {0.030f, 0.059f, 0.110f})
+                narrowObstacle(speed, halfWidth, post);
+}
+
 int main(int argc, char **argv) {
-    assert(argc == 2);
-    std::string_view test(argv[1]);
-    if (test == "ai-audit")
-        auditMovement();
-    else if (test == "trigger-layouts")
-        triggerLayouts();
-    else if (test == "layout-bounds")
-        layoutBounds();
-    else if (test == "contact")
-        contact();
-    else if (test == "yield")
-        yield();
-    else if (test == "buddy-guards")
-        buddyGuards();
-    else if (test == "gunfire-attention")
-        gunfireAttention();
-    else if (test == "gunfire-guards")
-        gunfireGuards();
-    else if (test == "cover-zone")
-        coverZone();
-    else if (test == "investigation")
-        investigation();
-    else if (test == "lost-sight")
-        lostSight();
-    else if (test == "pursuit")
-        pursuit();
-    else if (test == "mounted-yield")
-        mountedYield();
-    else if (test == "aimed-landing")
-        aimedLanding();
-    else if (test == "mounted-handoff")
-        mountedHandoff();
-    else if (test == "yield-progress") {
-        yieldProgress();
-        yieldCancellation();
-        yieldInvalidTerrain();
-        yieldContact();
-    } else if (test == "mounted-chase")
-        mountedChase();
-    else if (test == "advance")
-        advance();
-    else if (test == "pursuit-guards")
-        pursuitGuards();
-    else if (test == "doorway")
-        doorway();
-    else if (test == "doorway-guards")
-        doorwayGuards();
-    else if (test == "shielded-contact")
-        shieldedContact();
-    else if (test == "follow-arrival")
-        followArrival();
-    else if (test == "follow-guards")
-        followGuards();
-    else if (test == "retreat")
-        retreat();
-    else if (test == "recovery")
-        recovery();
-    else if (test == "ground-recovery")
-        groundRecovery();
-    else if (test == "path-clearance")
-        pathClearance();
-    else if (test == "horizontal-arrival")
-        horizontalArrival();
-    else if (test == "crowd")
-        crowd();
-    else if (test == "barriers")
-        barriers();
-    else if (test == "torso-clearance")
-        torsoClearance();
-    else if (test == "torso-movement")
-        torsoMovement();
-    else if (test == "ramp")
-        rampCorner();
-    else if (test == "mirrored")
-        mirroredObstacle();
-    else if (test == "narrow-post") {
-        for (float speed : {2.f, 3.f, 4.f})
-            for (float halfWidth : {0.50f, 0.55f, 0.60f})
-                for (float post : {0.030f, 0.059f, 0.110f})
-                    narrowObstacle(speed, halfWidth, post);
-    } else if (test == "obstacle")
-        obstacle();
-    else if (test == "network-records")
-        networkRecords();
-    else if (test == "routes")
-        routes();
-    else if (test == "guards")
-        guards();
-#ifdef CHECK_GAME_MODULE
-    else
-        moduleReturns(argv[1]);
-#else
-    else
-        return 1;
-#endif
+    return runCase(argc, argv, {
+        {"ai-audit", auditMovement},
+        {"trigger-layouts", triggerLayouts},
+        {"layout-bounds", layoutBounds},
+        {"contact", contact},
+        {"yield", yield},
+        {"buddy-guards", buddyGuards},
+        {"gunfire-attention", gunfireAttention},
+        {"gunfire-guards", gunfireGuards},
+        {"cover-zone", coverZone},
+        {"investigation", investigation},
+        {"lost-sight", lostSight},
+        {"pursuit", pursuit},
+        {"mounted-yield", mountedYield},
+        {"aimed-landing", aimedLanding},
+        {"mounted-handoff", mountedHandoff},
+        {"yield-progress", [] { yieldProgress(); yieldCancellation(); yieldInvalidTerrain(); yieldContact(); }},
+        {"mounted-chase", mountedChase},
+        {"advance", advance},
+        {"pursuit-guards", pursuitGuards},
+        {"doorway", doorway},
+        {"doorway-guards", doorwayGuards},
+        {"shielded-contact", shieldedContact},
+        {"follow-arrival", followArrival},
+        {"follow-guards", followGuards},
+        {"retreat", retreat},
+        {"recovery", recovery},
+        {"ground-recovery", groundRecovery},
+        {"path-clearance", pathClearance},
+        {"horizontal-arrival", horizontalArrival},
+        {"crowd", crowd},
+        {"barriers", barriers},
+        {"torso-clearance", torsoClearance},
+        {"torso-movement", torsoMovement},
+        {"ramp", rampCorner},
+        {"mirrored", mirroredObstacle},
+        {"narrow-post", narrowPosts},
+        {"obstacle", obstacle},
+        {"network-records", networkRecords},
+        {"routes", routes},
+        {"guards", guards},
+    }, moduleReturns);
 }

@@ -22,10 +22,12 @@ template <class Point> bool intersects(Memory m, unsigned box, Point from, Point
         if (std::min(a.start, end) >= a.half + radius || std::max(a.start, end) <= -a.half - radius)
             return false;
     }
-    const auto result = shape::query(m, obj, box, frame, radius, nullptr);
-    if (result != ShapeResult::Fallback)
-        return result == ShapeResult::Hit;
-    return shape::test(frame, {-100, -100, -100, 100, 100, 100}, radius, nullptr);
+    const auto pieces = shape::parts(model(m, obj, box));
+    if (!frame.matches(pieces))
+        return shape::test(frame, {-100, -100, -100, 100, 100, 100}, radius, nullptr);
+    return std::any_of(pieces.first, pieces.first + pieces.count, [&](shape::Piece piece) {
+        return shape::test(frame, piece, radius, nullptr);
+    });
 }
 } // namespace detail
 

@@ -1,40 +1,15 @@
 """Read-only collision queries on a small, synthetic streamed compartment."""
 
-from pathlib import Path
-import subprocess
-import tempfile
-import unittest
+from tests.native_fixture import NativeFixture, case
 
 
-class SceneryTests(unittest.TestCase):
-    @classmethod
-    def setUpClass(cls):
-        temp = tempfile.TemporaryDirectory()
-        cls.addClassCleanup(temp.cleanup)
-        cls.exe = Path(temp.name) / "scenery"
-        source = Path(__file__).with_name("scenery.cpp")
-        subprocess.run(
-            ["c++", "-std=c++17", "-Wall", "-Wextra", "-Werror", source, "-o", cls.exe],
-            check=True,
-        )
+class SceneryTests(NativeFixture):
+    source = "scenery.cpp"
 
-    def test_full_sweep_corner_grazing_and_escape(self):
-        subprocess.run([self.exe, "path"], check=True)
-
-    def test_raised_geometry_and_pass_through_materials(self):
-        subprocess.run([self.exe, "pose"], check=True)
-
-    def test_clipped_muzzles_in_both_directions_and_clear_openings(self):
-        subprocess.run([self.exe, "muzzle"], check=True)
-
-    def test_oblique_fire_through_shared_triangle_edges(self):
-        subprocess.run([self.exe, "oblique"], check=True)
-
-    def test_bullet_materials_and_incomplete_compartments(self):
-        subprocess.run([self.exe, "bullet-materials"], check=True)
-
-    def test_surface_stride_and_trailing_group_bounds(self):
-        subprocess.run([self.exe, "limits"], check=True)
-
-    def test_streaming_boundaries_and_invalid_records(self):
-        subprocess.run([self.exe, "hierarchy"], check=True)
+    test_full_sweep_corner_grazing_and_escape = case("path")
+    test_raised_geometry_and_pass_through_materials = case("pose")
+    test_clipped_muzzles_in_both_directions_and_clear_openings = case("muzzle")
+    test_oblique_fire_through_shared_triangle_edges = case("oblique")
+    test_bullet_materials_and_incomplete_compartments = case("bullet-materials")
+    test_surface_stride_and_trailing_group_bounds = case("limits")
+    test_streaming_boundaries_and_invalid_records = case("hierarchy")

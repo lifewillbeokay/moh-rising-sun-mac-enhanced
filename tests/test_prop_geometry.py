@@ -1,38 +1,17 @@
 """Use synthetic guest memory to exercise Enhanced prop collision checks."""
 
-from pathlib import Path
 import subprocess
-import tempfile
-import unittest
+
+from tests.native_fixture import NativeFixture, build, case
 
 
-class PropContactTests(unittest.TestCase):
-    def run_fixture(self, name, *extra, args=()):
-        with tempfile.TemporaryDirectory() as folder:
-            exe = Path(folder) / name
-            source = Path(__file__).with_name(f"{name}.cpp")
-            subprocess.run(
-                ["c++", "-std=c++17", "-Wall", "-Wextra", "-Werror", *extra, source, "-o", exe],
-                check=True,
-            )
-            subprocess.run([exe, *args], check=True)
+class PropContactTests(NativeFixture):
+    source = "prop_projectiles.cpp"
 
-    def test_triangle_reader_and_excluded_scripts(self):
-        self.run_fixture("prop_geometry")
+    def test_triangle_reader_and_excluded_scripts(self) -> None:
+        binary = self.exe.with_name("prop_geometry")
+        build(binary, "prop_geometry.cpp")
+        subprocess.run([binary], check=True)
 
-    def test_projectile_contacts_and_fallback(self):
-        self.run_fixture("prop_projectiles")
-
-    def test_translated_scene_depth_order_and_gap_continuation(self):
-        build = Path(__file__).resolve().parents[1] / ".build"
-        module = build / "module/gGR8E69_recomp.dylib"
-        if not module.is_file():
-            self.skipTest("Build the game module to exercise the original collision routines")
-        core = build / "deps/ModernGekko/vendor/dolphin"
-        self.run_fixture(
-            "prop_projectiles",
-            "-DCHECK_GAME_MODULE",
-            "-I", core / "Source/Core/Core/PowerPC/StaticRecomp",
-            "-I", core / "GXRuntime/include",
-            args=(module,),
-        )
+    test_projectile_contacts_and_fallback = case()
+    test_translated_scene_depth_order_and_gap_continuation = NativeFixture.check_module

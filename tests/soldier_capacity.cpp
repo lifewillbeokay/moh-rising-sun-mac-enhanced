@@ -1,4 +1,5 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
+#include "GameFixture.hpp"
 #include "../runtime/SoldierCapacity.hpp"
 #include "../runtime/Dispatch.hpp"
 #include <cassert>
@@ -18,28 +19,15 @@ constexpr Address Stack = 0x81600000, Profile = 0x80020000, Arena = 0x80700000;
 constexpr Address Storage = 0x80800000, Nodes = 0x80570000;
 constexpr unsigned Used = 309248, ArenaBytes = 309360;
 constexpr Address Base = Arena + Used - 63424;
-struct Guest {
-    unsigned char *ram;
-    unsigned ram_size, pc{}, lr{}, gpr[32]{}, exception{};
-};
 
-struct Fixture {
-    std::vector<unsigned char> ram = std::vector<unsigned char>(0x1800000);
-    Memory m{ram.data()};
-    Session session;
-    Guest cpu{ram.data(), 0x1800000};
-
-    Fixture() {
-        play::session = &session;
-        m.putWord(player::PlayerCount, 1);
+struct Fixture : GameFixture {
+    Fixture() : GameFixture(0, 0, Stack) {
         m.putWord(player::GameSettings, Profile);
         m.putWord(Profile + offsetof(player::ProfilePrefix, save.mission), 0x01071072);
         m.putWord(FactoryCall - 4, 0x4bfff8dd);
         m.putWord(0x800ef880, 0x3920000f);
         m.putWord(ReserveCall - 4, 0x480b8e75);
-        cpu.gpr[1] = Stack;
     }
-    ~Fixture() { play::session = nullptr; }
 
     void call(Address pc, Address lr) {
         assert(boundary(pc));
@@ -213,11 +201,10 @@ void partial() {
 }
 
 int main(int argc, char **argv) {
-    assert(argc == 2);
-    const std::string_view test = argv[1];
-    if (test == "cold") cold();
-    else if (test == "restores") restores();
-    else if (test == "guards") guards();
-    else if (test == "partial") partial();
-    else return 1;
+    return runCase(argc, argv, {
+        {"cold", cold},
+        {"restores", restores},
+        {"guards", guards},
+        {"partial", partial},
+    });
 }

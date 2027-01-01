@@ -5,8 +5,7 @@
 #include <cassert>
 #include <vector>
 #ifdef CHECK_GAME_MODULE
-#include "StaticRecompABI.h"
-#include <dlfcn.h>
+#include "GuestModule.hpp"
 #endif
 
 namespace {
@@ -181,14 +180,8 @@ int main() {
 // original destructor's ownership of contacts after a rejected collision.
 int main(int argc, char **argv) {
     assert(argc == 2);
-    auto lib = dlopen(argv[1], RTLD_NOW | RTLD_LOCAL);
-    assert(lib);
-    auto get = reinterpret_cast<StaticRecompGetModuleFn>(dlsym(lib, "staticrecomp_get_module"));
-    assert(get);
-    const auto *module = get();
-    assert(module && module->abi_version == STATICRECOMP_ABI_VERSION &&
-           module->cpu_abi_version == GXRUNTIME_CPU_ABI_VERSION &&
-           module->cpu_state_size == sizeof(CPUState) && !std::strcmp(module->game_id, "GR8E69"));
+    const GuestModule guestModule(argv[1]);
+    const auto *module = guestModule.module;
     for (bool player : {false, true})
         for (bool reversed : {false, true})
             for (bool gap : {false, true}) {
@@ -252,6 +245,5 @@ int main(int argc, char **argv) {
                 assert(c.pc == End && !m.word(Pair + 32));
                 assert(m.word(0x80330b04) == Hit && !m.word(0x80330b0c));
             }
-    dlclose(lib);
 }
 #endif

@@ -145,8 +145,7 @@ inline constexpr unsigned SoldierFlashReturn = 0x800bd934;
 
 template <class Guest> inline bool muzzleFlash(Guest &cpu) {
     if (cpu.lr != FlashReturn || cpu.pc != FlashRandom || cpu.fpr[29] != 1 ||
-        !play::session || !play::session->native60Active || !play::session->single ||
-        !cpu.ram || cpu.ram_size < 0x01800000 || cpu.exception || cpu.host_call)
+        !play::nativeFrame(cpu) || !play::session->single)
         return false;
     play::Memory m{cpu.ram};
     const auto gun = cpu.gpr[31], player = m.player();
@@ -202,8 +201,6 @@ template <class Guest> inline bool muzzleFlash(Guest &cpu) {
     clock.held = true;
     cpu.fpr[29] = 0;
     cpu.fpr[1] = angle;
-    cpu.pc = cpu.lr;
-    --cpu.downcount;
-    return true;
+    return play::skipCall(cpu);
 }
 } // namespace enhanced::native60

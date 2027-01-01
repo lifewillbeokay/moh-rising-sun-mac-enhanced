@@ -54,80 +54,16 @@ function(classic_idle)
         message(FATAL_ERROR "RecompCore dispatch setup not found")
     endif()
     set(needle "m_module->dispatch(&m_guest, linked_dispatch_address);")
-    string(REPLACE "${needle}" [=[if (enhanced::eagl::staticMaterial(linked_dispatch_address) &&
-              enhanced::dispatch::active && !lockstep_enabled && !m_has_rel_modules &&
-              !m_direct_boundary_enabled && !m_guest.host_call && !IsDebuggingEnabled() &&
-              !ppc.m_enable_dcache && !ppc.Exceptions)
-            enhanced::eagl::captureStatic(m_guest);
-          if (enhanced::soldiers::boundary(linked_dispatch_address) &&
-              !lockstep_enabled && !m_has_rel_modules && !m_direct_boundary_enabled &&
-              !IsDebuggingEnabled() && !ppc.m_enable_dcache && !ppc.Exceptions && !m_guest.host_call)
-            enhanced::soldiers::prepare(m_guest);
-          if (enhanced::audio::gunfire::boundary(linked_dispatch_address) &&
-              !lockstep_enabled && !m_has_rel_modules && !m_direct_boundary_enabled &&
-              !IsDebuggingEnabled() && !ppc.m_enable_dcache && !ppc.Exceptions && !m_guest.host_call &&
-              m_guest.ram && m_guest.ram_size >= 0x1800000 && !m_guest.exception)
-            enhanced::audio::gunfire::observe({m_guest.ram}, linked_dispatch_address, m_guest.lr,
-                m_guest.gpr[1], m_guest.gpr[3], m_guest.gpr[4], m_guest.gpr[29]);
-          if (enhanced::prop_projectiles::boundary(linked_dispatch_address) &&
-              !lockstep_enabled && !m_has_rel_modules && !m_direct_boundary_enabled &&
-              !IsDebuggingEnabled() && !ppc.m_enable_dcache && !ppc.Exceptions && !m_guest.host_call)
-          {
-            static_assert(enhanced::props::MovementCheck == enhanced::prop_projectiles::Tested);
-            enhanced::prop_projectiles::intercept(m_guest);
-            enhanced::props::refineMovement(m_guest);
-          }
-          if (enhanced::movie::boundary(linked_dispatch_address) &&
-              !lockstep_enabled && !m_has_rel_modules && !m_direct_boundary_enabled &&
-              !IsDebuggingEnabled() && !ppc.m_enable_dcache && !ppc.Exceptions)
-            enhanced::movie::correct(m_guest);
-          if (!(!lockstep_enabled && !m_has_rel_modules &&
-                !m_direct_boundary_enabled && enhanced::interrupts::handle(m_guest)) &&
-              !(enhanced::native60::boundary(linked_dispatch_address) && !lockstep_enabled &&
-                !m_has_rel_modules && !m_direct_boundary_enabled && !IsDebuggingEnabled() &&
-                !ppc.m_enable_dcache && !ppc.Exceptions && !m_guest.host_call &&
-                enhanced::native60::intercept(m_guest)) &&
-              !(enhanced::native::candidate(linked_dispatch_address) && !lockstep_enabled &&
-                !m_has_rel_modules && !m_direct_boundary_enabled && !IsDebuggingEnabled() &&
-                !ppc.m_enable_dcache && !ppc.Exceptions && enhanced::native::handle(m_guest)) &&
-              !(enhanced::scoring::boundary(linked_dispatch_address) &&
-                !lockstep_enabled && !m_has_rel_modules && !m_direct_boundary_enabled &&
-                !m_guest.host_call && enhanced::scoring::intercept(m_guest)) &&
-              !(enhanced::progression::boundary(linked_dispatch_address) &&
-                !lockstep_enabled && !m_has_rel_modules && !m_direct_boundary_enabled &&
-                !IsDebuggingEnabled() && !ppc.m_enable_dcache && !ppc.Exceptions &&
-                !m_guest.host_call && enhanced::progression::intercept(m_guest)) &&
-              !(enhanced::behavior::boundary(linked_dispatch_address) &&
-                !lockstep_enabled && !m_has_rel_modules && !m_direct_boundary_enabled &&
-                !m_guest.host_call && enhanced::behavior::intercept(m_guest)) &&
-              !(enhanced::probes::boundary(linked_dispatch_address) &&
-                !lockstep_enabled && !m_has_rel_modules && !m_direct_boundary_enabled &&
-                !IsDebuggingEnabled() && !ppc.m_enable_dcache && !ppc.Exceptions &&
-                !m_guest.host_call && enhanced::probes::intercept(m_guest)) &&
-              !(enhanced::cover::boundary(linked_dispatch_address) &&
-                !lockstep_enabled && !m_has_rel_modules && !m_direct_boundary_enabled &&
-                !IsDebuggingEnabled() && !ppc.m_enable_dcache && !ppc.Exceptions &&
-                !m_guest.host_call && enhanced::cover::intercept(m_guest)) &&
-              !(enhanced::companions::boundary(linked_dispatch_address) &&
-                !lockstep_enabled && !m_has_rel_modules && !m_direct_boundary_enabled &&
-                !IsDebuggingEnabled() && !ppc.m_enable_dcache && !ppc.Exceptions &&
-                !m_guest.host_call && enhanced::companions::intercept(m_guest)) &&
-              !(enhanced::navigation::boundary(linked_dispatch_address) &&
-                !lockstep_enabled && !m_has_rel_modules && !m_direct_boundary_enabled &&
-                !m_guest.host_call && enhanced::navigation::intercept(m_guest)) &&
-              !((linked_dispatch_address == 0x800b0a70 ||
-                linked_dispatch_address == 0x8012c4dc ||
-                linked_dispatch_address == 0x80174930 ||
-                linked_dispatch_address == 0x80175944) &&
-               !lockstep_enabled && !m_guest.host_call && !m_has_rel_modules &&
-               enhanced::play::intercept(m_guest)))
+    string(REPLACE "${needle}" [=[if (lockstep_enabled || m_has_rel_modules ||
+              !enhanced::interceptLinked(m_guest, linked_dispatch_address, m_direct_boundary_enabled,
+                  [&] { return !ppc.m_enable_dcache && !ppc.Exceptions && !IsDebuggingEnabled(); }))
             m_module->dispatch(&m_guest, linked_dispatch_address);]=] hooked "${routed}")
     if(hooked STREQUAL routed)
         message(FATAL_ERROR "GR8E69 dispatch boundary missing")
     endif()
     include("${CMAKE_CURRENT_FUNCTION_LIST_DIR}/Dispatch.cmake")
     set(overlay "${CMAKE_BINARY_DIR}/classic_run.cpp")
-    file(CONFIGURE OUTPUT "${overlay}" CONTENT "#include \"Worker.hpp\"\n#include \"Dispatch.hpp\"\n#include \"Interrupts.hpp\"\n#include \"Native60.hpp\"\n#include \"Native.hpp\"\n#include \"Navigation.hpp\"\n#include \"Behavior.hpp\"\n#include \"Progression.hpp\"\n#include \"Companions.hpp\"\n#include \"CollisionProbes.hpp\"\n#include \"PropProjectiles.hpp\"\n#include \"PropMovement.hpp\"\n#include \"CoverClearance.hpp\"\n#include \"Scoring.hpp\"\n#include \"SoldierCapacity.hpp\"\n#include \"Gunfire.hpp\"\n#include \"MovieClock.hpp\"\n#include \"Eagl.hpp\"\n@hooked@" @ONLY)
+    file(CONFIGURE OUTPUT "${overlay}" CONTENT "#include \"Worker.hpp\"\n#include \"Linked.hpp\"\n@hooked@" @ONLY)
     set_source_files_properties("${src}" TARGET_DIRECTORY core PROPERTIES HEADER_FILE_ONLY TRUE)
     set_source_files_properties("${overlay}" TARGET_DIRECTORY core PROPERTIES
         INCLUDE_DIRECTORIES "${CMAKE_CURRENT_FUNCTION_LIST_DIR}/../runtime")

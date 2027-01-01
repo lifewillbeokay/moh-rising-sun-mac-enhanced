@@ -15,6 +15,10 @@ ROOT = Path(__file__).resolve().parents[1]
 
 
 class DiscTests(unittest.TestCase):
+    def test_missing_first_disc(self):
+        with tempfile.TemporaryDirectory() as tmp, self.assertRaisesRegex(ValueError, "Missing Disc 1"):
+            prepare.prepare([], Path(tmp))
+
     @staticmethod
     def image(number=1):
         raw = bytearray(0x3000)

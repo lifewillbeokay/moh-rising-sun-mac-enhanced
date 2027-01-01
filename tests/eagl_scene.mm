@@ -202,7 +202,7 @@ static void native60Blur(unsigned samples, bool trueColor, Bytes ram) {
         assert(s.historyCopies == bool(blur.texture) && s.historyBlends == blend);
         const auto target = verify ? w : actual;
         assert(session.fittedWidth == (target == w ? 0 : target));
-        assert(scene->rasterSamples[slot].width == target);
+        assert(scene->slots[slot].raster.width == target);
         assert(scene->output.width == w && scene->output.height == h);
         if (target != w) {
             assert(scene->fitted.resolve.width == target &&

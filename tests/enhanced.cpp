@@ -152,14 +152,17 @@ void testInputPresets() {
 void testOptions() {
     Options menu;
     Input in;
-    menu.mode = Listening;
+    menu.mode = Listening{};
     assert(!menu.assign(in, DefaultBindings[B]));
-    assert(menu.mode == Conflict && menu.occupied == B && in.bindings == DefaultBindings);
+    assert(menu.collision() && menu.collision()->occupied == B && in.bindings == DefaultBindings);
     menu.cancel();
     assert(in.bindings == DefaultBindings);
+    assert(menu.browsing() && !menu.choice() && !menu.collision());
+    assert(!menu.assign(in, DefaultBindings[X]));
     assert(!menu.assign(in, DefaultBindings[B]));
+    assert(menu.collision()->occupied == B && in.bindings == DefaultBindings);
     menu.move(1);
-    assert(menu.assign(in, menu.pending));
+    assert(menu.assign(in, menu.collision()->pending));
     assert(in.bindings[A] == DefaultBindings[B] && in.bindings[B] == Unbound);
     assert(menu.assign(in, Unbound) && in.bindings[B] == Unbound);
     menu.row = Forward;
@@ -174,7 +177,7 @@ void testOptions() {
     assert(in.poll(2).buttons[A]);
     menu.row = B;
     assert(!menu.assign(in, mouseCode(4)));
-    assert(menu.assign(in, menu.pending));
+    assert(menu.assign(in, menu.collision()->pending));
     assert(in.bindings[A] == Unbound && in.bindings[B] == mouseCode(4));
     menu.restore(in);
     assert(in.bindings == DefaultBindings);
@@ -430,11 +433,11 @@ void testCombinedBindings() {
     // Swap a key and a mouse button without aliasing key code 0 (A).
     menu.row = StrafeLeft;
     assert(menu.binding(in) == 0);
-    assert(!menu.assign(in, mouseCode(0)) && menu.occupied == RightTrigger);
+    assert(!menu.assign(in, mouseCode(0)) && menu.collision()->occupied == RightTrigger);
     menu.cancel();
     assert(in.bindings == DefaultBindings);
     assert(!menu.assign(in, mouseCode(0)));
-    assert(menu.assign(in, menu.pending));
+    assert(menu.assign(in, menu.collision()->pending));
     assert(in.bindings[RightTrigger] == 0 && menu.binding(in) == mouseCode(0));
     in.held[0] = true;
     assert(in.poll(5).buttons[RightTrigger] && !in.poll(5).x);
@@ -442,8 +445,8 @@ void testCombinedBindings() {
     in.clicks[0] = true;
     assert(!in.poll(6).buttons[RightTrigger] && in.poll(6).x < 0);
     assert(menu.assign(in, Unbound) && !in.poll(7).x);
-    assert(!menu.assign(in, 0) && menu.occupied == RightTrigger);
-    assert(menu.assign(in, menu.pending));
+    assert(!menu.assign(in, 0) && menu.collision()->occupied == RightTrigger);
+    assert(menu.assign(in, menu.collision()->pending));
     assert(in.bindings[RightTrigger] == Unbound && menu.binding(in) == 0);
 
     // All actions can accept either device. Settings rows are never bindings.
@@ -662,10 +665,10 @@ void testPauseAndOptions() {
     Input in;
     menu.select(Saves);
     assert(menu.rows() == 2 * (saves::Slots + 1) && !menu.assign(in, 1));
-    menu.mode = ConfirmSave;
-    menu.choice = 1;
+    menu.mode = Confirmation{Confirmation::Overwrite};
+    assert(menu.confirmation()->secondary);
     menu.move(-1);
-    assert(menu.choice == 0);
+    assert(!menu.confirmation()->secondary);
     menu.select(KeyboardMouse);
     in.native = true;
     in.zoom = 0.25;
@@ -1382,7 +1385,7 @@ void testControllerCapture() {
     options.select(Controller);
     assert(options.rows() == Buttons + 5);
     Input in;
-    options.mode = Listening;
+    options.mode = Listening{};
     options.loseFocus();
     options.loseFocus();
     assert(options.capturingPad());
@@ -1397,11 +1400,11 @@ void testControllerCapture() {
     assert(!gate.waiting());
     west.buttons[X] = 1;
     gate.filter(west, back, in.deadzone);
-    assert(west.buttons[X] && !options.assign(in, X) && options.mode == Conflict);
+    assert(west.buttons[X] && !options.assign(in, X) && options.collision());
     options.loseFocus();
-    assert(options.mode == Browse && in.mapping == DefaultPad);
-    options.mode = Listening;
-    assert(!options.assign(in, X) && options.assign(in, options.pending));
+    assert(options.browsing() && in.mapping == DefaultPad);
+    options.mode = Listening{};
+    assert(!options.assign(in, X) && options.assign(in, options.collision()->pending));
     in.physical = west;
     assert(in.poll(1).buttons[A] && !in.poll(2).buttons[X]);
     options.row = Options::RumbleStrength;
@@ -1415,9 +1418,9 @@ void testControllerCapture() {
     assert(in.mapping == DefaultPad && in.lookGain == 1 && in.sensitivity == 0.75);
     assert(in.rumbleStrength == 50);
     options.select(KeyboardMouse);
-    options.mode = Listening;
+    options.mode = Listening{};
     options.loseFocus();
-    assert(options.mode == Browse);
+    assert(options.browsing());
 }
 
 void testLookGain() {

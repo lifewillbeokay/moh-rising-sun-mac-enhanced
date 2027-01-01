@@ -15,3 +15,16 @@ DOL is an optional read-only input.
   available. Document which scenes and inputs were actually exercised.
 - Before pushing, inspect the staged diff and run `python3 scripts/check_tree.py`.
   Never upload an app bundle, module, dump or a test directory.
+
+## Reviewing changes
+
+- Keep each decision in one place. Use a table for repeated data and a tagged
+  union when only some states carry data. Keep simple two-way switches simple.
+- Keep guest layout, bounds and lifetime checks explicit. Compare replay traces
+  when changing dispatch order, collision or timing. Preserve named test cases.
+- For Python, run `ruff check --select F,B scripts tests` and
+  `pyright --pythonversion 3.10 scripts tests`. Type shared inputs and results.
+- For C++ and Objective-C++, use clang-tidy's `bugprone-branch-clone`,
+  `bugprone-use-after-move` and `readability-function-cognitive-complexity`
+  to guide review. Inspect functions over 25 for repeated decisions. Avoid
+  suppressions, thin wrappers and compressed formatting to meet a metric.

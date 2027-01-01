@@ -179,11 +179,10 @@ template <class Guest> bool blockedHit(Guest &cpu, Memory m) {
 }
 
 template <class Guest> bool intercept(Guest &cpu) {
-    if (!enabled || !play::session || !play::session->logical || !cpu.ram ||
-        cpu.ram_size < 0x1800000 || cpu.exception)
+    if (!enabled || !play::logicalFrame(cpu))
         return false;
     Memory m{cpu.ram};
-    if (m.player() && !m.word(layout::player::Multiplayer)) {
+    if (m.soloPlayer()) {
         if (cpu.pc == Query)
             lowerRay(cpu, m);
         else if (cpu.pc == Visited)

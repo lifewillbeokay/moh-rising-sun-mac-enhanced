@@ -4,10 +4,11 @@
 import argparse
 import json
 import os
-from pathlib import Path
 import re
 import subprocess
 import tempfile
+from itertools import pairwise
+from pathlib import Path
 
 ROOT = Path(__file__).resolve().parents[1]
 DEFAULT_SCALE = 3
@@ -247,7 +248,7 @@ def measure_speed(log):
     if not blocks or max(map(duration, blocks)) < 30:
         raise ValueError("Need at least 30 consecutive seconds of unpaused gameplay")
     rows = max(blocks, key=duration)
-    for a, b in zip(rows, rows[1:]):
+    for a, b in pairwise(rows):
         if not 0 < b["us"] - a["us"] <= 2_500_000 or b["ticks"] <= a["ticks"]:
             raise ValueError("Discontinuous clock samples")
 
@@ -329,8 +330,7 @@ def measure_deck(log, scale, static_only=False, original_budget=False, wide_samp
             display = dict(re.findall(r"(wide|ratio|samples)=(\d+)\b", line))
         if line.startswith("[probe] "):
             row = {k: int(v) for k, v in re.findall(r"(\w+)=(\d+)\b", line)}
-            row["width"], row["budget"], row["display"], row["gx"] = width, budget, display, gx
-            rows.append(row)
+            rows.append({**row, "width": width, "budget": budget, "display": display, "gx": gx})
             width = budget = display = gx = None
     # The first VI after a restore can see either the saved update or the
     # next one. Keep the measurement endpoints identical in both cases.
@@ -370,12 +370,12 @@ def measure_deck(log, scale, static_only=False, original_budget=False, wide_samp
     # guest time even when catch-up hides them in the host frame counter.
     late_updates = 0
     rates = []
-    for a, b in zip(rows, rows[1:]):
+    for a, b in pairwise(rows):
         if b["us"] <= a["us"] or b["ticks"] <= a["ticks"] or b["frames"] < a["frames"]:
             raise ValueError("Discontinuous deck timing")
         if (b["ticks"] - a["ticks"]) * 24 > first["hz"]:  # > 41.67 ms
             late_updates += 1
-    for a, b in zip(rows, rows[150:]):
+    for a, b in zip(rows, rows[150:], strict=False):
         seconds = (b["us"] - a["us"]) / 1e6
         rates.extend((150 / seconds, (b["frames"] - a["frames"]) / seconds))
     return dict(
@@ -420,8 +420,8 @@ def require_enhanced(log, metrics, scale):
     if not any(r["counter"] == 0 and r["width"] == alternate * 640 for r in samples.values()):
         raise ValueError("No live render scale / FPS menu change")
     times = re.findall(r"^\[probe\] t=(\d+) .*?mission=1 ", log, re.MULTILINE)
-    play = [samples.get(int(t)) for t in times]
-    if not play or any(not r or r["width"] != scale * 640 or r["counter"] != 1 for r in play):
+    play = [samples.get(int(t), {}) for t in times]
+    if not play or any(r.get("width") != scale * 640 or r["counter"] != 1 for r in play):
         raise ValueError("Expected fixed render scale and FPS counter during gameplay")
     readings = [r["fps10"] for r in play]
     if sum(280 <= n <= 320 for n in readings) < len(readings) * 0.85:
@@ -432,7 +432,30 @@ def require_enhanced(log, metrics, scale):
         raise ValueError(f"Missing keyboard, mouse or gamepad input (mask {play[-1]['input']})")
 
 
-def main():
+def environment(args: argparse.Namespace, session: Path) -> dict[str, str]:
+    """Replace all scenario switches, including stale flags from a previous run."""
+    fresh = args.benchmark or args.baseline
+    flags = {
+        "PRESS": args.press or fresh, "MENU_TEST": args.check_pointer, "BENCH": fresh or bool(args.deck_state),
+        "LAYOUT_TEST": args.check_layout, "WALK": fresh, "BASELINE": args.baseline,
+        "FEATURE_TEST": args.features, "WIDE": args.wide, "16_9": args.widescreen,
+        "ORIGINAL_BUDGET": args.original_budget, "STATIC_ONLY": args.static_only, "FILTER_MEDIA": args.filter_media,
+    }
+    clear = {"PERFORMANCE", "PROFILE", "PROFILE_END", "SECOND_DISC", "ACTION_START", "DECK_STATE", "SCALE"}
+    env = dict(os.environ, STATICRECOMP_DISPATCH_SAMPLES="1", RISING_SUN_TEST_DIR=str(session))
+    for name in clear | flags.keys():
+        env.pop("RISING_SUN_" + name, None)
+    env.update(("RISING_SUN_" + name, "1") for name, enabled in flags.items() if enabled)
+    if args.check_layout:
+        env.update(RISING_SUN_EAGL="direct", RISING_SUN_OFFSCREEN="1", RISING_SUN_PRESENTATION="3")
+    if args.scale:
+        env["RISING_SUN_SCALE"] = str(args.scale)
+    if args.deck_state:
+        env["RISING_SUN_DECK_STATE"] = str(args.deck_state.resolve())
+    return env
+
+
+def main() -> None:
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--seconds", type=int, default=180)
     parser.add_argument("--check-pointer", action="store_true",
@@ -472,8 +495,8 @@ def main():
         parser.error("Allow at least six seconds for a capture")
     if not args.classic and not args.enhanced:
         args.enhanced = not (args.press or args.baseline)
-    if args.check_layout and not (args.enhanced and (args.features or (args.benchmark and not args.deck_state))):
-        parser.error("--check-layout requires an Enhanced fresh benchmark or --features run")
+    if (args.check_layout or args.check_pointer) and not (args.enhanced and (args.features or args.benchmark)):
+        parser.error("--check-layout and --check-pointer require a fresh Enhanced benchmark or --features")
     if args.filter_media and not args.benchmark:
         parser.error("--filter-media requires a fresh --benchmark")
     if args.scale and not args.enhanced:
@@ -488,9 +511,6 @@ def main():
         parser.error("--features requires --deck-state and at least 39 seconds on Enhanced")
     if args.static_only and not args.deck_state:
         parser.error("--static-only requires --deck-state")
-    if args.check_pointer and not (args.enhanced and (args.features or
-                                                     (args.benchmark and not args.deck_state))):
-        parser.error("--check-pointer requires a fresh Enhanced benchmark or --features")
     if args.enhanced and (args.press or args.baseline):
         parser.error("Use --benchmark for Enhanced input and display validation")
     name = "Enhanced" if args.enhanced else "Classic"
@@ -498,57 +518,8 @@ def main():
     paths = json.loads((ROOT / ".build/discs.json").read_text())
     session = Path(tempfile.mkdtemp(prefix="boot-", dir=ROOT / ".build"))
     print("Test directory", session, flush=True)
-    env = dict(os.environ, STATICRECOMP_DISPATCH_SAMPLES="1", RISING_SUN_TEST_DIR=str(session))
+    env = environment(args, session)
     bench = args.benchmark or args.baseline or bool(args.deck_state)
-    for variable in (
-        "RISING_SUN_PRESS",
-        "RISING_SUN_MENU_TEST",
-        "RISING_SUN_BENCH",
-        "RISING_SUN_LAYOUT_TEST",
-        "RISING_SUN_WALK",
-        "RISING_SUN_BASELINE",
-        "RISING_SUN_DECK_STATE",
-        "RISING_SUN_STATIC_ONLY",
-        "RISING_SUN_FEATURE_TEST",
-        "RISING_SUN_WIDE",
-        "RISING_SUN_16_9",
-        "RISING_SUN_ORIGINAL_BUDGET",
-        "RISING_SUN_PERFORMANCE",
-        "RISING_SUN_FILTER_MEDIA",
-        "RISING_SUN_PROFILE",
-        "RISING_SUN_PROFILE_END",
-        "RISING_SUN_SECOND_DISC",
-        "RISING_SUN_ACTION_START",
-    ):
-        env.pop(variable, None)
-    env.pop("RISING_SUN_SCALE", None)
-    if args.check_pointer:
-        env["RISING_SUN_MENU_TEST"] = "1"
-    if args.check_layout:
-        env.update(RISING_SUN_LAYOUT_TEST="1", RISING_SUN_EAGL="direct",
-                   RISING_SUN_OFFSCREEN="1", RISING_SUN_PRESENTATION="3")
-    if args.filter_media:
-        env["RISING_SUN_FILTER_MEDIA"] = "1"
-    if args.scale:
-        env["RISING_SUN_SCALE"] = str(args.scale)
-    if args.deck_state:
-        env.update(RISING_SUN_BENCH="1", RISING_SUN_DECK_STATE=str(args.deck_state.resolve()))
-        if args.wide:
-            env["RISING_SUN_WIDE"] = "1"
-        if args.widescreen:
-            env["RISING_SUN_16_9"] = "1"
-        if args.original_budget:
-            env["RISING_SUN_ORIGINAL_BUDGET"] = "1"
-        if args.features:
-            env["RISING_SUN_FEATURE_TEST"] = "1"
-        if args.static_only:
-            env["RISING_SUN_STATIC_ONLY"] = "1"
-    elif args.press or bench:
-        env["RISING_SUN_PRESS"] = "1"
-    if bench and not args.deck_state:
-        env.update(RISING_SUN_BENCH="1", RISING_SUN_WALK="1")
-    if args.baseline:
-        env["RISING_SUN_BASELINE"] = "1"
     log = session / "boot.log"
     with log.open("w") as stream:
         result = subprocess.run(

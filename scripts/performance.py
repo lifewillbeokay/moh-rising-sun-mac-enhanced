@@ -6,11 +6,13 @@ import hashlib
 import json
 import math
 import os
-from pathlib import Path
 import re
 import shutil
 import subprocess
 import tempfile
+from itertools import pairwise
+from pathlib import Path
+from typing import TypedDict
 
 if __package__:
     from . import smoke
@@ -31,7 +33,21 @@ MISSIONS = (
 )
 
 
-def digest(path):
+class Window(TypedDict):
+    start: int
+    end: int
+
+
+class Checkpoint(Window):
+    name: str
+    mission: int
+    disc: int
+    input: str
+    settings: dict[str, int]
+    sha256: str
+
+
+def digest(path: Path) -> str:
     h = hashlib.sha256()
     with path.open("rb") as f:
         for block in iter(lambda: f.read(1 << 20), b""):
@@ -74,7 +90,7 @@ def register(folder, state, case):
             shutil.copyfileobj(source, f)
     if digest(copy) != hashed:
         raise ValueError("State changed during import or stored copy is damaged")
-    case = dict(case, sha256=hashed, settings=SETTINGS)
+    case = {**case, "sha256": hashed, "settings": SETTINGS}
     if discover:
         with tempfile.TemporaryDirectory(dir=folder) as tmp:
             log = launch(case, Path(tmp), BINARY, copy, discover=True)
@@ -85,7 +101,7 @@ def register(folder, state, case):
     return case
 
 
-def library(folder, names):
+def library(folder: Path, names) -> list[Checkpoint]:
     cases = []
     for path in sorted(folder.glob("*.json")):
         case = json.loads(path.read_text())
@@ -103,19 +119,20 @@ def library(folder, names):
     return cases
 
 
-def records(log, tag, case):
-    rows = []
-    # Stats use both endpoints. A frame's timing describes the interval ending
-    # at that frame, so exclude the interval preceding the baseline.
+def rows(log: str, tag: str) -> list[dict[str, int]]:
+    """Extract signed counters from the tagged telemetry stream."""
+    return [{k: int(v) for k, v in re.findall(r"(\w+)=(-?\d+)\b", line)}
+            for line in log.splitlines() if line.startswith(f"[{tag}] ")]
+
+
+def records(log: str, tag: str, case) -> list[dict[str, int]]:
+    # A timing sample describes the interval ending at this update. Other
+    # counters include the baseline itself.
     first = case["start"] + (tag == "timing")
-    for line in log.splitlines():
-        if line.startswith("[" + tag + "] "):
-            row = {k: int(v) for k, v in re.findall(r"(\w+)=(-?\d+)\b", line)}
-            if first <= row["update"] <= case["end"]:
-                rows.append(row)
-    if [r["update"] for r in rows] != list(range(first, case["end"] + 1)):
+    selected = [r for r in rows(log, tag) if first <= r["update"] <= case["end"]]
+    if [r["update"] for r in selected] != list(range(first, case["end"] + 1)):
         raise ValueError(f"Missing or discontinuous {tag} evidence")
-    return rows
+    return selected
 
 
 def check_fire(game, actors):
@@ -134,10 +151,11 @@ def check_fire(game, actors):
 
 def measure(log, case):
     settings = case.get("settings", SETTINGS)
-    values = smoke.measure_deck(log, settings["scale"], wide_samples=settings["samples"],
-                                original_budget=settings["budget"] == 100,
-                                performance=settings["budget"] == smoke.PERFORMANCE_CPU,
-                                window=(case["start"], case["end"]))
+    deck = smoke.measure_deck(log, settings["scale"], wide_samples=settings["samples"],
+                              original_budget=settings["budget"] == 100,
+                              performance=settings["budget"] == smoke.PERFORMANCE_CPU,
+                              window=(case["start"], case["end"]))
+    values: dict[str, float] = {}
     game, frames = (records(log, tag, case) for tag in ("scenario", "timing"))
     for row in game:
         if (row["fov"] != settings["fov"] or row["map"] != 1
@@ -146,15 +164,16 @@ def measure(log, case):
                              f"(map {row['map']}, level {row['level']}, FOV {row['fov']})")
     if case["input"] == "action-v1" and game[-1]["pad"] != 7:
         raise ValueError("Missing movement, aim or trigger at the game's PADStatus")
+    mounted = {}
     if case["input"] == "sustained-v1":
         check_fire(game, records(log, "campaign", case))
-        values["mounted_fire_updates"] = [row["update"] for row in game[1:] if row["mountedShot"]]
+        mounted["mounted_fire_updates"] = [row["update"] for row in game[1:] if row["mountedShot"]]
     for name in ("cpu", "wall", "guest", "wait", "drawable", "compile", "gpu"):
         times = sorted(r[name] for r in frames)
         values[f"{name}_mean"] = sum(times) / len(times) / 1000
         for p in (50, 95, 99):
             values[f"{name}_p{p}"] = times[math.ceil(len(times) * p / 100) - 1] / 1000
-    if any(b["timer"] < a["timer"] or b["shots"] < a["shots"] for a, b in zip(game, game[1:])):
+    if any(b["timer"] < a["timer"] or b["shots"] < a["shots"] for a, b in pairwise(game)):
         raise ValueError("Live statistics reset during replay")
     # A delayed shot or a transient clip change can leave both endpoints
     # unchanged. Keep a sparse trace keyed to logical updates, not wall time.
@@ -165,15 +184,13 @@ def measure(log, case):
         if state != previous:
             events.append([row["update"], *state])
             previous = state
-    values.update(ammo_start=game[0]["ammo"], ammo_end=game[-1]["ammo"],
-                  events=events,
-                  builds=sum(r["builds"] for r in frames),
-                  draws_mean=sum(r["draws"] for r in frames) / len(frames),
-                  draws_max=max(r["draws"] for r in frames),
-                  shots=game[-1]["shots"] - game[0]["shots"],
-                  timer=game[-1]["timer"] - game[0]["timer"],
-                  pad=game[-1]["pad"])
-    return values
+    return dict(**deck, **values, **mounted, events=events,
+                builds=sum(r["builds"] for r in frames),
+                draws_mean=sum(r["draws"] for r in frames) / len(frames),
+                draws_max=max(r["draws"] for r in frames),
+                ammo_start=game[0]["ammo"], ammo_end=game[-1]["ammo"],
+                shots=game[-1]["shots"] - game[0]["shots"],
+                timer=game[-1]["timer"] - game[0]["timer"], pad=game[-1]["pad"])
 
 
 def failures(metrics, baseline=None):
@@ -286,43 +303,49 @@ def replay(case, directory, binary):
 def run(args, cases):
     baseline = json.loads(args.compare.read_text()) if args.compare else None
     root = Path(tempfile.mkdtemp(prefix="perf-", dir=BUILD))
-    report = dict(binary_sha256=digest(args.binary), runs=[])
+    runs = []
+    report = dict(binary_sha256=digest(args.binary), runs=runs)
     output = root / "report.json"
     print("Report", output, flush=True)
     for repeat in range(1, args.repeat + 1):
         for case in cases:
             name = case["name"]
-            result = dict(case=case, repeat=repeat)
-            report["runs"].append(result)
+            result = {"case": case, "repeat": repeat}
+            runs.append(result)
             try:
                 before = reference(baseline, case, repeat)
                 m = replay(case, root / f"{name}-{repeat}", args.binary)
-                result.update(metrics=m, errors=failures(m, before))
+                cpu_p95 = m["cpu_p95"]
+                if not isinstance(cpu_p95, (float, int)):
+                    raise ValueError("Expected numeric p95 CPU time")
+                errors = failures(m, before)
+                result["metrics"] = m
                 print(f"{name} #{repeat}  {m['fps']:.2f} FPS  {m['speed']:.1%} speed  "
-                      f"p95 CPU {m['cpu_p95']:.2f} ms  p99 wall {m['wall_p99']:.2f} ms  "
+                      f"p95 CPU {cpu_p95:.2f} ms  p99 wall {m['wall_p99']:.2f} ms  "
                       f"audio drops {m['underruns']}  shots {m['shots']}  "
                       f"ammo {m['ammo_start']}→{m['ammo_end']}", flush=True)
-                if m["cpu_p95"] > 25:
+                if cpu_p95 > 25:
                     print("  Above the 25 ms CPU headroom target", flush=True)
                 if before:
-                    print(f"  p95 CPU change {m['cpu_p95'] - before['cpu_p95']:+.2f} ms", flush=True)
+                    print(f"  p95 CPU change {cpu_p95 - before['cpu_p95']:+.2f} ms", flush=True)
                     if "draws_mean" in before and "gpu_mean" in before:
                         print(f"  mean draws {before['draws_mean']:.1f} → {m['draws_mean']:.1f}, "
                               f"mean completed GPU time {before['gpu_mean']:.2f} → "
                               f"{m['gpu_mean']:.2f} ms per interval", flush=True)
             except (OSError, ValueError, KeyError, subprocess.SubprocessError) as error:
-                result["errors"] = [str(error)]
-            for error in result["errors"]:
+                errors = [str(error)]
+            result["errors"] = errors
+            for error in errors:
                 print(f"  FAIL {name}  {error}", flush=True)
             output.write_text(json.dumps(report, indent=2) + "\n")
-    covered = {r["case"]["mission"] for r in report["runs"] if "metrics" in r}
+    covered = {r["case"]["mission"] for r in runs if "metrics" in r}
     missing = [m for n, m in enumerate(MISSIONS, 1) if n not in covered]
     report.update(missing=missing)
     output.write_text(json.dumps(report, indent=2) + "\n")
     print(f"Measured {len(covered)}/{len(MISSIONS)} mission openings or scenes.")
     if missing:
         print("Unmeasured", ", ".join(missing))
-    return int(any(r["errors"] for r in report["runs"]) or (args.all_missions and bool(missing)))
+    return int(any(r["errors"] for r in runs) or (args.all_missions and bool(missing)))
 
 
 def main():

@@ -20,9 +20,7 @@ inline constexpr bool boundary(uint32_t pc) {
 }
 
 template <class Guest> inline bool active(const Guest &cpu) {
-    const auto *s = play::session;
-    return s && s->native60Active && s->single && dispatch::active && cpu.ram &&
-           cpu.ram_size >= 0x01800000 && !cpu.exception && !cpu.host_call;
+    return play::nativeFrame(cpu) && play::session->single && dispatch::active;
 }
 
 inline bool wholeField(float time) {
@@ -51,9 +49,7 @@ template <class Guest> inline bool deferThreat(Guest &cpu) {
     const float time = m.number(ScriptTime);
     if (!wholeField(time) || !(uint32_t(time) & 1) || !playing(m, m.player()))
         return false;
-    cpu.pc = cpu.lr;
-    --cpu.downcount;
-    return true;
+    return play::skipCall(cpu);
 }
 
 // Only the mounted BeginUpdate caller runs once per logical update.
@@ -99,9 +95,7 @@ template <class Guest> inline bool mountedShake(Guest &cpu) {
         cpu.fpr[1] = 2;
         return false;
     }
-    cpu.pc = cpu.lr;
-    --cpu.downcount;
-    return true;
+    return play::skipCall(cpu);
 }
 
 // BSSchedule::Update counts invocations. Each target-search batch can
@@ -119,20 +113,18 @@ template <class Guest> inline bool deferSchedule(Guest &cpu) {
         return false;
     const auto schedule = cpu.gpr[3], stack = cpu.gpr[1];
     play::Memory m{cpu.ram};
-    uint32_t callback, interval;
-    if (schedule == 0x80326224 && cpu.lr == 0x800f9584 && m.word(schedule + offsetof(Schedule, limit)) == 5) {
-        callback = 0x8011ab0c; // DoTargetSearch
-        interval = 1;
-    } else if (schedule == 0x80326240 && cpu.lr == 0x800f9590) {
-        callback = 0x8011ac10; // DoTargetCheck
-        interval = 7;
-    } else if (schedule == 0x8032625c && cpu.lr == 0x800f959c) {
-        callback = 0x8011ae78; // DoCorpseSearch
-        interval = 29;
-    } else {
+    // Three adjacent guest schedules. Verify both the record and its caller.
+    static constexpr struct { uint32_t caller, callback, interval; } schedules[] = {
+        {0x800f9584, 0x8011ab0c, 1},  // DoTargetSearch
+        {0x800f9590, 0x8011ac10, 7},  // DoTargetCheck
+        {0x800f959c, 0x8011ae78, 29}, // DoCorpseSearch
+    };
+    const unsigned offset = schedule - 0x80326224u, index = offset / sizeof(Schedule);
+    if (offset % sizeof(Schedule) || index >= std::size(schedules))
         return false;
-    }
-    if (!m.contains(stack, 16) || m.word(stack + 12) != 0x800f8a6c ||
+    const auto [caller, callback, interval] = schedules[index];
+    if (cpu.lr != caller || (!index && m.word(schedule + offsetof(Schedule, limit)) != 5) ||
+        !m.contains(stack, 16) || m.word(stack + 12) != 0x800f8a6c ||
         m.word(schedule + offsetof(Schedule, active)) != 1 ||
         m.word(schedule + offsetof(Schedule, callback)) != callback ||
         m.word(schedule + offsetof(Schedule, interval)) != interval ||
@@ -144,9 +136,7 @@ template <class Guest> inline bool deferSchedule(Guest &cpu) {
     const float time = m.number(ScriptTime);
     if (!wholeField(time) || (uint32_t(time) & 1) || !playing(m, m.player()))
         return false;
-    cpu.pc = cpu.lr;
-    --cpu.downcount;
-    return true;
+    return play::skipCall(cpu);
 }
 
 // Leave dispatch, branching and all writes to the original functions.
